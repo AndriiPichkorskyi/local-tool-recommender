@@ -37,6 +37,7 @@ button:disabled {
 }
 
 .app-shell {
+  position: relative;
   min-height: 100vh;
   padding: 40px 16px;
   display: flex;
@@ -57,6 +58,33 @@ button:disabled {
   border: 1px solid #d9ddd5;
   border-radius: 8px;
   box-shadow: 0 18px 60px rgba(25, 27, 31, 0.16);
+}
+
+.ipc-dev-status {
+  position: fixed;
+  right: 12px;
+  bottom: 10px;
+  z-index: 5;
+  max-width: min(460px, calc(100vw - 24px));
+  margin: 0;
+  padding: 6px 9px;
+  color: #4d5b55;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #d9ddd5;
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(25, 27, 31, 0.1);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.ipc-dev-status--ok {
+  color: #1f6f60;
+  border-color: #add2c8;
+}
+
+.ipc-dev-status--failed {
+  color: #a23d33;
+  border-color: #efc5bf;
 }
 
 .command-palette__header {
