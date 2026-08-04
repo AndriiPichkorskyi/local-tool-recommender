@@ -33,11 +33,7 @@ export default function RecommendationItem({
   ].filter(Boolean);
 
   return (
-    <article
-      className={`recommendation-item ${
-        isSelected ? "recommendation-item--selected" : ""
-      }`}
-    >
+    <article className={`recommendation-item ${isSelected ? "recommendation-item--selected" : ""}`}>
       <div className="recommendation-item__rank" aria-hidden="true">
         {formatScore(recommendation.score)}
       </div>
@@ -66,9 +62,7 @@ export default function RecommendationItem({
             </Button>
           </div>
         </div>
-        <p className="recommendation-item__explanation">
-          {recommendation.explanation}
-        </p>
+        <p className="recommendation-item__explanation">{recommendation.explanation}</p>
         <ul className="recommendation-item__badges" aria-label="Tool metadata">
           {badges.map((badge) => (
             <li key={badge}>{badge}</li>

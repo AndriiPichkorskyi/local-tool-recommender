@@ -1,8 +1,4 @@
-import {
-  getMockApplications,
-  getOsInfo,
-  getTestRecommendations,
-} from "./tauri";
+import { getMockApplications, getOsInfo, getTestRecommendations } from "./tauri";
 import type { OsInfo } from "../types/ipc";
 
 export type IpcSmokeCheckResult = {

@@ -17,11 +17,7 @@ export default function PermissionDialog({
   reason = "Screen text can improve the task context after explicit approval.",
 }: PermissionDialogProps) {
   return (
-    <section
-      aria-labelledby="permission-dialog-title"
-      className="permission-dialog"
-      role="dialog"
-    >
+    <section aria-labelledby="permission-dialog-title" className="permission-dialog" role="dialog">
       <div className="permission-dialog__icon" aria-hidden="true">
         lock
       </div>

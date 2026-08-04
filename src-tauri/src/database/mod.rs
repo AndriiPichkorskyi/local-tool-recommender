@@ -79,8 +79,7 @@ pub fn run_development_smoke_check() -> DatabaseResult<DatabaseSmokeCheck> {
         .iter()
         .any(|record| record.id == capability.id && record.name == capability.name)
     {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
+        return Err(std::io::Error::other(
             "SQLite smoke check could not read the inserted capability",
         )
         .into());
@@ -90,8 +89,7 @@ pub fn run_development_smoke_check() -> DatabaseResult<DatabaseSmokeCheck> {
         .iter()
         .any(|record| record.id == application.id && record.name == application.name)
     {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
+        return Err(std::io::Error::other(
             "SQLite smoke check could not read the inserted application",
         )
         .into());

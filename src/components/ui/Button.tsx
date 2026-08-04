@@ -37,12 +37,7 @@ export default function Button({
     .join(" ");
 
   return (
-    <button
-      className={classes}
-      disabled={disabled || isLoading}
-      type={type}
-      {...props}
-    >
+    <button className={classes} disabled={disabled || isLoading} type={type} {...props}>
       {isLoading ? <Spinner label="Working" size="small" /> : null}
       <span>{children}</span>
     </button>

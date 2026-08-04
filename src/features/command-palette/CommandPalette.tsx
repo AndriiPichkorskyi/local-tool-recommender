@@ -10,13 +10,7 @@ import PermissionDialog from "../screen-analysis/PermissionDialog";
 import type { Recommendation } from "../../types/recommendations";
 
 type PaletteMode =
-  | "idle"
-  | "loading"
-  | "recommendations"
-  | "instructions"
-  | "permission"
-  | "noResults"
-  | "error";
+  "idle" | "loading" | "recommendations" | "instructions" | "permission" | "noResults" | "error";
 
 const mockRecommendations: Recommendation[] = [
   {
@@ -56,8 +50,7 @@ const mockRecommendations: Recommendation[] = [
       systemTool: true,
     },
     capability: "screen.record",
-    explanation:
-      "QuickTime Player is local, free, and supports simple screen recording on macOS.",
+    explanation: "QuickTime Player is local, free, and supports simple screen recording on macOS.",
     instructionSteps: [
       "Open QuickTime Player.",
       "Choose File, then New Screen Recording.",
@@ -79,8 +72,7 @@ const mockRecommendations: Recommendation[] = [
       systemTool: true,
     },
     capability: "files.archive",
-    explanation:
-      "Finder is a built-in local option for creating archives from selected files.",
+    explanation: "Finder is a built-in local option for creating archives from selected files.",
     instructionSteps: [
       "Select the files in Finder.",
       "Open the context menu.",
@@ -182,9 +174,7 @@ export default function CommandPalette() {
       return (
         <PermissionDialog
           onCancel={() => setMode("idle")}
-          onOpenSettings={() =>
-            setStatusMessage("Settings action is mocked for this UI state.")
-          }
+          onOpenSettings={() => setStatusMessage("Settings action is mocked for this UI state.")}
         />
       );
     }
@@ -270,11 +260,7 @@ export default function CommandPalette() {
           <Button onClick={() => setMode("loading")} size="small" variant="ghost">
             Loading
           </Button>
-          <Button
-            onClick={() => setMode("recommendations")}
-            size="small"
-            variant="ghost"
-          >
+          <Button onClick={() => setMode("recommendations")} size="small" variant="ghost">
             Results
           </Button>
           <Button

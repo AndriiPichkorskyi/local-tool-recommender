@@ -8,14 +8,14 @@ pub fn run() {
         .setup(|app| {
             let database_path = database::database_path(app.handle())?;
             let repository = database::initialize_database(&database_path)
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+                .map_err(std::io::Error::other)?;
 
             #[cfg(debug_assertions)]
             database::cleanup_development_smoke_records(&repository)
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+                .map_err(std::io::Error::other)?;
 
             let seed_summary = database::seed_initial_data(&repository)
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+                .map_err(std::io::Error::other)?;
 
             #[cfg(not(debug_assertions))]
             drop(seed_summary);
@@ -23,7 +23,7 @@ pub fn run() {
             #[cfg(debug_assertions)]
             {
                 let smoke_check = database::run_development_smoke_check()
-                    .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+                    .map_err(std::io::Error::other)?;
 
                 eprintln!(
                     "[db] SQLite database initialized at {}; seeded {} capabilities, {} applications, {} mappings; in-memory smoke check passed ({} capabilities, {} applications)",

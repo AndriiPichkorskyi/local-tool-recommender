@@ -1,10 +1,7 @@
 import { useEffect, useState } from "react";
 import "./App.css";
 import CommandPalette from "./features/command-palette/CommandPalette";
-import {
-  runIpcSmokeCheck,
-  type IpcSmokeCheckResult,
-} from "./services/ipcSmokeCheck";
+import { runIpcSmokeCheck, type IpcSmokeCheckResult } from "./services/ipcSmokeCheck";
 
 type IpcDevStatus =
   | { state: "checking" }
@@ -56,18 +53,13 @@ function IpcDevStatusBadge({ status }: { status: IpcDevStatus }) {
   }
 
   if (status.state === "failed") {
-    return (
-      <p className="ipc-dev-status ipc-dev-status--failed">
-        IPC failed: {status.message}
-      </p>
-    );
+    return <p className="ipc-dev-status ipc-dev-status--failed">IPC failed: {status.message}</p>;
   }
 
   return (
     <p className="ipc-dev-status ipc-dev-status--ok">
       IPC OK: {status.result.osInfo.platform}/{status.result.osInfo.architecture},{" "}
-      {status.result.applicationsCount} apps,{" "}
-      {status.result.recommendationsCount} recommendations
+      {status.result.applicationsCount} apps, {status.result.recommendationsCount} recommendations
     </p>
   );
 }

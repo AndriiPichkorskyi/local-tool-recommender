@@ -1,10 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type {
-  MockApplication,
-  MockRecommendation,
-  OsInfo,
-  TestRecommendation,
-} from "../types/ipc";
+import type { MockApplication, MockRecommendation, OsInfo, TestRecommendation } from "../types/ipc";
 
 /**
  * Reads basic OS metadata from the Rust backend through Tauri IPC.
