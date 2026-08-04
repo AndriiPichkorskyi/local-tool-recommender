@@ -8,8 +8,10 @@ use self::models::{ApplicationRecord, CapabilityRecord};
 pub mod models;
 mod repository;
 mod schema;
+mod seed;
 
 pub use repository::Repository;
+pub(crate) use seed::seed_initial_data;
 
 pub type DatabaseResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 

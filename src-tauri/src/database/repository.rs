@@ -2,7 +2,10 @@ use std::path::Path;
 
 use rusqlite::{params, Connection};
 
-use super::models::{ApplicationRecord, CapabilityRecord};
+use super::models::{
+    ApplicationCapabilityRecord, ApplicationInstructionRecord, ApplicationRecord,
+    CapabilityExampleRecord, CapabilityRecord, TestRecommendationRecord,
+};
 use super::schema;
 use super::DatabaseResult;
 
@@ -113,6 +116,171 @@ impl Repository {
         Ok(records)
     }
 
+    pub fn upsert_application_capability(
+        &self,
+        mapping: &ApplicationCapabilityRecord,
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO application_capabilities (application_id, capability_id, confidence)
+            VALUES (?1, ?2, ?3)
+            ON CONFLICT(application_id, capability_id) DO UPDATE SET
+                confidence = excluded.confidence
+            "#,
+            params![
+                mapping.application_id,
+                mapping.capability_id,
+                mapping.confidence
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn upsert_capability_example(
+        &self,
+        example: &CapabilityExampleRecord,
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO capability_examples (id, capability_id, text, language)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(id) DO UPDATE SET
+                capability_id = excluded.capability_id,
+                text = excluded.text,
+                language = excluded.language
+            "#,
+            params![
+                example.id,
+                example.capability_id,
+                example.text,
+                example.language
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn upsert_application_instruction(
+        &self,
+        instruction: &ApplicationInstructionRecord,
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO application_instructions (
+                id,
+                application_id,
+                capability_id,
+                language,
+                content
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(id) DO UPDATE SET
+                application_id = excluded.application_id,
+                capability_id = excluded.capability_id,
+                language = excluded.language,
+                content = excluded.content
+            "#,
+            params![
+                instruction.id,
+                instruction.application_id,
+                instruction.capability_id,
+                instruction.language,
+                instruction.content
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn find_test_recommendations(
+        &self,
+        capability_id: &str,
+        platform: Option<&str>,
+        language: &str,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<TestRecommendationRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                a.id,
+                a.name,
+                a.platform,
+                a.is_system,
+                a.is_free,
+                a.is_local,
+                ac.capability_id,
+                ac.confidence,
+                ai.content
+            FROM application_capabilities ac
+            INNER JOIN applications a ON a.id = ac.application_id
+            LEFT JOIN application_instructions ai
+                ON ai.application_id = a.id
+                AND ai.capability_id = ac.capability_id
+                AND ai.language = ?3
+            WHERE ac.capability_id = ?1
+                AND (?2 IS NULL OR a.platform = ?2 OR a.platform = 'cross-platform')
+            ORDER BY ac.confidence DESC, a.name ASC
+            LIMIT ?4
+            "#,
+        )?;
+
+        let records = statement
+            .query_map(
+                params![capability_id, platform, language, limit as i64],
+                |row| {
+                    Ok(TestRecommendationRecord {
+                        application: ApplicationRecord {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            platform: row.get(2)?,
+                            is_system: i64_to_bool(row.get(3)?),
+                            is_free: i64_to_bool(row.get(4)?),
+                            is_local: i64_to_bool(row.get(5)?),
+                        },
+                        capability_id: row.get(6)?,
+                        confidence: row.get(7)?,
+                        instruction_content: row.get(8)?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
+    pub fn count_capabilities(&self) -> rusqlite::Result<i64> {
+        self.count_rows("capabilities")
+    }
+
+    pub fn count_applications(&self) -> rusqlite::Result<i64> {
+        self.count_rows("applications")
+    }
+
+    pub fn count_application_capabilities(&self) -> rusqlite::Result<i64> {
+        self.count_rows("application_capabilities")
+    }
+
+    pub fn count_capability_examples(&self) -> rusqlite::Result<i64> {
+        self.count_rows("capability_examples")
+    }
+
+    pub fn count_capability_examples_by_language(&self, language: &str) -> rusqlite::Result<i64> {
+        self.connection.query_row(
+            "SELECT COUNT(*) FROM capability_examples WHERE language = ?1",
+            params![language],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn count_application_instructions(&self) -> rusqlite::Result<i64> {
+        self.count_rows("application_instructions")
+    }
+
+    pub fn count_detected_applications(&self) -> rusqlite::Result<i64> {
+        self.count_rows("detected_applications")
+    }
+
     #[cfg(debug_assertions)]
     pub fn delete_capability_by_id(&self, capability_id: &str) -> rusqlite::Result<()> {
         self.connection.execute(
@@ -131,6 +299,20 @@ impl Repository {
         )?;
 
         Ok(())
+    }
+
+    fn count_rows(&self, table_name: &str) -> rusqlite::Result<i64> {
+        let sql = match table_name {
+            "application_capabilities" => "SELECT COUNT(*) FROM application_capabilities",
+            "application_instructions" => "SELECT COUNT(*) FROM application_instructions",
+            "applications" => "SELECT COUNT(*) FROM applications",
+            "capabilities" => "SELECT COUNT(*) FROM capabilities",
+            "capability_examples" => "SELECT COUNT(*) FROM capability_examples",
+            "detected_applications" => "SELECT COUNT(*) FROM detected_applications",
+            _ => unreachable!("unsupported table count requested"),
+        };
+
+        self.connection.query_row(sql, [], |row| row.get(0))
     }
 }
 

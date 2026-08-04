@@ -1,7 +1,7 @@
 import {
   getMockApplications,
-  getMockRecommendations,
   getOsInfo,
+  getTestRecommendations,
 } from "./tauri";
 import type { OsInfo } from "../types/ipc";
 
@@ -19,15 +19,15 @@ export async function runIpcSmokeCheck(): Promise<IpcSmokeCheckResult | null> {
     return null;
   }
 
-  const [osInfo, applications, recommendations] = await Promise.all([
-    getOsInfo(),
+  const osInfo = await getOsInfo();
+  const [applications, recommendations] = await Promise.all([
     getMockApplications(),
-    getMockRecommendations(),
+    getTestRecommendations("video.compress", osInfo.platform),
   ]);
 
   console.info("[ipc smoke check] get_os_info", osInfo);
   console.info("[ipc smoke check] get_mock_applications", applications);
-  console.info("[ipc smoke check] get_mock_recommendations", recommendations);
+  console.info("[ipc smoke check] get_test_recommendations", recommendations);
 
   return {
     applicationsCount: applications.length,

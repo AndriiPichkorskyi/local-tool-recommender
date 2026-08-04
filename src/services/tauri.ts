@@ -3,6 +3,7 @@ import type {
   MockApplication,
   MockRecommendation,
   OsInfo,
+  TestRecommendation,
 } from "../types/ipc";
 
 /**
@@ -24,4 +25,17 @@ export function getMockApplications(): Promise<MockApplication[]> {
  */
 export function getMockRecommendations(): Promise<MockRecommendation[]> {
   return invoke<MockRecommendation[]>("get_mock_recommendations");
+}
+
+/**
+ * Reads database-backed test recommendations for a capability through Tauri IPC.
+ */
+export function getTestRecommendations(
+  capabilityId: string,
+  platform?: string,
+): Promise<TestRecommendation[]> {
+  return invoke<TestRecommendation[]>("get_test_recommendations", {
+    capabilityId,
+    platform,
+  });
 }

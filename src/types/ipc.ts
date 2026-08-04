@@ -8,3 +8,5 @@ export type OsInfo = {
 export type MockApplication = ToolApplication;
 
 export type MockRecommendation = Recommendation;
+
+export type TestRecommendation = Recommendation;

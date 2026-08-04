@@ -1,4 +1,8 @@
+use crate::database;
+use crate::database::models::{ApplicationRecord, TestRecommendationRecord};
+use crate::database::Repository;
 use serde::Serialize;
+use tauri::AppHandle;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,42 +44,71 @@ fn log_command(command_name: &str) {
 #[cfg(not(debug_assertions))]
 fn log_command(_command_name: &str) {}
 
-fn mock_applications() -> Vec<Application> {
-    vec![
-        Application {
-            id: "preview".to_string(),
-            name: "Preview".to_string(),
-            executable: Some("/System/Applications/Preview.app".to_string()),
-            installed: true,
-            system_tool: true,
-            free: true,
-            local: true,
-            requires_internet: false,
-            platform: "macos".to_string(),
-        },
-        Application {
-            id: "quicktime-player".to_string(),
-            name: "QuickTime Player".to_string(),
-            executable: Some("/System/Applications/QuickTime Player.app".to_string()),
-            installed: true,
-            system_tool: true,
-            free: true,
-            local: true,
-            requires_internet: false,
-            platform: "macos".to_string(),
-        },
-        Application {
-            id: "finder".to_string(),
-            name: "Finder".to_string(),
-            executable: Some("/System/Library/CoreServices/Finder.app".to_string()),
-            installed: true,
-            system_tool: true,
-            free: true,
-            local: true,
-            requires_internet: false,
-            platform: "macos".to_string(),
-        },
-    ]
+fn open_repository(app_handle: &AppHandle) -> Result<Repository, String> {
+    let database_path = database::database_path(app_handle).map_err(|error| error.to_string())?;
+
+    database::initialize_database(&database_path).map_err(|error| error.to_string())
+}
+
+fn application_from_record(record: ApplicationRecord) -> Application {
+    Application {
+        id: record.id,
+        name: record.name,
+        executable: None,
+        installed: false,
+        system_tool: record.is_system,
+        free: record.is_free,
+        local: record.is_local,
+        requires_internet: false,
+        platform: record.platform,
+    }
+}
+
+fn recommendation_from_record(record: TestRecommendationRecord) -> Recommendation {
+    let application = application_from_record(record.application);
+    let fallback_instruction = format!("Open {} and use it for this task.", application.name);
+    let instruction_steps = record
+        .instruction_content
+        .map(|content| {
+            content
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .filter(|steps| !steps.is_empty())
+        .unwrap_or_else(|| vec![fallback_instruction]);
+
+    Recommendation {
+        id: format!("{}-{}", application.id, record.capability_id),
+        explanation: format!(
+            "{} is mapped to {} with static seed confidence {:.0}%.",
+            application.name,
+            record.capability_id,
+            record.confidence * 100.0
+        ),
+        application,
+        capability: record.capability_id,
+        score: record.confidence,
+        instruction_steps,
+    }
+}
+
+fn query_test_recommendations(
+    app_handle: AppHandle,
+    capability_id: String,
+    platform: Option<String>,
+) -> Result<Vec<Recommendation>, String> {
+    let repository = open_repository(&app_handle)?;
+    let records = repository
+        .find_test_recommendations(&capability_id, platform.as_deref(), "en", 3)
+        .map_err(|error| error.to_string())?;
+
+    Ok(records
+        .into_iter()
+        .map(recommendation_from_record)
+        .collect())
 }
 
 #[tauri::command]
@@ -89,62 +122,38 @@ pub fn get_os_info() -> OsInfo {
 }
 
 #[tauri::command]
-pub fn get_mock_applications() -> Vec<Application> {
+pub fn get_mock_applications(app_handle: AppHandle) -> Result<Vec<Application>, String> {
     log_command("get_mock_applications");
 
-    mock_applications()
+    let repository = open_repository(&app_handle)?;
+    let applications = repository
+        .list_applications()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(application_from_record)
+        .collect();
+
+    Ok(applications)
 }
 
 #[tauri::command]
-pub fn get_mock_recommendations() -> Vec<Recommendation> {
+pub fn get_mock_recommendations(app_handle: AppHandle) -> Result<Vec<Recommendation>, String> {
     log_command("get_mock_recommendations");
 
-    let applications = mock_applications();
-    let preview = applications[0].clone();
-    let quicktime = applications[1].clone();
-    let finder = applications[2].clone();
+    query_test_recommendations(
+        app_handle,
+        "video.compress".to_string(),
+        Some(std::env::consts::OS.to_string()),
+    )
+}
 
-    vec![
-        Recommendation {
-            id: "preview-pdf-merge".to_string(),
-            application: preview,
-            capability: "pdf.merge".to_string(),
-            score: 0.94,
-            explanation:
-                "Preview is already installed, works locally, and can combine PDF pages without extra software."
-                    .to_string(),
-            instruction_steps: vec![
-                "Open the PDF files in Preview.".to_string(),
-                "Show thumbnails from the sidebar.".to_string(),
-                "Drag pages between documents, then save the combined file.".to_string(),
-            ],
-        },
-        Recommendation {
-            id: "quicktime-screen-record".to_string(),
-            application: quicktime,
-            capability: "screen.record".to_string(),
-            score: 0.88,
-            explanation:
-                "QuickTime Player is local, free, and supports simple screen recording on macOS."
-                    .to_string(),
-            instruction_steps: vec![
-                "Open QuickTime Player.".to_string(),
-                "Choose File, then New Screen Recording.".to_string(),
-                "Select the recording area and start recording.".to_string(),
-            ],
-        },
-        Recommendation {
-            id: "finder-archive".to_string(),
-            application: finder,
-            capability: "files.archive".to_string(),
-            score: 0.82,
-            explanation: "Finder is a built-in local option for creating archives from selected files."
-                .to_string(),
-            instruction_steps: vec![
-                "Select the files in Finder.".to_string(),
-                "Open the context menu.".to_string(),
-                "Choose Compress to create a zip archive.".to_string(),
-            ],
-        },
-    ]
+#[tauri::command(rename_all = "camelCase")]
+pub fn get_test_recommendations(
+    app_handle: AppHandle,
+    capability_id: String,
+    platform: Option<String>,
+) -> Result<Vec<Recommendation>, String> {
+    log_command("get_test_recommendations");
+
+    query_test_recommendations(app_handle, capability_id, platform)
 }

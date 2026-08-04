@@ -14,3 +14,35 @@ pub struct ApplicationRecord {
     pub is_free: bool,
     pub is_local: bool,
 }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplicationCapabilityRecord {
+    pub application_id: String,
+    pub capability_id: String,
+    pub confidence: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CapabilityExampleRecord {
+    pub id: String,
+    pub capability_id: String,
+    pub text: String,
+    pub language: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplicationInstructionRecord {
+    pub id: String,
+    pub application_id: String,
+    pub capability_id: String,
+    pub language: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestRecommendationRecord {
+    pub application: ApplicationRecord,
+    pub capability_id: String,
+    pub confidence: f64,
+    pub instruction_content: Option<String>,
+}
