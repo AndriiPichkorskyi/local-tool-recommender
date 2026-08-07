@@ -1,3 +1,4 @@
+mod application_capability_resolution;
 mod application_evidence_collection;
 mod application_matching;
 mod commands;

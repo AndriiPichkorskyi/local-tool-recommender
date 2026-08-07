@@ -258,6 +258,32 @@ impl Repository {
         Ok(())
     }
 
+    pub fn list_application_capabilities_for_application(
+        &self,
+        application_id: &str,
+    ) -> rusqlite::Result<Vec<ApplicationCapabilityRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT application_id, capability_id, confidence
+            FROM application_capabilities
+            WHERE application_id = ?1
+            ORDER BY capability_id
+            "#,
+        )?;
+
+        let records = statement
+            .query_map(params![application_id], |row| {
+                Ok(ApplicationCapabilityRecord {
+                    application_id: row.get(0)?,
+                    capability_id: row.get(1)?,
+                    confidence: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
     pub fn upsert_capability_example(
         &self,
         example: &CapabilityExampleRecord,

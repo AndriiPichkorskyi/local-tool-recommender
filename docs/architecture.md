@@ -97,11 +97,12 @@ Current status of that target:
   deterministic application matching against the curated catalog, detected
   application sync into SQLite, SQLite initialization, migrations, repository
   layer, metadata/documentation/evidence persistence schema, macOS local
-  metadata/documentation collection, and seed catalog data.
+  metadata/documentation collection, deterministic capability evidence
+  resolution, and seed catalog data.
 - Planned: Windows/Linux discovery behavior, system-tool discovery, richer alias
-  data if needed, Windows/Linux metadata collectors, capability inference,
-  intent detection, deterministic ranking, application launching, and optional
-  screen OCR.
+  data if needed, Windows/Linux metadata collectors, local-model evidence
+  inference, intent detection, deterministic ranking, application launching,
+  and optional screen OCR.
 
 ## 2. Frontend / Backend Boundary
 
@@ -307,6 +308,7 @@ For macOS, planned metadata/documentation sources include:
 - Supported document/content types.
 - Export types where available.
 - URL schemes.
+- macOS Services declarations.
 - Local Help Book or other local documentation.
 
 Metadata is evidence, not automatic proof of a capability. For example:
@@ -330,7 +332,8 @@ Current implementation:
   detected `.app` bundles.
 - The macOS collector persists selected identity evidence, document/content type
   declarations, imported/exported type declarations, and URL scheme declarations
-  as `application_metadata`.
+  as `application_metadata`, plus selected macOS Services declarations where
+  available.
 - A bounded macOS documentation collector records Help Book references and
   obvious local documentation resources from application bundles as
   `documentation_sources`.
@@ -376,8 +379,18 @@ Current implementation:
 - Curated application-capability mappings exist in `application_capabilities`.
 - `capability_evidence` exists for evidence tied to a concrete detected
   application and an existing capability.
-- Capability inference rules, documentation parsing, and local-model evidence
-  extraction are not implemented.
+- A deterministic capability resolver creates `capability_evidence` for real
+  detected applications from matched curated mappings.
+- The resolver can also create evidence from conservative metadata rules over
+  explicit `NSServices` operation text and from explicit local documentation
+  phrases found in bounded local text/HTML sources.
+- Broad document/content type support alone does not create operation
+  capability evidence.
+- Application names alone do not create capability evidence.
+- Confidence values are fixed by evidence type: curated mappings reuse the
+  curated mapping confidence, metadata rules use `0.80`, and documentation rules
+  use `0.85`.
+- Local-model evidence extraction is not implemented.
 
 ## 8. Intent Detection Architecture
 
@@ -827,6 +840,7 @@ out of scope for the current MVP foundation.
 | Metadata collection                      | Implemented for macOS local bundles      |
 | Documentation discovery                  | Implemented for bounded macOS local docs |
 | Capability evidence table/model          | Implemented schema and repository API    |
+| Deterministic capability resolver        | Implemented                              |
 | Keyword intent baseline                  | Planned                                  |
 | Lightweight local model                  | Planned                                  |
 | Candidate resolver                       | Planned                                  |
@@ -860,6 +874,9 @@ Rust/Tauri:
 - `src-tauri/src/application_evidence_collection.rs`: service that collects
   metadata and local documentation for persisted detected applications and
   stores it through the repository layer.
+- `src-tauri/src/application_capability_resolution.rs`: deterministic resolver
+  that converts curated mappings and strong local evidence into
+  `capability_evidence` for detected applications.
 - `src-tauri/src/detected_application_sync.rs`: orchestrates scanner output,
   catalog matching, detected application upsert, and persisted state reads.
 - `src-tauri/src/commands/mod.rs`: Tauri command handlers and DTO mapping.
@@ -894,7 +911,8 @@ Implemented Tauri commands:
 - `sync_detected_applications`: scans local applications, deterministically
   matches them, upserts `detected_applications`, and returns the persisted
   detected application list. It also collects and persists local macOS
-  application metadata/documentation evidence for those detected applications.
+  application metadata/documentation evidence, then resolves deterministic
+  `capability_evidence` for those detected applications.
 - `get_detected_applications`: returns the persisted detected application list
   from SQLite without triggering a scan.
 
@@ -913,6 +931,8 @@ Current SQLite-backed data available to frontend through IPC:
 - Persisted local application metadata and documentation sources collected for
   detected macOS applications; these are backend data for future capability
   inference and are not wired into recommendations yet.
+- Persisted deterministic capability evidence from curated mappings and
+  conservative local evidence rules; this is not connected to ranking yet.
 
 There is no second hardcoded backend catalog or recommendation fixture in the
 runtime React UI.

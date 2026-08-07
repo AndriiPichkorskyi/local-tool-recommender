@@ -1,3 +1,4 @@
+use crate::application_capability_resolution;
 use crate::application_evidence_collection;
 use crate::application_matching::{self, DetectedApplicationMatch};
 use crate::database;
@@ -102,7 +103,15 @@ pub fn sync_detected_applications(
         &persisted_applications,
     )
     .map_err(|error| error.to_string())?;
+    let capability_resolution_summary =
+        application_capability_resolution::resolve_detected_application_capabilities(
+            &repository,
+            &persisted_applications,
+        )
+        .map_err(|error| error.to_string())?;
 
+    #[cfg(not(debug_assertions))]
+    drop(capability_resolution_summary);
     #[cfg(not(debug_assertions))]
     drop(evidence_summary);
 
@@ -124,6 +133,14 @@ pub fn sync_detected_applications(
             evidence_summary.metadata_readable_applications,
             evidence_summary.metadata_records,
             evidence_summary.documentation_sources
+        );
+        eprintln!(
+            "[ipc] resolved capability evidence for {} applications ({} records: curated={}, metadata_rule={}, documentation_rule={})",
+            capability_resolution_summary.detected_applications_considered,
+            capability_resolution_summary.evidence_records,
+            capability_resolution_summary.curated_records,
+            capability_resolution_summary.metadata_rule_records,
+            capability_resolution_summary.documentation_rule_records
         );
     }
 

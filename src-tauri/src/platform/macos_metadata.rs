@@ -64,6 +64,7 @@ fn collect_info_plist_metadata(dictionary: &Dictionary, metadata: &mut Vec<Local
     collect_type_declarations(metadata, dictionary, "UTExportedTypeDeclarations");
     collect_type_declarations(metadata, dictionary, "UTImportedTypeDeclarations");
     collect_url_schemes(metadata, dictionary);
+    collect_services(metadata, dictionary);
 }
 
 fn collect_string_metadata(
@@ -223,6 +224,60 @@ fn collect_url_schemes(metadata: &mut Vec<LocalMetadataItem>, dictionary: &Dicti
             type_index,
             "CFBundleURLSchemes",
         );
+    }
+}
+
+fn collect_services(metadata: &mut Vec<LocalMetadataItem>, dictionary: &Dictionary) {
+    let Some(services) = dictionary.get("NSServices").and_then(Value::as_array) else {
+        return;
+    };
+
+    for (service_index, value) in services.iter().enumerate() {
+        let Some(service) = value.as_dictionary() else {
+            continue;
+        };
+
+        collect_nested_string_metadata(metadata, service, "NSServices", service_index, "NSMessage");
+        collect_nested_values(
+            metadata,
+            service,
+            "NSServices",
+            service_index,
+            "NSSendTypes",
+        );
+        collect_nested_values(
+            metadata,
+            service,
+            "NSServices",
+            service_index,
+            "NSSendFileTypes",
+        );
+        collect_nested_values(
+            metadata,
+            service,
+            "NSServices",
+            service_index,
+            "NSReturnTypes",
+        );
+
+        let Some(menu_item) = service.get("NSMenuItem").and_then(Value::as_dictionary) else {
+            continue;
+        };
+
+        for (menu_key, menu_value) in menu_item {
+            let Some(menu_value) = menu_value
+                .as_string()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+
+            metadata.push(metadata_item(
+                &format!("NSServices.{service_index:03}.NSMenuItem.{menu_key}"),
+                menu_value,
+            ));
+        }
     }
 }
 
@@ -600,6 +655,22 @@ mod tests {
       </array>
     </dict>
   </array>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key>
+      <dict>
+        <key>default</key>
+        <string>Compress Selected Files</string>
+      </dict>
+      <key>NSMessage</key>
+      <string>compressFiles</string>
+      <key>NSSendTypes</key>
+      <array>
+        <string>public.file-url</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 "#,
@@ -625,6 +696,12 @@ mod tests {
             "CFBundleURLTypes.000.CFBundleURLSchemes.000",
             "fixture",
         );
+        assert_metadata(
+            &evidence,
+            "NSServices.000.NSMenuItem.default",
+            "Compress Selected Files",
+        );
+        assert_metadata(&evidence, "NSServices.000.NSMessage", "compressFiles");
         assert!(evidence
             .metadata
             .iter()
