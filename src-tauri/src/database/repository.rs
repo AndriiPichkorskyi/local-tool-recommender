@@ -3,8 +3,9 @@ use std::path::Path;
 use rusqlite::{params, Connection};
 
 use super::models::{
-    ApplicationCapabilityRecord, ApplicationInstructionRecord, ApplicationRecord,
-    CapabilityExampleRecord, CapabilityRecord, TestRecommendationRecord,
+    ApplicationCapabilityRecord, ApplicationInstructionRecord, ApplicationMetadataRecord,
+    ApplicationRecord, CapabilityEvidenceRecord, CapabilityExampleRecord, CapabilityRecord,
+    DetectedApplicationRecord, DocumentationSourceRecord, TestRecommendationRecord,
 };
 use super::schema;
 use super::DatabaseResult;
@@ -116,6 +117,44 @@ impl Repository {
         Ok(records)
     }
 
+    pub fn upsert_detected_application(
+        &self,
+        application: &DetectedApplicationRecord,
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO detected_applications (
+                id,
+                application_id,
+                name,
+                path,
+                version,
+                platform,
+                detected_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(id) DO UPDATE SET
+                application_id = excluded.application_id,
+                name = excluded.name,
+                path = excluded.path,
+                version = excluded.version,
+                platform = excluded.platform,
+                detected_at = excluded.detected_at
+            "#,
+            params![
+                application.id,
+                application.application_id,
+                application.name,
+                application.path,
+                application.version,
+                application.platform,
+                application.detected_at
+            ],
+        )?;
+
+        Ok(())
+    }
+
     pub fn upsert_application_capability(
         &self,
         mapping: &ApplicationCapabilityRecord,
@@ -191,6 +230,232 @@ impl Repository {
         )?;
 
         Ok(())
+    }
+
+    pub fn upsert_application_metadata(
+        &self,
+        metadata: &ApplicationMetadataRecord,
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO application_metadata (
+                id,
+                detected_application_id,
+                source_type,
+                metadata_key,
+                metadata_value,
+                collected_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(detected_application_id, source_type, metadata_key)
+            DO UPDATE SET
+                id = excluded.id,
+                metadata_value = excluded.metadata_value,
+                collected_at = excluded.collected_at
+            "#,
+            params![
+                metadata.id,
+                metadata.detected_application_id,
+                metadata.source_type,
+                metadata.metadata_key,
+                metadata.metadata_value,
+                metadata.collected_at
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn list_application_metadata(
+        &self,
+        detected_application_id: &str,
+    ) -> rusqlite::Result<Vec<ApplicationMetadataRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                id,
+                detected_application_id,
+                source_type,
+                metadata_key,
+                metadata_value,
+                collected_at
+            FROM application_metadata
+            WHERE detected_application_id = ?1
+            ORDER BY source_type, metadata_key, id
+            "#,
+        )?;
+
+        let records = statement
+            .query_map(params![detected_application_id], |row| {
+                Ok(ApplicationMetadataRecord {
+                    id: row.get(0)?,
+                    detected_application_id: row.get(1)?,
+                    source_type: row.get(2)?,
+                    metadata_key: row.get(3)?,
+                    metadata_value: row.get(4)?,
+                    collected_at: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
+    pub fn upsert_documentation_source(
+        &self,
+        source: &DocumentationSourceRecord,
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO documentation_sources (
+                id,
+                detected_application_id,
+                source_type,
+                source_reference,
+                title,
+                collected_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(detected_application_id, source_type, source_reference)
+            DO UPDATE SET
+                id = excluded.id,
+                title = excluded.title,
+                collected_at = excluded.collected_at
+            "#,
+            params![
+                source.id,
+                source.detected_application_id,
+                source.source_type,
+                source.source_reference,
+                source.title,
+                source.collected_at
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn list_documentation_sources(
+        &self,
+        detected_application_id: &str,
+    ) -> rusqlite::Result<Vec<DocumentationSourceRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                id,
+                detected_application_id,
+                source_type,
+                source_reference,
+                title,
+                collected_at
+            FROM documentation_sources
+            WHERE detected_application_id = ?1
+            ORDER BY source_type, source_reference, id
+            "#,
+        )?;
+
+        let records = statement
+            .query_map(params![detected_application_id], |row| {
+                Ok(DocumentationSourceRecord {
+                    id: row.get(0)?,
+                    detected_application_id: row.get(1)?,
+                    source_type: row.get(2)?,
+                    source_reference: row.get(3)?,
+                    title: row.get(4)?,
+                    collected_at: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
+    pub fn upsert_capability_evidence(
+        &self,
+        evidence: &CapabilityEvidenceRecord,
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO capability_evidence (
+                id,
+                detected_application_id,
+                capability_id,
+                source_type,
+                source_reference,
+                evidence_text,
+                confidence,
+                inference_method,
+                collected_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            ON CONFLICT(
+                detected_application_id,
+                capability_id,
+                source_type,
+                source_reference,
+                inference_method
+            )
+            DO UPDATE SET
+                id = excluded.id,
+                evidence_text = excluded.evidence_text,
+                confidence = excluded.confidence,
+                collected_at = excluded.collected_at
+            "#,
+            params![
+                evidence.id,
+                evidence.detected_application_id,
+                evidence.capability_id,
+                evidence.source_type,
+                evidence.source_reference,
+                evidence.evidence_text,
+                evidence.confidence,
+                evidence.inference_method,
+                evidence.collected_at
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn list_capability_evidence(
+        &self,
+        detected_application_id: &str,
+    ) -> rusqlite::Result<Vec<CapabilityEvidenceRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                id,
+                detected_application_id,
+                capability_id,
+                source_type,
+                source_reference,
+                evidence_text,
+                confidence,
+                inference_method,
+                collected_at
+            FROM capability_evidence
+            WHERE detected_application_id = ?1
+            ORDER BY capability_id, source_type, source_reference, inference_method, id
+            "#,
+        )?;
+
+        let records = statement
+            .query_map(params![detected_application_id], |row| {
+                Ok(CapabilityEvidenceRecord {
+                    id: row.get(0)?,
+                    detected_application_id: row.get(1)?,
+                    capability_id: row.get(2)?,
+                    source_type: row.get(3)?,
+                    source_reference: row.get(4)?,
+                    evidence_text: row.get(5)?,
+                    confidence: row.get(6)?,
+                    inference_method: row.get(7)?,
+                    collected_at: row.get(8)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
     }
 
     pub fn find_test_recommendations(
@@ -281,6 +546,18 @@ impl Repository {
         self.count_rows("detected_applications")
     }
 
+    pub fn count_application_metadata(&self) -> rusqlite::Result<i64> {
+        self.count_rows("application_metadata")
+    }
+
+    pub fn count_documentation_sources(&self) -> rusqlite::Result<i64> {
+        self.count_rows("documentation_sources")
+    }
+
+    pub fn count_capability_evidence(&self) -> rusqlite::Result<i64> {
+        self.count_rows("capability_evidence")
+    }
+
     #[cfg(debug_assertions)]
     pub fn delete_capability_by_id(&self, capability_id: &str) -> rusqlite::Result<()> {
         self.connection.execute(
@@ -305,10 +582,13 @@ impl Repository {
         let sql = match table_name {
             "application_capabilities" => "SELECT COUNT(*) FROM application_capabilities",
             "application_instructions" => "SELECT COUNT(*) FROM application_instructions",
+            "application_metadata" => "SELECT COUNT(*) FROM application_metadata",
             "applications" => "SELECT COUNT(*) FROM applications",
             "capabilities" => "SELECT COUNT(*) FROM capabilities",
+            "capability_evidence" => "SELECT COUNT(*) FROM capability_evidence",
             "capability_examples" => "SELECT COUNT(*) FROM capability_examples",
             "detected_applications" => "SELECT COUNT(*) FROM detected_applications",
+            "documentation_sources" => "SELECT COUNT(*) FROM documentation_sources",
             _ => unreachable!("unsupported table count requested"),
         };
 
@@ -380,5 +660,344 @@ mod tests {
         assert!(applications[0].is_local);
 
         Ok(())
+    }
+
+    #[test]
+    fn migrations_create_metadata_documentation_and_evidence_schema() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+
+        assert_eq!(schema_version(&repository)?, 3);
+        assert!(sqlite_object_exists(
+            &repository,
+            "table",
+            "application_metadata"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "table",
+            "documentation_sources"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "table",
+            "capability_evidence"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "index",
+            "idx_application_metadata_detected_application_id"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "index",
+            "idx_documentation_sources_detected_application_id"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "index",
+            "idx_capability_evidence_detected_application_id"
+        )?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn application_metadata_round_trips_for_detected_application() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+        repository.upsert_application_metadata(&application_metadata(
+            "metadata-preview-bundle-id",
+            "detected-preview",
+            "info_plist",
+            "bundle_identifier",
+            "com.apple.Preview",
+        ))?;
+        repository.upsert_application_metadata(&application_metadata(
+            "metadata-preview-bundle-id-updated",
+            "detected-preview",
+            "info_plist",
+            "bundle_identifier",
+            "com.apple.preview",
+        ))?;
+
+        let metadata = repository.list_application_metadata("detected-preview")?;
+
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[0].id, "metadata-preview-bundle-id-updated");
+        assert_eq!(metadata[0].source_type, "info_plist");
+        assert_eq!(metadata[0].metadata_key, "bundle_identifier");
+        assert_eq!(metadata[0].metadata_value, "com.apple.preview");
+        assert_eq!(repository.count_application_metadata()?, 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn application_metadata_for_different_detected_applications_stays_separate(
+    ) -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+        repository.upsert_detected_application(&detected_application("detected-quicktime"))?;
+        repository.upsert_application_metadata(&application_metadata(
+            "metadata-preview-bundle-id",
+            "detected-preview",
+            "info_plist",
+            "bundle_identifier",
+            "com.apple.Preview",
+        ))?;
+        repository.upsert_application_metadata(&application_metadata(
+            "metadata-quicktime-bundle-id",
+            "detected-quicktime",
+            "info_plist",
+            "bundle_identifier",
+            "com.apple.QuickTimePlayerX",
+        ))?;
+
+        let preview_metadata = repository.list_application_metadata("detected-preview")?;
+        let quicktime_metadata = repository.list_application_metadata("detected-quicktime")?;
+
+        assert_eq!(preview_metadata.len(), 1);
+        assert_eq!(quicktime_metadata.len(), 1);
+        assert_eq!(
+            preview_metadata[0].metadata_value,
+            "com.apple.Preview".to_string()
+        );
+        assert_eq!(
+            quicktime_metadata[0].metadata_value,
+            "com.apple.QuickTimePlayerX".to_string()
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn documentation_source_round_trips_for_detected_application() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+        repository.upsert_documentation_source(&documentation_source(
+            "docs-preview-help",
+            "detected-preview",
+            "macos_help_book",
+            "com.apple.Preview.help",
+            Some("Preview Help"),
+        ))?;
+        repository.upsert_documentation_source(&documentation_source(
+            "docs-preview-help-updated",
+            "detected-preview",
+            "macos_help_book",
+            "com.apple.Preview.help",
+            Some("Preview User Guide"),
+        ))?;
+
+        let sources = repository.list_documentation_sources("detected-preview")?;
+
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].id, "docs-preview-help-updated");
+        assert_eq!(sources[0].source_type, "macos_help_book");
+        assert_eq!(sources[0].source_reference, "com.apple.Preview.help");
+        assert_eq!(sources[0].title.as_deref(), Some("Preview User Guide"));
+        assert_eq!(repository.count_documentation_sources()?, 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn capability_evidence_round_trips_for_detected_application() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_capability(&CapabilityRecord {
+            id: "image.convert".to_string(),
+            name: "Convert image".to_string(),
+            description: "Convert image formats.".to_string(),
+        })?;
+        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+        repository.upsert_capability_evidence(&capability_evidence(
+            "evidence-preview-export",
+            "detected-preview",
+            "image.convert",
+            "documentation",
+            "docs-preview-help",
+            "Preview can export images to multiple formats.",
+            0.82,
+            "documentation_rule",
+        ))?;
+        repository.upsert_capability_evidence(&capability_evidence(
+            "evidence-preview-export-updated",
+            "detected-preview",
+            "image.convert",
+            "documentation",
+            "docs-preview-help",
+            "Preview documentation describes image export to multiple formats.",
+            0.86,
+            "documentation_rule",
+        ))?;
+
+        let evidence = repository.list_capability_evidence("detected-preview")?;
+
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].id, "evidence-preview-export-updated");
+        assert_eq!(evidence[0].capability_id, "image.convert");
+        assert_eq!(evidence[0].source_reference, "docs-preview-help");
+        assert_eq!(evidence[0].confidence, 0.86);
+        assert_eq!(repository.count_capability_evidence()?, 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn metadata_documentation_and_evidence_foreign_keys_are_enforced() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+
+        assert!(repository
+            .upsert_application_metadata(&application_metadata(
+                "metadata-missing",
+                "missing-detected-application",
+                "info_plist",
+                "bundle_identifier",
+                "com.example.Missing",
+            ))
+            .is_err());
+        assert!(repository
+            .upsert_documentation_source(&documentation_source(
+                "docs-missing",
+                "missing-detected-application",
+                "local_html",
+                "/Applications/Missing.app/Contents/Resources/help.html",
+                None,
+            ))
+            .is_err());
+
+        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+
+        assert!(repository
+            .upsert_capability_evidence(&capability_evidence(
+                "evidence-missing-capability",
+                "detected-preview",
+                "missing.capability",
+                "metadata",
+                "metadata-preview",
+                "A missing capability should violate the foreign key.",
+                0.50,
+                "metadata_rule",
+            ))
+            .is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_schema_initialization_is_safe_for_new_tables() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+        repository.upsert_application_metadata(&application_metadata(
+            "metadata-preview-bundle-id",
+            "detected-preview",
+            "info_plist",
+            "bundle_identifier",
+            "com.apple.Preview",
+        ))?;
+
+        schema::run_migrations(&repository.connection)?;
+        schema::run_migrations(&repository.connection)?;
+
+        assert_eq!(schema_version(&repository)?, 3);
+        assert_eq!(repository.count_detected_applications()?, 1);
+        assert_eq!(repository.count_application_metadata()?, 1);
+
+        Ok(())
+    }
+
+    fn detected_application(id: &str) -> DetectedApplicationRecord {
+        DetectedApplicationRecord {
+            id: id.to_string(),
+            application_id: None,
+            name: id.replace('-', " "),
+            path: format!("/Applications/{id}.app"),
+            version: Some("1.0".to_string()),
+            platform: "macos".to_string(),
+            detected_at: test_timestamp(),
+        }
+    }
+
+    fn application_metadata(
+        id: &str,
+        detected_application_id: &str,
+        source_type: &str,
+        metadata_key: &str,
+        metadata_value: &str,
+    ) -> ApplicationMetadataRecord {
+        ApplicationMetadataRecord {
+            id: id.to_string(),
+            detected_application_id: detected_application_id.to_string(),
+            source_type: source_type.to_string(),
+            metadata_key: metadata_key.to_string(),
+            metadata_value: metadata_value.to_string(),
+            collected_at: test_timestamp(),
+        }
+    }
+
+    fn documentation_source(
+        id: &str,
+        detected_application_id: &str,
+        source_type: &str,
+        source_reference: &str,
+        title: Option<&str>,
+    ) -> DocumentationSourceRecord {
+        DocumentationSourceRecord {
+            id: id.to_string(),
+            detected_application_id: detected_application_id.to_string(),
+            source_type: source_type.to_string(),
+            source_reference: source_reference.to_string(),
+            title: title.map(str::to_string),
+            collected_at: test_timestamp(),
+        }
+    }
+
+    fn capability_evidence(
+        id: &str,
+        detected_application_id: &str,
+        capability_id: &str,
+        source_type: &str,
+        source_reference: &str,
+        evidence_text: &str,
+        confidence: f64,
+        inference_method: &str,
+    ) -> CapabilityEvidenceRecord {
+        CapabilityEvidenceRecord {
+            id: id.to_string(),
+            detected_application_id: detected_application_id.to_string(),
+            capability_id: capability_id.to_string(),
+            source_type: source_type.to_string(),
+            source_reference: source_reference.to_string(),
+            evidence_text: evidence_text.to_string(),
+            confidence,
+            inference_method: inference_method.to_string(),
+            collected_at: test_timestamp(),
+        }
+    }
+
+    fn sqlite_object_exists(
+        repository: &Repository,
+        object_type: &str,
+        object_name: &str,
+    ) -> rusqlite::Result<bool> {
+        let count: i64 = repository.connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = ?1 AND name = ?2",
+            params![object_type, object_name],
+            |row| row.get(0),
+        )?;
+
+        Ok(count == 1)
+    }
+
+    fn schema_version(repository: &Repository) -> rusqlite::Result<i64> {
+        repository.connection.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )
+    }
+
+    fn test_timestamp() -> String {
+        "2026-08-07T12:00:00Z".to_string()
     }
 }

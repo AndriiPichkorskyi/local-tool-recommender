@@ -95,12 +95,13 @@ Current status of that target:
 - Implemented: React command-palette UI shell, Tauri IPC, Rust commands, shared
   platform adapter abstraction, bounded macOS application scanning,
   deterministic application matching against the curated catalog, SQLite
-  initialization, migrations, repository layer, seed catalog data, and
-  database-backed test recommendations.
+  initialization, migrations, repository layer, metadata/documentation/evidence
+  persistence schema, seed catalog data, and database-backed test
+  recommendations.
 - Planned: Windows/Linux discovery behavior, system-tool discovery, richer alias
   data if needed, metadata collectors, documentation collectors, capability
-  evidence storage, intent detection, deterministic ranking, application
-  launching, and optional screen OCR.
+  inference, intent detection, deterministic ranking, application launching, and
+  optional screen OCR.
 
 ## 2. Frontend / Backend Boundary
 
@@ -323,7 +324,12 @@ Current implementation:
 
 - Metadata collectors are not implemented.
 - Documentation collectors are not implemented.
-- No metadata/documentation tables exist yet.
+- `application_metadata` stores key/value metadata for a concrete
+  `detected_applications` row.
+- `documentation_sources` stores deterministic documentation references for a
+  concrete `detected_applications` row.
+- Crawling, downloading, and documentation content extraction are not
+  implemented.
 
 ## 7. Capability Evidence Model
 
@@ -355,7 +361,10 @@ evidence, but it should not become the source of truth.
 Current implementation:
 
 - Curated application-capability mappings exist in `application_capabilities`.
-- A dedicated `capability_evidence` table is planned, not implemented.
+- `capability_evidence` exists for evidence tied to a concrete detected
+  application and an existing capability.
+- Capability inference rules, documentation parsing, and local-model evidence
+  extraction are not implemented.
 
 ## 8. Intent Detection Architecture
 
@@ -540,7 +549,7 @@ Current implementation:
 ## 13. Current SQLite Tables
 
 The current schema is defined in `src-tauri/src/database/schema.rs` with schema
-version `2`.
+version `3`.
 
 ### `schema_migrations`
 
@@ -623,6 +632,86 @@ Responsibility:
 - Reserved for applications actually found on the current device.
 - Must not be populated by fake catalog seed data.
 
+### `application_metadata`
+
+Columns:
+
+- `id TEXT PRIMARY KEY`
+- `detected_application_id TEXT NOT NULL`
+- `source_type TEXT NOT NULL`
+- `metadata_key TEXT NOT NULL`
+- `metadata_value TEXT NOT NULL`
+- `collected_at TEXT NOT NULL`
+
+Constraints and indexes:
+
+- Unique: `(detected_application_id, source_type, metadata_key)`.
+- Foreign key: `detected_application_id` references
+  `detected_applications(id)` with cascade delete.
+- Index: `idx_application_metadata_detected_application_id`.
+
+Responsibility:
+
+- Stores structured metadata collected for a concrete detected application.
+- Uses generic key/value records so new metadata fields do not require new
+  columns.
+
+### `documentation_sources`
+
+Columns:
+
+- `id TEXT PRIMARY KEY`
+- `detected_application_id TEXT NOT NULL`
+- `source_type TEXT NOT NULL`
+- `source_reference TEXT NOT NULL`
+- `title TEXT`
+- `collected_at TEXT NOT NULL`
+
+Constraints and indexes:
+
+- Unique: `(detected_application_id, source_type, source_reference)`.
+- Foreign key: `detected_application_id` references
+  `detected_applications(id)` with cascade delete.
+- Index: `idx_documentation_sources_detected_application_id`.
+
+Responsibility:
+
+- Stores references to local or deterministically discovered documentation
+  sources for a concrete detected application.
+- Does not store crawled/downloaded documentation content.
+
+### `capability_evidence`
+
+Columns:
+
+- `id TEXT PRIMARY KEY`
+- `detected_application_id TEXT NOT NULL`
+- `capability_id TEXT NOT NULL`
+- `source_type TEXT NOT NULL`
+- `source_reference TEXT NOT NULL`
+- `evidence_text TEXT NOT NULL`
+- `confidence REAL NOT NULL CHECK (confidence >= 0.0 AND confidence <= 1.0)`
+- `inference_method TEXT NOT NULL`
+- `collected_at TEXT NOT NULL`
+
+Constraints and indexes:
+
+- Unique:
+  `(detected_application_id, capability_id, source_type, source_reference, inference_method)`.
+- Foreign key: `detected_application_id` references
+  `detected_applications(id)` with cascade delete.
+- Foreign key: `capability_id` references `capabilities(id)` with cascade
+  delete.
+- Index: `idx_capability_evidence_detected_application_id`.
+- Index: `idx_capability_evidence_capability_id`.
+
+Responsibility:
+
+- Stores short evidence that a concrete detected application supports an
+  existing capability.
+- Supports future capability inference without implementing inference in the
+  current code.
+
 ### `capability_examples`
 
 Columns:
@@ -673,6 +762,9 @@ Current seed data:
 - 24 capability examples: 12 English and 12 Ukrainian.
 - 12 short application instructions.
 - 0 seeded detected applications.
+- 0 seeded application metadata records.
+- 0 seeded documentation source records.
+- 0 seeded capability evidence records.
 
 Current runtime database location:
 
@@ -680,92 +772,12 @@ Current runtime database location:
 - The current macOS development path is
   `/Users/andriipichkorskiy/Library/Application Support/com.andriipichkorskyi.tauri-app/local-tool-recommender.sqlite3`.
 
-## 14. Planned SQLite Tables
+## 14. Future SQLite Notes
 
-These tables are planned, not implemented. Exact schemas should be finalized
-when the corresponding implementation cards are executed.
-
-### `application_metadata`
-
-Purpose:
-
-- Store metadata collected for a detected application.
-
-Conceptual fields:
-
-```text
-id
-detected_application_id
-source_type
-key
-value
-collected_at
-```
-
-Example source types:
-
-```text
-info_plist
-desktop_entry
-registry
-package_manifest
-```
-
-### `documentation_sources`
-
-Purpose:
-
-- Store references to discovered documentation.
-
-Conceptual fields:
-
-```text
-id
-detected_application_id
-source_type
-location
-title
-last_checked_at
-```
-
-Example source types:
-
-```text
-macos_help_book
-local_html
-local_pdf
-man_page
-official_url
-```
-
-### `capability_evidence`
-
-Purpose:
-
-- Store evidence supporting a detected application-to-capability relationship.
-
-Conceptual fields:
-
-```text
-id
-detected_application_id
-capability_id
-source_type
-source_ref
-evidence_text
-confidence
-inference_method
-created_at
-```
-
-Example inference methods:
-
-```text
-curated
-metadata_rule
-documentation_rule
-local_model
-```
+The metadata/documentation/evidence persistence tables are now implemented.
+Future schema work may still add richer application aliases or stable platform
+identifiers if matcher requirements need them. Query history and feedback
+storage remain intentionally out of scope for the current MVP foundation.
 
 ## 15. Current vs Planned Implementation Status
 
@@ -789,9 +801,9 @@ local_model
 | Real macOS application scanner           | Implemented                              |
 | System-tool scanner                      | Planned                                  |
 | Application normalization/catalog match  | Implemented deterministic matching       |
-| Metadata collection                      | Planned                                  |
-| Documentation discovery                  | Planned                                  |
-| Capability evidence table/model          | Planned                                  |
+| Metadata collection                      | Planned; persistence schema implemented  |
+| Documentation discovery                  | Planned; source schema implemented       |
+| Capability evidence table/model          | Implemented schema and repository API    |
 | Keyword intent baseline                  | Planned                                  |
 | Lightweight local model                  | Planned                                  |
 | Candidate resolver                       | Planned                                  |

@@ -1,6 +1,6 @@
 use rusqlite::Connection;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA_SQL: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -45,6 +45,61 @@ CREATE TABLE IF NOT EXISTS detected_applications (
     FOREIGN KEY (application_id) REFERENCES applications(id) ON DELETE SET NULL
 );
 
+CREATE TABLE IF NOT EXISTS application_metadata (
+    id TEXT PRIMARY KEY,
+    detected_application_id TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    metadata_key TEXT NOT NULL,
+    metadata_value TEXT NOT NULL,
+    collected_at TEXT NOT NULL,
+    UNIQUE (detected_application_id, source_type, metadata_key),
+    FOREIGN KEY (detected_application_id) REFERENCES detected_applications(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_application_metadata_detected_application_id
+    ON application_metadata(detected_application_id);
+
+CREATE TABLE IF NOT EXISTS documentation_sources (
+    id TEXT PRIMARY KEY,
+    detected_application_id TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    source_reference TEXT NOT NULL,
+    title TEXT,
+    collected_at TEXT NOT NULL,
+    UNIQUE (detected_application_id, source_type, source_reference),
+    FOREIGN KEY (detected_application_id) REFERENCES detected_applications(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_documentation_sources_detected_application_id
+    ON documentation_sources(detected_application_id);
+
+CREATE TABLE IF NOT EXISTS capability_evidence (
+    id TEXT PRIMARY KEY,
+    detected_application_id TEXT NOT NULL,
+    capability_id TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    source_reference TEXT NOT NULL,
+    evidence_text TEXT NOT NULL,
+    confidence REAL NOT NULL CHECK (confidence >= 0.0 AND confidence <= 1.0),
+    inference_method TEXT NOT NULL,
+    collected_at TEXT NOT NULL,
+    UNIQUE (
+        detected_application_id,
+        capability_id,
+        source_type,
+        source_reference,
+        inference_method
+    ),
+    FOREIGN KEY (detected_application_id) REFERENCES detected_applications(id) ON DELETE CASCADE,
+    FOREIGN KEY (capability_id) REFERENCES capabilities(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_capability_evidence_detected_application_id
+    ON capability_evidence(detected_application_id);
+
+CREATE INDEX IF NOT EXISTS idx_capability_evidence_capability_id
+    ON capability_evidence(capability_id);
+
 CREATE TABLE IF NOT EXISTS capability_examples (
     id TEXT PRIMARY KEY,
     capability_id TEXT NOT NULL,
@@ -67,6 +122,7 @@ CREATE TABLE IF NOT EXISTS application_instructions (
 
 INSERT OR IGNORE INTO schema_migrations (version) VALUES (1);
 INSERT OR IGNORE INTO schema_migrations (version) VALUES (2);
+INSERT OR IGNORE INTO schema_migrations (version) VALUES (3);
 "#;
 
 pub fn run_migrations(connection: &Connection) -> rusqlite::Result<()> {

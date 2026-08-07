@@ -21,6 +21,18 @@ pub struct ApplicationRecord {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DetectedApplicationRecord {
+    pub id: String,
+    pub application_id: Option<String>,
+    pub name: String,
+    pub path: String,
+    pub version: Option<String>,
+    pub platform: String,
+    pub detected_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ApplicationCapabilityRecord {
     pub application_id: String,
     pub capability_id: String,
@@ -44,6 +56,42 @@ pub struct ApplicationInstructionRecord {
     pub capability_id: String,
     pub language: String,
     pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationMetadataRecord {
+    pub id: String,
+    pub detected_application_id: String,
+    pub source_type: String,
+    pub metadata_key: String,
+    pub metadata_value: String,
+    pub collected_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentationSourceRecord {
+    pub id: String,
+    pub detected_application_id: String,
+    pub source_type: String,
+    pub source_reference: String,
+    pub title: Option<String>,
+    pub collected_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityEvidenceRecord {
+    pub id: String,
+    pub detected_application_id: String,
+    pub capability_id: String,
+    pub source_type: String,
+    pub source_reference: String,
+    pub evidence_text: String,
+    pub confidence: f64,
+    pub inference_method: String,
+    pub collected_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

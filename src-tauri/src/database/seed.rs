@@ -8,10 +8,13 @@ use super::{DatabaseResult, Repository};
 pub struct SeedSummary {
     pub application_capabilities_count: i64,
     pub application_instructions_count: i64,
+    pub application_metadata_count: i64,
     pub applications_count: i64,
     pub capabilities_count: i64,
+    pub capability_evidence_count: i64,
     pub capability_examples_count: i64,
     pub detected_applications_count: i64,
+    pub documentation_sources_count: i64,
     pub english_examples_count: i64,
     pub ukrainian_examples_count: i64,
 }
@@ -715,10 +718,13 @@ pub fn seed_initial_data(repository: &Repository) -> DatabaseResult<SeedSummary>
     Ok(SeedSummary {
         application_capabilities_count: repository.count_application_capabilities()?,
         application_instructions_count: repository.count_application_instructions()?,
+        application_metadata_count: repository.count_application_metadata()?,
         applications_count: repository.count_applications()?,
         capabilities_count: repository.count_capabilities()?,
+        capability_evidence_count: repository.count_capability_evidence()?,
         capability_examples_count: repository.count_capability_examples()?,
         detected_applications_count: repository.count_detected_applications()?,
+        documentation_sources_count: repository.count_documentation_sources()?,
         english_examples_count: repository.count_capability_examples_by_language("en")?,
         ukrainian_examples_count: repository.count_capability_examples_by_language("uk")?,
     })
@@ -744,6 +750,9 @@ mod tests {
         assert_eq!(first_seed.english_examples_count, 12);
         assert_eq!(first_seed.ukrainian_examples_count, 12);
         assert_eq!(first_seed.detected_applications_count, 0);
+        assert_eq!(first_seed.application_metadata_count, 0);
+        assert_eq!(first_seed.documentation_sources_count, 0);
+        assert_eq!(first_seed.capability_evidence_count, 0);
 
         Ok(())
     }
