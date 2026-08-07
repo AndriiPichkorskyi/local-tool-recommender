@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  DetectedApplicationMatch,
   DiscoveredApplication,
   MockApplication,
   MockRecommendation,
@@ -26,6 +27,13 @@ export function getMockApplications(): Promise<MockApplication[]> {
  */
 export function scanInstalledApplications(): Promise<DiscoveredApplication[]> {
   return invoke<DiscoveredApplication[]>("scan_installed_applications");
+}
+
+/**
+ * Matches locally discovered applications against the curated SQLite catalog.
+ */
+export function matchInstalledApplications(): Promise<DetectedApplicationMatch[]> {
+  return invoke<DetectedApplicationMatch[]>("match_installed_applications");
 }
 
 /**

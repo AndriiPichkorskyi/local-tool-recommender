@@ -2,6 +2,7 @@ import {
   getMockApplications,
   getOsInfo,
   getTestRecommendations,
+  matchInstalledApplications,
   scanInstalledApplications,
 } from "./tauri";
 import type { OsInfo } from "../types/ipc";
@@ -9,6 +10,7 @@ import type { OsInfo } from "../types/ipc";
 export type IpcSmokeCheckResult = {
   applicationsCount: number;
   discoveredApplicationsCount: number;
+  matchedApplicationsCount: number;
   osInfo: OsInfo;
   recommendationsCount: number;
 };
@@ -22,20 +24,26 @@ export async function runIpcSmokeCheck(): Promise<IpcSmokeCheckResult | null> {
   }
 
   const osInfo = await getOsInfo();
-  const [applications, discoveredApplications, recommendations] = await Promise.all([
-    getMockApplications(),
-    scanInstalledApplications(),
-    getTestRecommendations("video.compress", osInfo.platform),
-  ]);
+  const [applications, discoveredApplications, matchedApplications, recommendations] =
+    await Promise.all([
+      getMockApplications(),
+      scanInstalledApplications(),
+      matchInstalledApplications(),
+      getTestRecommendations("video.compress", osInfo.platform),
+    ]);
 
   console.info("[ipc smoke check] get_os_info", osInfo);
   console.info("[ipc smoke check] get_mock_applications", applications);
   console.info("[ipc smoke check] scan_installed_applications", discoveredApplications);
+  console.info("[ipc smoke check] match_installed_applications", matchedApplications);
   console.info("[ipc smoke check] get_test_recommendations", recommendations);
 
   return {
     applicationsCount: applications.length,
     discoveredApplicationsCount: discoveredApplications.length,
+    matchedApplicationsCount: matchedApplications.filter(
+      (applicationMatch) => applicationMatch.catalogApplication !== null,
+    ).length,
     osInfo,
     recommendationsCount: recommendations.length,
   };

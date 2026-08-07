@@ -18,6 +18,23 @@ export type DiscoveredApplication = {
   version: string | null;
 };
 
+export type CatalogApplication = {
+  id: string;
+  isFree: boolean;
+  isLocal: boolean;
+  isSystem: boolean;
+  name: string;
+  platform: string;
+};
+
+export type ApplicationMatchMethod = "identifier" | "normalizedName" | "ambiguous" | "unmatched";
+
+export type DetectedApplicationMatch = {
+  catalogApplication: CatalogApplication | null;
+  discoveredApplication: DiscoveredApplication;
+  matchMethod: ApplicationMatchMethod;
+};
+
 export type MockApplication = ToolApplication;
 
 export type MockRecommendation = Recommendation;

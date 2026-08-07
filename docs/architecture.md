@@ -93,13 +93,14 @@ User Query -> Normalization   |
 Current status of that target:
 
 - Implemented: React command-palette UI shell, Tauri IPC, Rust commands, shared
-  platform adapter abstraction, bounded macOS application scanning, SQLite
+  platform adapter abstraction, bounded macOS application scanning,
+  deterministic application matching against the curated catalog, SQLite
   initialization, migrations, repository layer, seed catalog data, and
   database-backed test recommendations.
-- Planned: Windows/Linux discovery behavior, system-tool discovery, metadata
-  collectors, documentation collectors, capability evidence storage, intent
-  detection, deterministic ranking, application launching, and optional screen
-  OCR.
+- Planned: Windows/Linux discovery behavior, system-tool discovery, richer alias
+  data if needed, metadata collectors, documentation collectors, capability
+  evidence storage, intent detection, deterministic ranking, application
+  launching, and optional screen OCR.
 
 ## 2. Frontend / Backend Boundary
 
@@ -233,6 +234,9 @@ Current implementation:
 - The `detected_applications` table exists.
 - macOS application scanning is implemented behind `PlatformAdapter` and returns
   platform-independent discovered application records.
+- Deterministic matching compares discovered applications against curated
+  catalog records loaded from SQLite. The current catalog has no stable
+  identifier column, so matching currently uses exact normalized-name fallback.
 - The scanner currently returns results to callers and does not persist them.
 - Seed data does not populate `detected_applications`.
 
@@ -784,7 +788,7 @@ local_model
 | Real Windows/Linux discovery behavior    | Planned                                  |
 | Real macOS application scanner           | Implemented                              |
 | System-tool scanner                      | Planned                                  |
-| Application normalization                | Planned                                  |
+| Application normalization/catalog match  | Implemented deterministic matching       |
 | Metadata collection                      | Planned                                  |
 | Documentation discovery                  | Planned                                  |
 | Capability evidence table/model          | Planned                                  |
@@ -816,6 +820,8 @@ Rust/Tauri:
 
 - `src-tauri/src/lib.rs`: Tauri builder, database initialization, seed startup,
   command registration.
+- `src-tauri/src/application_matching.rs`: platform-independent deterministic
+  matching between discovered applications and curated catalog records.
 - `src-tauri/src/commands/mod.rs`: Tauri command handlers and DTO mapping.
 - `src-tauri/src/database/mod.rs`: database path, initialization, debug smoke
   check entry points.
@@ -842,6 +848,9 @@ Implemented Tauri commands:
   application records through the current platform adapter. On macOS, this scans
   bounded `.app` bundle locations and reads basic bundle metadata where
   available.
+- `match_installed_applications`: scans local applications, loads the curated
+  SQLite catalog once, and returns structured matched, ambiguous, or unmatched
+  results with a match method.
 - `get_mock_recommendations`: compatibility command that currently returns
   database-backed test recommendations for `video.compress`.
 - `get_test_recommendations(capabilityId, platform?)`: reads matching
@@ -865,6 +874,8 @@ Current SQLite-backed data available to frontend through IPC:
 - OS information from Rust.
 - Catalog applications from SQLite.
 - Real discovered applications from the current platform adapter.
+- Matched discovered applications with optional curated catalog records and an
+  explicit method for ambiguous/unmatched cases.
 - Database-backed test recommendations for a requested capability.
 
 There is no second hardcoded backend catalog in React. The frontend mock

@@ -1,3 +1,4 @@
+mod application_matching;
 mod commands;
 mod database;
 pub mod platform;
@@ -45,6 +46,7 @@ pub fn run() {
             commands::get_os_info,
             commands::get_mock_applications,
             commands::scan_installed_applications,
+            commands::match_installed_applications,
             commands::get_mock_recommendations,
             commands::get_test_recommendations
         ])

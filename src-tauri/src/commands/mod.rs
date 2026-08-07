@@ -1,3 +1,4 @@
+use crate::application_matching::{self, DetectedApplicationMatch};
 use crate::database;
 use crate::database::models::{ApplicationRecord, TestRecommendationRecord};
 use crate::database::Repository;
@@ -147,6 +148,41 @@ pub fn scan_installed_applications() -> Result<Vec<DiscoveredApplication>, Strin
 }
 
 #[tauri::command]
+pub fn match_installed_applications(
+    app_handle: AppHandle,
+) -> Result<Vec<DetectedApplicationMatch>, String> {
+    log_command("match_installed_applications");
+
+    let repository = open_repository(&app_handle)?;
+    let catalog_applications = repository
+        .list_applications()
+        .map_err(|error| error.to_string())?;
+    let discovered_applications = platform::current_platform_adapter()
+        .discover_applications()
+        .map_err(|error| error.to_string())?;
+    let matches = application_matching::match_discovered_applications(
+        discovered_applications,
+        &catalog_applications,
+    );
+
+    #[cfg(debug_assertions)]
+    {
+        let matched_count = matches
+            .iter()
+            .filter(|application_match| application_match.catalog_application.is_some())
+            .count();
+
+        eprintln!(
+            "[ipc] match_installed_applications matched {} of {} applications",
+            matched_count,
+            matches.len()
+        );
+    }
+
+    Ok(matches)
+}
+
+#[tauri::command]
 pub fn get_mock_recommendations(app_handle: AppHandle) -> Result<Vec<Recommendation>, String> {
     log_command("get_mock_recommendations");
 
@@ -188,5 +224,37 @@ mod tests {
         assert!(applications
             .iter()
             .all(|application| application.platform == "macos"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn match_installed_applications_backend_path_matches_seed_catalog() {
+        let repository = crate::database::Repository::open_in_memory()
+            .expect("in-memory repository should open");
+        crate::database::seed_initial_data(&repository).expect("seed data should load");
+
+        let catalog_applications = repository
+            .list_applications()
+            .expect("catalog applications should read");
+        let discovered_applications = platform::current_platform_adapter()
+            .discover_applications()
+            .expect("macOS application scan should complete");
+        let matches = application_matching::match_discovered_applications(
+            discovered_applications,
+            &catalog_applications,
+        );
+        let matched_count = matches
+            .iter()
+            .filter(|application_match| application_match.catalog_application.is_some())
+            .count();
+
+        eprintln!(
+            "match_installed_applications backend path matched {} of {} applications",
+            matched_count,
+            matches.len()
+        );
+
+        assert!(!matches.is_empty());
+        assert!(matched_count > 0);
     }
 }
