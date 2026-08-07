@@ -1,70 +1,841 @@
-1. System overview
+# Local Tool Recommender Architecture
 
-2. Main recommendation pipeline
+This document describes the current repository architecture and the planned MVP
+architecture. It is intended to be useful for future implementation tasks and as
+a technical source for the thesis architecture section.
 
-3. Frontend / backend architecture
+The most important distinction in this document is:
 
-4. Platform adapters
+- Current / implemented: present in the repository today.
+- Planned for MVP: architectural direction, not implemented yet.
 
-5. Application discovery pipeline
+The current visible `CommandPalette` recommendation flow still uses frontend
+mock data for UI-state development. The backend already exposes Tauri commands,
+SQLite persistence, repository logic, seed/catalog data, and database-backed
+test/catalog access.
 
-6. Metadata collectors
+## 1. Architecture Overview
 
-7. Documentation collectors
+The project is a local-first desktop application that recommends local or system
+tools for a natural-language task. The MVP architecture separates UI concerns,
+native system access, persistence, capability discovery, and recommendation
+logic.
 
-8. Capability evidence model
+Current implemented foundation:
 
-9. Intent detection
-   - Keyword baseline
-   - Lightweight local model
-   - fallback
+```text
+React + TypeScript + Vite
+        |
+        v
+Tauri IPC
+        |
+        v
+Rust backend
+        |
+        v
+Repository layer
+        |
+        v
+SQLite
+```
 
-10. Candidate resolution
-
-11. Deterministic ranking
-
-12. SQLite / data model
-
-13. Screen context pipeline
-
-14. Privacy boundaries
-
-15. Current implementation status
+Target MVP pipeline:
 
 ```text
                          LOCAL DEVICE
-                              │
-                  ┌───────────┴───────────┐
-                  │                       │
+                              |
+                  +-----------+-----------+
+                  |                       |
            Platform Adapter       Application Scanner
-                  │                       │
-                  └──────────┬────────────┘
-                             ↓
+                  |                       |
+                  +-----------+-----------+
+                              |
+                              v
                    Detected Applications
-                             ↓
+                              |
+                              v
                     Metadata Collectors
-                             ↓
+                              |
+                              v
                 Documentation Collectors
-                             ↓
+                              |
+                              v
                     Capability Evidence
-                             ↓
-                          SQLite
-                             │
-                             │
-
-User Query → Normalization │
-↓ │
-Keyword Baseline │
-↓ │
-Lightweight Local Model │
-↓ │
-Capability ──────┘
-↓
-Candidate Resolver
-↓
-Deterministic Ranking
-↓
-Explainable Recommendations
-↓
-Launch / Instruction
+                              |
+                              v
+                           SQLite
+                              |
+                              |
+User Query -> Normalization   |
+                |             |
+                v             |
+         Keyword Baseline     |
+                |             |
+                v             |
+    Lightweight Local Model   |
+                |             |
+                v             |
+            Capability -------+
+                |
+                v
+        Candidate Resolver
+                |
+                v
+     Deterministic Ranking
+                |
+                v
+ Explainable Recommendations
+                |
+                v
+       Launch / Instruction
 ```
+
+Current status of that target:
+
+- Implemented: React command-palette UI shell, Tauri IPC, Rust commands, SQLite
+  initialization, migrations, repository layer, seed catalog data, and
+  database-backed test recommendations.
+- Planned: platform adapters, real application scanning, metadata collectors,
+  documentation collectors, capability evidence storage, intent detection,
+  deterministic ranking, application launching, and optional screen OCR.
+
+## 2. Frontend / Backend Boundary
+
+The intended boundary is:
+
+```text
+React
+  |
+  v
+Frontend service layer
+  |
+  v
+Tauri IPC
+  |
+  v
+Rust commands
+  |
+  v
+Rust services / repositories
+  |
+  v
+SQLite or platform APIs
+```
+
+Current implementation:
+
+- React calls Tauri through `src/services/tauri.ts`.
+- Frontend IPC response types live in `src/types/ipc.ts`.
+- Shared UI recommendation types live in `src/types/recommendations.ts`.
+- Tauri commands live in `src-tauri/src/commands/mod.rs`.
+- Database access is encapsulated in `src-tauri/src/database`.
+
+Boundary rules:
+
+- React must not access SQLite directly.
+- React must not execute OS-specific scanning logic.
+- Filesystem access, system integration, application scanning, launching,
+  permissions, and SQLite persistence belong in Rust.
+- Tauri command handlers should stay small.
+- Non-trivial backend logic belongs in Rust modules, services, or repositories.
+- Structured data should cross the IPC boundary.
+
+Important current limitation:
+
+The main visible `CommandPalette` still uses UI-only mock recommendations to
+demonstrate states such as idle, loading, recommendations, instructions,
+permission, no results, and error. It should be connected to the real pipeline
+only after intent detection and recommendation logic are implemented.
+
+## 3. Platform Adapter Architecture
+
+Platform-specific behavior should be isolated behind platform interfaces:
+
+```text
+Domain / Application Logic
+        |
+        v
+Platform Interface
+        |
+        v
++---------------+-----------------+---------------+
+| macOS Adapter | Windows Adapter | Linux Adapter |
++---------------+-----------------+---------------+
+```
+
+Planned responsibilities:
+
+- OS information.
+- Application discovery.
+- Application launching.
+- Metadata collection.
+- Local documentation discovery where supported.
+- Screen capture.
+- Permission checks.
+- OS-specific system tools.
+
+Current implementation:
+
+- `get_os_info` returns basic platform and architecture using Rust standard
+  constants.
+- No full platform adapter module exists yet.
+
+MVP direction:
+
+- macOS is the primary full implementation target.
+- Windows and Ubuntu need basic adapters during the MVP, with shared domain
+  logic and explicit unsupported results where full behavior is not available.
+
+## 4. Application Scanning Pipeline
+
+Planned scan flow:
+
+```text
+Platform Adapter
+      |
+      v
+Application Scanner
+      |
+      v
+Raw detected applications
+      |
+      v
+Application normalization
+      |
+      v
+DetectedApplication domain objects
+      |
+      v
+Repository
+      |
+      v
+detected_applications
+```
+
+The scanner output represents applications actually found on the current
+device. A detected application may match a known catalog application, but
+unknown detected applications should still be stored and represented.
+
+Current implementation:
+
+- The `detected_applications` table exists.
+- Real scanning is not implemented.
+- Seed data does not populate `detected_applications`.
+
+## 5. Curated Applications vs Detected Applications
+
+These two concepts must stay separate.
+
+### `applications`
+
+`applications` is the curated/reference catalog of known applications. It can
+contain applications that are not installed on the current device.
+
+Examples from current seed data:
+
+- Preview.
+- HandBrake.
+- FFmpeg.
+- Snipping Tool.
+- Tesseract.
+
+A row in `applications` is not proof that the program is installed.
+
+### `detected_applications`
+
+`detected_applications` represents applications actually discovered on the
+current device by a future scanner.
+
+Conceptual relationship:
+
+```text
+applications
+     ^
+     | optional match
+detected_applications
+```
+
+A detected application may reference a curated application through the nullable
+`application_id` field. Unknown detected applications should be representable by
+leaving that field empty.
+
+## 6. Metadata and Documentation Discovery
+
+Planned local-first discovery flow:
+
+```text
+Detected Application
+        |
+        v
+Metadata Collector
+        |
+        v
+Local Documentation Collector
+        |
+        v
+Structured Evidence
+```
+
+For macOS, planned metadata/documentation sources include:
+
+- `Info.plist`.
+- Bundle identifier.
+- Version.
+- Supported document/content types.
+- Export types where available.
+- URL schemes.
+- Local Help Book or other local documentation.
+
+Metadata is evidence, not automatic proof of a capability. For example:
+
+```text
+Application supports PDF files
+```
+
+does not automatically prove:
+
+```text
+pdf.merge
+```
+
+Official online documentation may later be used as a fallback, but the primary
+discovery flow should remain local-first.
+
+Current implementation:
+
+- Metadata collectors are not implemented.
+- Documentation collectors are not implemented.
+- No metadata/documentation tables exist yet.
+
+## 7. Capability Evidence Model
+
+Evidence-based capability discovery is planned so the application can explain
+why a detected tool is considered useful for a capability.
+
+A detected application's capability may be supported by:
+
+1. Curated `application_capabilities`.
+2. Metadata.
+3. Local documentation.
+4. Deterministic inference rules.
+5. Lightweight local-model inference where appropriate.
+
+Evidence should preserve:
+
+- Application or detected application reference.
+- Capability.
+- Source.
+- Source reference.
+- Confidence.
+- Inference method.
+- Short evidence or explanation.
+
+The lightweight local model must not invent capabilities from an application
+name without supporting evidence. It may help classify or interpret collected
+evidence, but it should not become the source of truth.
+
+Current implementation:
+
+- Curated application-capability mappings exist in `application_capabilities`.
+- A dedicated `capability_evidence` table is planned, not implemented.
+
+## 8. Intent Detection Architecture
+
+Planned hybrid MVP flow:
+
+```text
+Natural-language query
+        |
+        v
+Normalization
+        |
+        v
+Keyword / rule baseline
+        |
+        v
+Lightweight local model
+        |
+        v
+Supported capability
+```
+
+The keyword/rule engine remains:
+
+- Baseline.
+- Deterministic fallback.
+- Evaluation comparison.
+- Recovery path if the local model fails or times out.
+
+The lightweight local model is planned for:
+
+- Ukrainian and English query understanding.
+- Intent classification.
+- Semantic matching to the fixed capability set.
+
+The local model must only return supported capability IDs. It must not:
+
+- Create arbitrary capabilities.
+- Launch applications.
+- Execute commands.
+- Be treated as the source of truth for OS/application functionality.
+
+Current implementation:
+
+- Intent detection is not implemented.
+- The main `CommandPalette` does not yet translate a user query into a real
+  capability lookup.
+- `capability_examples` already stores English and Ukrainian examples that can
+  support later intent work.
+
+## 9. Candidate Resolution and Deterministic Ranking
+
+Planned recommendation flow:
+
+```text
+Capability
+    +
+Detected applications
+    +
+Capability evidence
+        |
+        v
+Candidate Resolver
+        |
+        v
+Deterministic Ranking
+```
+
+Potential ranking factors:
+
+- Required capability match.
+- Evidence confidence.
+- Actually detected/installed.
+- Local availability.
+- System/official tool.
+- Free.
+- Requires Internet.
+- Usability or ease of use where known.
+
+The final ranking should remain deterministic in the MVP. The local LLM should
+not directly determine the final recommendation order.
+
+Current implementation:
+
+- There is no full ranking engine.
+- `get_test_recommendations` returns catalog-backed test recommendations from
+  SQLite using `application_capabilities.confidence`, sorted by static
+  confidence and limited to three results.
+
+## 10. Explainable Recommendations
+
+Every recommendation should contain more than a numeric score.
+
+Conceptual shape:
+
+```text
+Recommendation
+- application
+- capability
+- score
+- explanation
+- availability/status information
+```
+
+Example target explanation:
+
+```text
+HandBrake is recommended because it is installed, works locally,
+is free, and has strong evidence for video compression.
+```
+
+In the planned MVP, evidence and ranking factors should be used to generate the
+explanation.
+
+Current implementation:
+
+- Frontend mock recommendations include explanation and instruction steps.
+- Backend database-backed test recommendations include application, capability,
+  static score, generated explanation, and instruction steps from
+  `application_instructions` when available.
+- Backend catalog records are not treated as installed applications.
+
+## 11. Screen Capture / OCR Optional Context
+
+Screen context is separate from the main recommendation pipeline.
+
+Planned flow:
+
+```text
+Explicit user action
+        |
+        v
+Single screenshot
+        |
+        v
+Local OCR
+        |
+        v
+Extracted text
+        |
+        v
+Additional intent context
+```
+
+Constraints:
+
+- Explicit user action only.
+- Permission must be checked.
+- Capture one screenshot.
+- OCR should run locally.
+- No continuous screen monitoring.
+- No automatic UI interaction.
+- Screenshot editor and overlay are outside MVP.
+- Temporary screenshot data should not be permanently stored unless explicitly
+  required.
+
+Current implementation:
+
+- The UI has a `PermissionDialog` mock state.
+- Real screen capture and OCR are not implemented.
+
+## 12. Privacy Boundaries
+
+MVP privacy principles:
+
+- Local-first processing.
+- No mandatory cloud LLM.
+- No background screen monitoring.
+- No hidden keyboard/input collection.
+- No default user query history.
+- No feedback-history storage.
+- No autonomous execution.
+- Application launching happens only after explicit user action.
+- Arbitrary user or model text must never be executed as shell commands.
+
+Current implementation:
+
+- No query-history table exists.
+- No feedback table exists.
+- No application launcher exists.
+- No screen capture/OCR pipeline exists.
+
+## 13. Current SQLite Tables
+
+The current schema is defined in `src-tauri/src/database/schema.rs` with schema
+version `2`.
+
+### `schema_migrations`
+
+Columns:
+
+- `version INTEGER PRIMARY KEY`
+- `applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP`
+
+Responsibility:
+
+- Tracks applied schema versions.
+
+### `capabilities`
+
+Columns:
+
+- `id TEXT PRIMARY KEY`
+- `name TEXT NOT NULL`
+- `description TEXT NOT NULL`
+
+Responsibility:
+
+- Stores supported platform-independent capabilities.
+
+### `applications`
+
+Columns:
+
+- `id TEXT PRIMARY KEY`
+- `name TEXT NOT NULL`
+- `platform TEXT NOT NULL`
+- `is_system INTEGER NOT NULL CHECK (is_system IN (0, 1))`
+- `is_free INTEGER NOT NULL CHECK (is_free IN (0, 1))`
+- `is_local INTEGER NOT NULL CHECK (is_local IN (0, 1))`
+
+Responsibility:
+
+- Stores the curated/reference catalog of known system and third-party tools.
+- Does not prove that an application is installed on the current device.
+
+### `application_capabilities`
+
+Columns:
+
+- `application_id TEXT NOT NULL`
+- `capability_id TEXT NOT NULL`
+- `confidence REAL NOT NULL CHECK (confidence >= 0.0 AND confidence <= 1.0)`
+
+Constraints:
+
+- Primary key: `(application_id, capability_id)`.
+- Foreign key: `application_id` references `applications(id)` with cascade
+  delete.
+- Foreign key: `capability_id` references `capabilities(id)` with cascade
+  delete.
+
+Responsibility:
+
+- Stores curated application-to-capability mappings with static confidence.
+
+### `detected_applications`
+
+Columns:
+
+- `id TEXT PRIMARY KEY`
+- `application_id TEXT`
+- `name TEXT NOT NULL`
+- `path TEXT NOT NULL`
+- `version TEXT`
+- `platform TEXT NOT NULL`
+- `detected_at TEXT NOT NULL`
+
+Constraints:
+
+- Foreign key: `application_id` references `applications(id)` with set-null on
+  delete.
+
+Responsibility:
+
+- Reserved for applications actually found on the current device.
+- Must not be populated by fake catalog seed data.
+
+### `capability_examples`
+
+Columns:
+
+- `id TEXT PRIMARY KEY`
+- `capability_id TEXT NOT NULL`
+- `text TEXT NOT NULL`
+- `language TEXT NOT NULL`
+
+Constraints:
+
+- Unique: `(capability_id, text, language)`.
+- Foreign key: `capability_id` references `capabilities(id)` with cascade
+  delete.
+
+Responsibility:
+
+- Stores English and Ukrainian example queries for supported capabilities.
+- These examples are not user query history.
+
+### `application_instructions`
+
+Columns:
+
+- `id TEXT PRIMARY KEY`
+- `application_id TEXT NOT NULL`
+- `capability_id TEXT NOT NULL`
+- `language TEXT NOT NULL`
+- `content TEXT NOT NULL`
+
+Constraints:
+
+- Unique: `(application_id, capability_id, language)`.
+- Foreign key: `application_id` references `applications(id)` with cascade
+  delete.
+- Foreign key: `capability_id` references `capabilities(id)` with cascade
+  delete.
+
+Responsibility:
+
+- Stores short known instructions for selected application/capability pairs.
+
+Current seed data:
+
+- 12 capabilities.
+- 20 curated applications.
+- 30 application-capability mappings.
+- 24 capability examples: 12 English and 12 Ukrainian.
+- 12 short application instructions.
+- 0 seeded detected applications.
+
+Current runtime database location:
+
+- The database file is created in the Tauri application data directory.
+- The current macOS development path is
+  `/Users/andriipichkorskiy/Library/Application Support/com.andriipichkorskyi.tauri-app/local-tool-recommender.sqlite3`.
+
+## 14. Planned SQLite Tables
+
+These tables are planned, not implemented. Exact schemas should be finalized
+when the corresponding implementation cards are executed.
+
+### `application_metadata`
+
+Purpose:
+
+- Store metadata collected for a detected application.
+
+Conceptual fields:
+
+```text
+id
+detected_application_id
+source_type
+key
+value
+collected_at
+```
+
+Example source types:
+
+```text
+info_plist
+desktop_entry
+registry
+package_manifest
+```
+
+### `documentation_sources`
+
+Purpose:
+
+- Store references to discovered documentation.
+
+Conceptual fields:
+
+```text
+id
+detected_application_id
+source_type
+location
+title
+last_checked_at
+```
+
+Example source types:
+
+```text
+macos_help_book
+local_html
+local_pdf
+man_page
+official_url
+```
+
+### `capability_evidence`
+
+Purpose:
+
+- Store evidence supporting a detected application-to-capability relationship.
+
+Conceptual fields:
+
+```text
+id
+detected_application_id
+capability_id
+source_type
+source_ref
+evidence_text
+confidence
+inference_method
+created_at
+```
+
+Example inference methods:
+
+```text
+curated
+metadata_rule
+documentation_rule
+local_model
+```
+
+## 15. Current vs Planned Implementation Status
+
+| Component                                | Status                                   |
+| ---------------------------------------- | ---------------------------------------- |
+| React command-palette UI                 | Implemented, currently uses UI mock flow |
+| Reusable MVP UI components/states        | Implemented                              |
+| Frontend Tauri service layer             | Implemented                              |
+| Tauri IPC                                | Implemented                              |
+| Rust backend structure                   | Implemented                              |
+| SQLite initialization                    | Implemented                              |
+| SQLite migrations                        | Implemented                              |
+| Repository layer                         | Implemented                              |
+| Curated capability/application seed      | Implemented                              |
+| Database-backed catalog/test access      | Implemented                              |
+| Database-backed main CommandPalette flow | Planned                                  |
+| Platform adapters                        | Planned                                  |
+| Real application scanner                 | Planned                                  |
+| Application normalization                | Planned                                  |
+| Metadata collection                      | Planned                                  |
+| Documentation discovery                  | Planned                                  |
+| Capability evidence table/model          | Planned                                  |
+| Keyword intent baseline                  | Planned                                  |
+| Lightweight local model                  | Planned                                  |
+| Candidate resolver                       | Planned                                  |
+| Deterministic ranking                    | Planned                                  |
+| Application launcher                     | Planned                                  |
+| Screen capture/OCR                       | Planned                                  |
+
+## Current Repository Modules
+
+Frontend:
+
+- `src/App.tsx`: root shell and development-only IPC status badge.
+- `src/features/command-palette/CommandPalette.tsx`: compact UI state flow with
+  frontend mock recommendations.
+- `src/components/ui`: reusable `Button`, `Input`, and `Spinner`.
+- `src/components/states`: reusable loading, empty/no-results, and error
+  states.
+- `src/features/recommendations`: recommendation item/list UI.
+- `src/features/instructions`: instruction panel UI.
+- `src/features/screen-analysis`: permission dialog UI state.
+- `src/services/tauri.ts`: typed Tauri IPC wrappers.
+- `src/services/ipcSmokeCheck.ts`: development-only IPC smoke check.
+- `src/types`: frontend IPC and recommendation types.
+
+Rust/Tauri:
+
+- `src-tauri/src/lib.rs`: Tauri builder, database initialization, seed startup,
+  command registration.
+- `src-tauri/src/commands/mod.rs`: Tauri command handlers and DTO mapping.
+- `src-tauri/src/database/mod.rs`: database path, initialization, debug smoke
+  check entry points.
+- `src-tauri/src/database/schema.rs`: SQLite schema initialization.
+- `src-tauri/src/database/repository.rs`: repository queries and upserts.
+- `src-tauri/src/database/models.rs`: Rust records used by repository logic.
+- `src-tauri/src/database/seed.rs`: idempotent seed data and seed tests.
+
+## Current IPC Commands
+
+Implemented Tauri commands:
+
+- `get_os_info`: returns `platform` and `architecture`.
+- `get_mock_applications`: reads catalog applications from SQLite through the
+  repository layer.
+- `get_mock_recommendations`: compatibility command that currently returns
+  database-backed test recommendations for `video.compress`.
+- `get_test_recommendations(capabilityId, platform?)`: reads matching
+  applications from SQLite using `applications` plus `application_capabilities`,
+  optionally includes only the requested platform and `cross-platform`, sorts by
+  static confidence, and returns at most three recommendations.
+
+The command names still include "mock" in places for compatibility with the
+current frontend development flow. The backend data source for catalog/test
+recommendations is SQLite, not a Rust hardcoded recommendation list.
+
+## Current Data Source Boundaries
+
+Current frontend mock data:
+
+- The visible `CommandPalette` uses a local `mockRecommendations` array only to
+  exercise UI states and action flows.
+
+Current SQLite-backed data available to frontend through IPC:
+
+- OS information from Rust.
+- Catalog applications from SQLite.
+- Database-backed test recommendations for a requested capability.
+
+There is no second hardcoded backend catalog in React. The frontend mock
+recommendations should not be expanded into a duplicate source of truth.
