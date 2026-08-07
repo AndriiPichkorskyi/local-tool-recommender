@@ -63,7 +63,7 @@ pub fn run_development_smoke_check() -> DatabaseResult<DatabaseSmokeCheck> {
     let application = ApplicationRecord {
         id: DEVELOPMENT_SMOKE_APPLICATION_ID.to_string(),
         name: "Development Smoke Application".to_string(),
-        platform: std::env::consts::OS.to_string(),
+        platform: "development".to_string(),
         is_system: false,
         is_free: true,
         is_local: true,

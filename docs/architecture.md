@@ -92,12 +92,13 @@ User Query -> Normalization   |
 
 Current status of that target:
 
-- Implemented: React command-palette UI shell, Tauri IPC, Rust commands, SQLite
-  initialization, migrations, repository layer, seed catalog data, and
-  database-backed test recommendations.
-- Planned: platform adapters, real application scanning, metadata collectors,
-  documentation collectors, capability evidence storage, intent detection,
-  deterministic ranking, application launching, and optional screen OCR.
+- Implemented: React command-palette UI shell, Tauri IPC, Rust commands, shared
+  platform adapter abstraction, SQLite initialization, migrations, repository
+  layer, seed catalog data, and database-backed test recommendations.
+- Planned: real platform-specific adapter behavior, real application scanning,
+  metadata collectors, documentation collectors, capability evidence storage,
+  intent detection, deterministic ranking, application launching, and optional
+  screen OCR.
 
 ## 2. Frontend / Backend Boundary
 
@@ -176,9 +177,17 @@ Planned responsibilities:
 
 Current implementation:
 
-- `get_os_info` returns basic platform and architecture using Rust standard
-  constants.
-- No full platform adapter module exists yet.
+- `src-tauri/src/platform` defines the shared `PlatformAdapter` trait, platform
+  result/error types, OS information, discovery result placeholders, launch
+  targets, and permission identifiers/statuses.
+- `macos`, `windows`, and `linux` modules provide minimal adapter structs that
+  conform to the shared trait.
+- A single resolver, `current_platform_adapter`, chooses the current adapter
+  using conditional compilation inside the platform module.
+- `get_os_info` now reads basic platform and architecture through the current
+  adapter.
+- Application discovery, system-tool discovery, launching, and real permission
+  checks are contract/stub-level only.
 
 MVP direction:
 
@@ -764,7 +773,9 @@ local_model
 | Curated capability/application seed      | Implemented                              |
 | Database-backed catalog/test access      | Implemented                              |
 | Database-backed main CommandPalette flow | Planned                                  |
-| Platform adapters                        | Planned                                  |
+| Platform adapter abstraction             | Implemented                              |
+| macOS/Windows/Linux adapter modules      | Implemented as minimal stubs             |
+| Real platform-specific adapter behavior  | Planned                                  |
 | Real application scanner                 | Planned                                  |
 | Application normalization                | Planned                                  |
 | Metadata collection                      | Planned                                  |
@@ -805,12 +816,18 @@ Rust/Tauri:
 - `src-tauri/src/database/repository.rs`: repository queries and upserts.
 - `src-tauri/src/database/models.rs`: Rust records used by repository logic.
 - `src-tauri/src/database/seed.rs`: idempotent seed data and seed tests.
+- `src-tauri/src/platform/mod.rs`: shared platform trait, types, errors, and
+  current adapter resolver.
+- `src-tauri/src/platform/macos.rs`: minimal macOS adapter.
+- `src-tauri/src/platform/windows.rs`: minimal Windows adapter.
+- `src-tauri/src/platform/linux.rs`: minimal Linux adapter.
 
 ## Current IPC Commands
 
 Implemented Tauri commands:
 
-- `get_os_info`: returns `platform` and `architecture`.
+- `get_os_info`: returns `platform` and `architecture` through the current
+  platform adapter.
 - `get_mock_applications`: reads catalog applications from SQLite through the
   repository layer.
 - `get_mock_recommendations`: compatibility command that currently returns

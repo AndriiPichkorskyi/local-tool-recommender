@@ -1,15 +1,9 @@
 use crate::database;
 use crate::database::models::{ApplicationRecord, TestRecommendationRecord};
 use crate::database::Repository;
+use crate::platform::{self, OsInfo};
 use serde::Serialize;
 use tauri::AppHandle;
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OsInfo {
-    platform: String,
-    architecture: String,
-}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,13 +106,12 @@ fn query_test_recommendations(
 }
 
 #[tauri::command]
-pub fn get_os_info() -> OsInfo {
+pub fn get_os_info() -> Result<OsInfo, String> {
     log_command("get_os_info");
 
-    OsInfo {
-        platform: std::env::consts::OS.to_string(),
-        architecture: std::env::consts::ARCH.to_string(),
-    }
+    platform::current_platform_adapter()
+        .os_info()
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -140,11 +133,12 @@ pub fn get_mock_applications(app_handle: AppHandle) -> Result<Vec<Application>, 
 pub fn get_mock_recommendations(app_handle: AppHandle) -> Result<Vec<Recommendation>, String> {
     log_command("get_mock_recommendations");
 
-    query_test_recommendations(
-        app_handle,
-        "video.compress".to_string(),
-        Some(std::env::consts::OS.to_string()),
-    )
+    let platform_id = platform::current_platform_adapter()
+        .os_info()
+        .map_err(|error| error.to_string())?
+        .platform;
+
+    query_test_recommendations(app_handle, "video.compress".to_string(), Some(platform_id))
 }
 
 #[tauri::command(rename_all = "camelCase")]
