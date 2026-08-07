@@ -268,6 +268,48 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn non_macos_applications_do_not_enter_macos_metadata_collection() -> DatabaseResult<()> {
+        let root = unique_test_directory("non-macos-noop");
+        let app_path = root.join("LooksLikeMac.app");
+        let repository = Repository::open_in_memory()?;
+
+        write_app_bundle(
+            &app_path,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.example.should-not-collect</string>
+</dict>
+</plist>
+"#,
+        );
+        repository.upsert_detected_application(&DetectedApplicationRecord {
+            id: "detected-linux-app".to_string(),
+            application_id: None,
+            identifier: Some("linux.desktop:looks-like-mac.desktop".to_string()),
+            match_method: "unmatched".to_string(),
+            name: "Looks Like Mac".to_string(),
+            path: app_path.to_string_lossy().to_string(),
+            version: None,
+            platform: "linux".to_string(),
+            detected_at: "2026-08-08T12:00:00Z".to_string(),
+        })?;
+
+        let applications = repository.list_persisted_detected_applications()?;
+        let summary = collect_detected_application_evidence(&repository, &applications)?;
+
+        assert_eq!(summary.inspected_applications, 1);
+        assert_eq!(summary.metadata_records, 0);
+        assert_eq!(repository.count_application_metadata()?, 0);
+        assert_eq!(repository.count_documentation_sources()?, 0);
+
+        remove_test_directory(&root);
+
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn real_macos_evidence_collection_smoke() -> DatabaseResult<()> {

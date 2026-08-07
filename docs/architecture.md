@@ -94,15 +94,16 @@ Current status of that target:
 
 - Implemented: React command-palette UI shell, Tauri IPC, Rust commands, shared
   platform adapter abstraction, bounded macOS application scanning,
+  basic Windows registry application discovery, basic Linux `.desktop`
+  application discovery,
   deterministic application matching against the curated catalog, detected
   application sync into SQLite, SQLite initialization, migrations, repository
   layer, metadata/documentation/evidence persistence schema, macOS local
   metadata/documentation collection, deterministic capability evidence
   resolution, and seed catalog data.
-- Planned: Windows/Linux discovery behavior, system-tool discovery, richer alias
-  data if needed, Windows/Linux metadata collectors, local-model evidence
-  inference, intent detection, deterministic ranking, application launching,
-  and optional screen OCR.
+- Planned: system-tool discovery, richer alias data if needed, Windows/Linux
+  metadata collectors, local-model evidence inference, intent detection,
+  deterministic ranking, application launching, and optional screen OCR.
 
 ## 2. Frontend / Backend Boundary
 
@@ -182,8 +183,8 @@ Planned responsibilities:
 Current implementation:
 
 - `src-tauri/src/platform` defines the shared `PlatformAdapter` trait, platform
-  result/error types, OS information, discovery result placeholders, launch
-  targets, and permission identifiers/statuses.
+  result/error types, OS information, discovery result records, launch targets,
+  and permission identifiers/statuses.
 - `macos`, `windows`, and `linux` modules provide minimal adapter structs that
   conform to the shared trait.
 - A single resolver, `current_platform_adapter`, chooses the current adapter
@@ -192,8 +193,14 @@ Current implementation:
   adapter.
 - The macOS adapter performs bounded discovery of `.app` bundles from standard
   system-wide, system, utility, and user application directories.
-- Windows and Linux discovery, system-tool discovery, launching, and real
-  permission checks are contract/stub-level only.
+- The Windows adapter performs basic installed application discovery from the
+  standard machine-wide 64-bit, machine-wide 32-bit, and current-user uninstall
+  registry locations. It reads registry values through native Win32 registry
+  APIs and does not treat uninstall commands as launch commands.
+- The Linux adapter performs basic installed application discovery by scanning
+  standard `.desktop` entry locations.
+- System-tool discovery, launching, and real permission checks are
+  contract/stub-level only.
 
 MVP direction:
 
@@ -236,6 +243,13 @@ Current implementation:
 - The `detected_applications` table exists.
 - macOS application scanning is implemented behind `PlatformAdapter` and returns
   platform-independent discovered application records.
+- Windows application scanning reads uninstall registry entries that have a
+  display name and are not marked as system components. It stores version and
+  install location when available, but returns an unsupported launch target
+  because the uninstall registry is not a safe launcher source.
+- Linux application scanning reads standard `.desktop` files, respects
+  `Type`, `Hidden`, `NoDisplay`, and `TryExec`, and returns a desktop-entry
+  launch reference rather than a shell command.
 - Deterministic matching compares discovered applications against curated
   catalog records loaded from SQLite. Matching prefers stable catalog
   identifiers when both sides provide one, then uses conservative exact
@@ -832,8 +846,9 @@ out of scope for the current MVP foundation.
 | Database-backed main CommandPalette flow | Partial: detected apps visible in UI     |
 | Platform adapter abstraction             | Implemented                              |
 | macOS adapter module                     | Implemented with application scanning    |
-| Windows/Linux adapter modules            | Implemented as minimal stubs             |
-| Real Windows/Linux discovery behavior    | Planned                                  |
+| Windows adapter module                   | Implemented with registry scanning       |
+| Linux adapter module                     | Implemented with `.desktop` scanning     |
+| Real Windows/Linux discovery behavior    | Basic implementation                     |
 | Real macOS application scanner           | Implemented                              |
 | System-tool scanner                      | Planned                                  |
 | Application normalization/catalog match  | Implemented deterministic matching       |
@@ -892,8 +907,10 @@ Rust/Tauri:
   macOS adapter.
 - `src-tauri/src/platform/macos_metadata.rs`: macOS `Info.plist` metadata and
   bounded local documentation collector.
-- `src-tauri/src/platform/windows.rs`: minimal Windows adapter.
-- `src-tauri/src/platform/linux.rs`: minimal Linux adapter.
+- `src-tauri/src/platform/windows.rs`: basic Windows uninstall-registry
+  scanner and minimal Windows adapter.
+- `src-tauri/src/platform/linux.rs`: basic Linux `.desktop` scanner and minimal
+  Linux adapter.
 
 ## Current IPC Commands
 
@@ -904,7 +921,8 @@ Implemented Tauri commands:
 - `scan_installed_applications`: returns real platform-independent discovered
   application records through the current platform adapter. On macOS, this scans
   bounded `.app` bundle locations and reads basic bundle metadata where
-  available.
+  available. On Windows, this scans standard uninstall registry locations. On
+  Linux, this scans standard `.desktop` application entry locations.
 - `match_installed_applications`: scans local applications, loads the curated
   SQLite catalog once, and returns structured matched, ambiguous, or unmatched
   results with a match method.

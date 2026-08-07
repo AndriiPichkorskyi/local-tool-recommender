@@ -88,6 +88,8 @@ pub struct SystemTool {
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
 pub enum LaunchTarget {
     ApplicationPath(PathBuf),
+    DesktopEntryPath(PathBuf),
+    Unsupported(String),
     SystemToolId(String),
 }
 
@@ -322,12 +324,13 @@ mod tests {
         assert_eq!(os_info.architecture, current_architecture());
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
-    fn windows_discovery_stub_returns_structured_error() {
+    fn windows_discovery_reports_not_implemented_on_non_windows_hosts() {
         let adapter = WindowsPlatformAdapter;
         let error = adapter
             .discover_applications()
-            .expect_err("scanner should not be implemented in this card");
+            .expect_err("windows scanner should only run on Windows targets");
 
         assert_eq!(error.kind, PlatformErrorKind::NotImplemented);
         assert_eq!(error.operation, "discover_applications");
