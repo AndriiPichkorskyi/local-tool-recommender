@@ -1,35 +1,10 @@
 use crate::application_matching::{self, DetectedApplicationMatch};
 use crate::database;
-use crate::database::models::{ApplicationRecord, TestRecommendationRecord};
+use crate::database::models::PersistedDetectedApplicationRecord;
 use crate::database::Repository;
+use crate::detected_application_sync;
 use crate::platform::{self, DiscoveredApplication, OsInfo};
-use serde::Serialize;
 use tauri::AppHandle;
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Application {
-    id: String,
-    name: String,
-    executable: Option<String>,
-    installed: bool,
-    system_tool: bool,
-    free: bool,
-    local: bool,
-    requires_internet: bool,
-    platform: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Recommendation {
-    id: String,
-    application: Application,
-    capability: String,
-    score: f64,
-    explanation: String,
-    instruction_steps: Vec<String>,
-}
 
 #[cfg(debug_assertions)]
 fn log_command(command_name: &str) {
@@ -45,67 +20,6 @@ fn open_repository(app_handle: &AppHandle) -> Result<Repository, String> {
     database::initialize_database(&database_path).map_err(|error| error.to_string())
 }
 
-fn application_from_record(record: ApplicationRecord) -> Application {
-    Application {
-        id: record.id,
-        name: record.name,
-        executable: None,
-        installed: false,
-        system_tool: record.is_system,
-        free: record.is_free,
-        local: record.is_local,
-        requires_internet: false,
-        platform: record.platform,
-    }
-}
-
-fn recommendation_from_record(record: TestRecommendationRecord) -> Recommendation {
-    let application = application_from_record(record.application);
-    let fallback_instruction = format!("Open {} and use it for this task.", application.name);
-    let instruction_steps = record
-        .instruction_content
-        .map(|content| {
-            content
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .filter(|steps| !steps.is_empty())
-        .unwrap_or_else(|| vec![fallback_instruction]);
-
-    Recommendation {
-        id: format!("{}-{}", application.id, record.capability_id),
-        explanation: format!(
-            "{} is mapped to {} with static seed confidence {:.0}%.",
-            application.name,
-            record.capability_id,
-            record.confidence * 100.0
-        ),
-        application,
-        capability: record.capability_id,
-        score: record.confidence,
-        instruction_steps,
-    }
-}
-
-fn query_test_recommendations(
-    app_handle: AppHandle,
-    capability_id: String,
-    platform: Option<String>,
-) -> Result<Vec<Recommendation>, String> {
-    let repository = open_repository(&app_handle)?;
-    let records = repository
-        .find_test_recommendations(&capability_id, platform.as_deref(), "en", 3)
-        .map_err(|error| error.to_string())?;
-
-    Ok(records
-        .into_iter()
-        .map(recommendation_from_record)
-        .collect())
-}
-
 #[tauri::command]
 pub fn get_os_info() -> Result<OsInfo, String> {
     log_command("get_os_info");
@@ -113,21 +27,6 @@ pub fn get_os_info() -> Result<OsInfo, String> {
     platform::current_platform_adapter()
         .os_info()
         .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-pub fn get_mock_applications(app_handle: AppHandle) -> Result<Vec<Application>, String> {
-    log_command("get_mock_applications");
-
-    let repository = open_repository(&app_handle)?;
-    let applications = repository
-        .list_applications()
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .map(application_from_record)
-        .collect();
-
-    Ok(applications)
 }
 
 #[tauri::command]
@@ -183,26 +82,49 @@ pub fn match_installed_applications(
 }
 
 #[tauri::command]
-pub fn get_mock_recommendations(app_handle: AppHandle) -> Result<Vec<Recommendation>, String> {
-    log_command("get_mock_recommendations");
+pub fn sync_detected_applications(
+    app_handle: AppHandle,
+) -> Result<Vec<PersistedDetectedApplicationRecord>, String> {
+    log_command("sync_detected_applications");
 
-    let platform_id = platform::current_platform_adapter()
-        .os_info()
-        .map_err(|error| error.to_string())?
-        .platform;
+    let repository = open_repository(&app_handle)?;
+    let discovered_applications = platform::current_platform_adapter()
+        .discover_applications()
+        .map_err(|error| error.to_string())?;
+    let persisted_applications = detected_application_sync::sync_discovered_applications(
+        &repository,
+        discovered_applications,
+    )
+    .map_err(|error| error.to_string())?;
 
-    query_test_recommendations(app_handle, "video.compress".to_string(), Some(platform_id))
+    #[cfg(debug_assertions)]
+    {
+        let matched_count = persisted_applications
+            .iter()
+            .filter(|application| application.catalog_application.is_some())
+            .count();
+
+        eprintln!(
+            "[ipc] sync_detected_applications persisted {} applications ({} matched)",
+            persisted_applications.len(),
+            matched_count
+        );
+    }
+
+    Ok(persisted_applications)
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_test_recommendations(
+#[tauri::command]
+pub fn get_detected_applications(
     app_handle: AppHandle,
-    capability_id: String,
-    platform: Option<String>,
-) -> Result<Vec<Recommendation>, String> {
-    log_command("get_test_recommendations");
+) -> Result<Vec<PersistedDetectedApplicationRecord>, String> {
+    log_command("get_detected_applications");
 
-    query_test_recommendations(app_handle, capability_id, platform)
+    let repository = open_repository(&app_handle)?;
+
+    repository
+        .list_persisted_detected_applications()
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 mod application_matching;
 mod commands;
 mod database;
+mod detected_application_sync;
 pub mod platform;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -44,11 +45,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_os_info,
-            commands::get_mock_applications,
             commands::scan_installed_applications,
             commands::match_installed_applications,
-            commands::get_mock_recommendations,
-            commands::get_test_recommendations
+            commands::sync_detected_applications,
+            commands::get_detected_applications
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

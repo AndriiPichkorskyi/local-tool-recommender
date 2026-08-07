@@ -12,6 +12,17 @@ pub enum ApplicationMatchMethod {
     Unmatched,
 }
 
+impl ApplicationMatchMethod {
+    pub fn as_storage_value(self) -> &'static str {
+        match self {
+            Self::Identifier => "identifier",
+            Self::NormalizedName => "normalizedName",
+            Self::Ambiguous => "ambiguous",
+            Self::Unmatched => "unmatched",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedApplicationMatch {
@@ -28,10 +39,9 @@ pub struct CatalogApplication {
 
 impl CatalogApplication {
     pub fn new(record: ApplicationRecord) -> Self {
-        Self {
-            identifier: None,
-            record,
-        }
+        let identifier = record.identifier.clone();
+
+        Self { identifier, record }
     }
 
     #[cfg(test)]
@@ -372,6 +382,31 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_seed_catalog_identifier_matches_before_name_fallback() {
+        let repository = Repository::open_in_memory().expect("in-memory repository should open");
+        seed_initial_data(&repository).expect("seed data should load");
+        let catalog = repository
+            .list_applications()
+            .expect("catalog applications should read");
+        let discovered_application =
+            discovered_application("Not Preview", Some("com.apple.Preview"), "macos");
+
+        let result = match_discovered_applications(vec![discovered_application], &catalog)
+            .into_iter()
+            .next()
+            .expect("one match result should be returned");
+
+        assert_eq!(result.match_method, ApplicationMatchMethod::Identifier);
+        assert_eq!(
+            result
+                .catalog_application
+                .as_ref()
+                .map(|application| application.id.as_str()),
+            Some("macos-preview")
+        );
+    }
+
+    #[test]
     fn exact_platform_candidate_wins_over_cross_platform_candidate() {
         let discovered_application = discovered_application("Example Tool", None, "macos");
         let catalog = vec![
@@ -546,6 +581,7 @@ mod tests {
             "unmatched samples: {}",
             sample_unmatched_applications(&matches).join(", ")
         );
+        eprintln!("match methods: {}", match_method_summary(&matches));
 
         assert!(!matches.is_empty());
         assert!(matched_count > 0);
@@ -554,6 +590,7 @@ mod tests {
     fn catalog_application(id: &str, name: &str, platform: &str) -> ApplicationRecord {
         ApplicationRecord {
             id: id.to_string(),
+            identifier: None,
             name: name.to_string(),
             platform: platform.to_string(),
             is_system: true,
@@ -607,5 +644,27 @@ mod tests {
             .map(|application_match| application_match.discovered_application.name.clone())
             .take(5)
             .collect()
+    }
+
+    fn match_method_summary(matches: &[DetectedApplicationMatch]) -> String {
+        let identifier = count_matches_by_method(matches, ApplicationMatchMethod::Identifier);
+        let normalized_name =
+            count_matches_by_method(matches, ApplicationMatchMethod::NormalizedName);
+        let ambiguous = count_matches_by_method(matches, ApplicationMatchMethod::Ambiguous);
+        let unmatched = count_matches_by_method(matches, ApplicationMatchMethod::Unmatched);
+
+        format!(
+            "identifier={identifier}, normalizedName={normalized_name}, ambiguous={ambiguous}, unmatched={unmatched}"
+        )
+    }
+
+    fn count_matches_by_method(
+        matches: &[DetectedApplicationMatch],
+        method: ApplicationMatchMethod,
+    ) -> usize {
+        matches
+            .iter()
+            .filter(|application_match| application_match.match_method == method)
+            .count()
     }
 }

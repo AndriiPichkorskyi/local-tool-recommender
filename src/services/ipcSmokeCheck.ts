@@ -1,22 +1,13 @@
-import {
-  getMockApplications,
-  getOsInfo,
-  getTestRecommendations,
-  matchInstalledApplications,
-  scanInstalledApplications,
-} from "./tauri";
+import { getDetectedApplications, getOsInfo } from "./tauri";
 import type { OsInfo } from "../types/ipc";
 
 export type IpcSmokeCheckResult = {
-  applicationsCount: number;
-  discoveredApplicationsCount: number;
-  matchedApplicationsCount: number;
   osInfo: OsInfo;
-  recommendationsCount: number;
+  persistedDetectedApplicationsCount: number;
 };
 
 /**
- * Development-only IPC smoke check that verifies React can receive all command responses.
+ * Development-only IPC smoke check that verifies read-only production IPC wiring.
  */
 export async function runIpcSmokeCheck(): Promise<IpcSmokeCheckResult | null> {
   if (!import.meta.env.DEV) {
@@ -24,27 +15,13 @@ export async function runIpcSmokeCheck(): Promise<IpcSmokeCheckResult | null> {
   }
 
   const osInfo = await getOsInfo();
-  const [applications, discoveredApplications, matchedApplications, recommendations] =
-    await Promise.all([
-      getMockApplications(),
-      scanInstalledApplications(),
-      matchInstalledApplications(),
-      getTestRecommendations("video.compress", osInfo.platform),
-    ]);
+  const persistedDetectedApplications = await getDetectedApplications();
 
   console.info("[ipc smoke check] get_os_info", osInfo);
-  console.info("[ipc smoke check] get_mock_applications", applications);
-  console.info("[ipc smoke check] scan_installed_applications", discoveredApplications);
-  console.info("[ipc smoke check] match_installed_applications", matchedApplications);
-  console.info("[ipc smoke check] get_test_recommendations", recommendations);
+  console.info("[ipc smoke check] get_detected_applications", persistedDetectedApplications);
 
   return {
-    applicationsCount: applications.length,
-    discoveredApplicationsCount: discoveredApplications.length,
-    matchedApplicationsCount: matchedApplications.filter(
-      (applicationMatch) => applicationMatch.catalogApplication !== null,
-    ).length,
     osInfo,
-    recommendationsCount: recommendations.length,
+    persistedDetectedApplicationsCount: persistedDetectedApplications.length,
   };
 }

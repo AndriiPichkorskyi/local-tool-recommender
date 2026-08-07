@@ -8,7 +8,7 @@ type PermissionDialogProps = {
 };
 
 /**
- * Mock permission-required state for the optional explicit screen analysis flow.
+ * Permission-required state for the optional explicit screen analysis flow.
  */
 export default function PermissionDialog({
   onCancel,

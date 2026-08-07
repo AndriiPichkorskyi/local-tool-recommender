@@ -8,10 +8,10 @@ type ErrorStateProps = {
 };
 
 /**
- * Shared error state for testing failure UI without backend integration.
+ * Shared error state for recoverable UI failures.
  */
 export default function ErrorState({
-  description = "The UI caught a mock failure state.",
+  description = "The UI caught a recoverable failure state.",
   onRetry,
   retryLabel = "Try again",
   title = "Something went wrong",

@@ -27,6 +27,7 @@ struct CapabilitySeed {
 
 struct ApplicationSeed {
     id: &'static str,
+    identifier: Option<&'static str>,
     name: &'static str,
     platform: &'static str,
     is_system: bool,
@@ -121,6 +122,7 @@ const CAPABILITIES: &[CapabilitySeed] = &[
 const APPLICATIONS: &[ApplicationSeed] = &[
     ApplicationSeed {
         id: "macos-screenshot",
+        identifier: Some("com.apple.screenshot.launcher"),
         name: "Screenshot",
         platform: "macos",
         is_system: true,
@@ -129,6 +131,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "macos-preview",
+        identifier: Some("com.apple.Preview"),
         name: "Preview",
         platform: "macos",
         is_system: true,
@@ -137,6 +140,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "macos-finder",
+        identifier: Some("com.apple.finder"),
         name: "Finder",
         platform: "macos",
         is_system: true,
@@ -145,6 +149,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "macos-archive-utility",
+        identifier: Some("com.apple.archiveutility"),
         name: "Archive Utility",
         platform: "macos",
         is_system: true,
@@ -153,6 +158,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "macos-system-information",
+        identifier: Some("com.apple.SystemProfiler"),
         name: "System Information",
         platform: "macos",
         is_system: true,
@@ -161,6 +167,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "macos-quicktime-player",
+        identifier: Some("com.apple.QuickTimePlayerX"),
         name: "QuickTime Player",
         platform: "macos",
         is_system: true,
@@ -169,6 +176,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "windows-snipping-tool",
+        identifier: None,
         name: "Snipping Tool",
         platform: "windows",
         is_system: true,
@@ -177,6 +185,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "windows-paint",
+        identifier: None,
         name: "Paint",
         platform: "windows",
         is_system: true,
@@ -185,6 +194,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "windows-file-explorer",
+        identifier: None,
         name: "File Explorer",
         platform: "windows",
         is_system: true,
@@ -193,6 +203,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "windows-system-information",
+        identifier: None,
         name: "System Information",
         platform: "windows",
         is_system: true,
@@ -201,6 +212,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "linux-gnome-screenshot",
+        identifier: None,
         name: "Screenshot",
         platform: "linux",
         is_system: true,
@@ -209,6 +221,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "linux-files",
+        identifier: None,
         name: "Files",
         platform: "linux",
         is_system: true,
@@ -217,6 +230,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "linux-archive-manager",
+        identifier: None,
         name: "Archive Manager",
         platform: "linux",
         is_system: true,
@@ -225,6 +239,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "linux-settings-about",
+        identifier: None,
         name: "Settings / About",
         platform: "linux",
         is_system: true,
@@ -233,6 +248,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "handbrake",
+        identifier: None,
         name: "HandBrake",
         platform: "cross-platform",
         is_system: false,
@@ -241,6 +257,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "ffmpeg",
+        identifier: None,
         name: "FFmpeg",
         platform: "cross-platform",
         is_system: false,
@@ -249,6 +266,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "tesseract",
+        identifier: None,
         name: "Tesseract",
         platform: "cross-platform",
         is_system: false,
@@ -257,6 +275,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "imagemagick",
+        identifier: None,
         name: "ImageMagick",
         platform: "cross-platform",
         is_system: false,
@@ -265,6 +284,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "pdf-arranger",
+        identifier: None,
         name: "PDF Arranger",
         platform: "cross-platform",
         is_system: false,
@@ -273,6 +293,7 @@ const APPLICATIONS: &[ApplicationSeed] = &[
     },
     ApplicationSeed {
         id: "obs-studio",
+        identifier: None,
         name: "OBS Studio",
         platform: "cross-platform",
         is_system: false,
@@ -680,6 +701,7 @@ pub fn seed_initial_data(repository: &Repository) -> DatabaseResult<SeedSummary>
     for application in APPLICATIONS {
         repository.upsert_application(&ApplicationRecord {
             id: application.id.to_string(),
+            identifier: application.identifier.map(str::to_string),
             name: application.name.to_string(),
             platform: application.platform.to_string(),
             is_system: application.is_system,
@@ -753,6 +775,14 @@ mod tests {
         assert_eq!(first_seed.application_metadata_count, 0);
         assert_eq!(first_seed.documentation_sources_count, 0);
         assert_eq!(first_seed.capability_evidence_count, 0);
+
+        let applications = repository.list_applications()?;
+        let preview = applications
+            .iter()
+            .find(|application| application.id == "macos-preview")
+            .expect("macOS Preview should be seeded");
+
+        assert_eq!(preview.identifier.as_deref(), Some("com.apple.Preview"));
 
         Ok(())
     }

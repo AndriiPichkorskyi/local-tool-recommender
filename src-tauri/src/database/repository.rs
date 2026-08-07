@@ -2,10 +2,12 @@ use std::path::Path;
 
 use rusqlite::{params, Connection};
 
+#[cfg(test)]
+use super::models::TestRecommendationRecord;
 use super::models::{
     ApplicationCapabilityRecord, ApplicationInstructionRecord, ApplicationMetadataRecord,
     ApplicationRecord, CapabilityEvidenceRecord, CapabilityExampleRecord, CapabilityRecord,
-    DetectedApplicationRecord, DocumentationSourceRecord, TestRecommendationRecord,
+    DetectedApplicationRecord, DocumentationSourceRecord, PersistedDetectedApplicationRecord,
 };
 use super::schema;
 use super::DatabaseResult;
@@ -70,9 +72,10 @@ impl Repository {
     pub fn upsert_application(&self, application: &ApplicationRecord) -> rusqlite::Result<()> {
         self.connection.execute(
             r#"
-            INSERT INTO applications (id, name, platform, is_system, is_free, is_local)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            INSERT INTO applications (id, identifier, name, platform, is_system, is_free, is_local)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
             ON CONFLICT(id) DO UPDATE SET
+                identifier = excluded.identifier,
                 name = excluded.name,
                 platform = excluded.platform,
                 is_system = excluded.is_system,
@@ -81,6 +84,7 @@ impl Repository {
             "#,
             params![
                 application.id,
+                application.identifier,
                 application.name,
                 application.platform,
                 bool_to_i64(application.is_system),
@@ -95,7 +99,7 @@ impl Repository {
     pub fn list_applications(&self) -> rusqlite::Result<Vec<ApplicationRecord>> {
         let mut statement = self.connection.prepare(
             r#"
-            SELECT id, name, platform, is_system, is_free, is_local
+            SELECT id, identifier, name, platform, is_system, is_free, is_local
             FROM applications
             ORDER BY id
             "#,
@@ -105,11 +109,12 @@ impl Repository {
             .query_map([], |row| {
                 Ok(ApplicationRecord {
                     id: row.get(0)?,
-                    name: row.get(1)?,
-                    platform: row.get(2)?,
-                    is_system: i64_to_bool(row.get(3)?),
-                    is_free: i64_to_bool(row.get(4)?),
-                    is_local: i64_to_bool(row.get(5)?),
+                    identifier: row.get(1)?,
+                    name: row.get(2)?,
+                    platform: row.get(3)?,
+                    is_system: i64_to_bool(row.get(4)?),
+                    is_free: i64_to_bool(row.get(5)?),
+                    is_local: i64_to_bool(row.get(6)?),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -126,15 +131,19 @@ impl Repository {
             INSERT INTO detected_applications (
                 id,
                 application_id,
+                identifier,
+                match_method,
                 name,
                 path,
                 version,
                 platform,
                 detected_at
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
             ON CONFLICT(id) DO UPDATE SET
                 application_id = excluded.application_id,
+                identifier = excluded.identifier,
+                match_method = excluded.match_method,
                 name = excluded.name,
                 path = excluded.path,
                 version = excluded.version,
@@ -144,6 +153,8 @@ impl Repository {
             params![
                 application.id,
                 application.application_id,
+                application.identifier,
+                application.match_method,
                 application.name,
                 application.path,
                 application.version,
@@ -153,6 +164,77 @@ impl Repository {
         )?;
 
         Ok(())
+    }
+
+    pub fn list_persisted_detected_applications(
+        &self,
+    ) -> rusqlite::Result<Vec<PersistedDetectedApplicationRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                da.id,
+                da.application_id,
+                da.identifier,
+                da.match_method,
+                da.name,
+                da.path,
+                da.version,
+                da.platform,
+                da.detected_at,
+                a.id,
+                a.identifier,
+                a.name,
+                a.platform,
+                a.is_system,
+                a.is_free,
+                a.is_local
+            FROM detected_applications da
+            LEFT JOIN applications a ON a.id = da.application_id
+            ORDER BY da.name COLLATE NOCASE, da.path
+            "#,
+        )?;
+
+        let records = statement
+            .query_map([], |row| {
+                let catalog_application_id = row.get::<_, Option<String>>(9)?;
+
+                let catalog_application = if let Some(id) = catalog_application_id {
+                    Some(ApplicationRecord {
+                        id,
+                        identifier: row.get(10)?,
+                        name: row.get(11)?,
+                        platform: row.get(12)?,
+                        is_system: i64_to_bool(row.get(13)?),
+                        is_free: i64_to_bool(row.get(14)?),
+                        is_local: i64_to_bool(row.get(15)?),
+                    })
+                } else {
+                    None
+                };
+
+                Ok(PersistedDetectedApplicationRecord {
+                    detected_application: DetectedApplicationRecord {
+                        id: row.get(0)?,
+                        application_id: row.get(1)?,
+                        identifier: row.get(2)?,
+                        match_method: row.get(3)?,
+                        name: row.get(4)?,
+                        path: row.get(5)?,
+                        version: row.get(6)?,
+                        platform: row.get(7)?,
+                        detected_at: row.get(8)?,
+                    },
+                    catalog_application,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
+    pub fn current_timestamp(&self) -> rusqlite::Result<String> {
+        self.connection
+            .query_row("SELECT CURRENT_TIMESTAMP", [], |row| row.get(0))
     }
 
     pub fn upsert_application_capability(
@@ -458,6 +540,7 @@ impl Repository {
         Ok(records)
     }
 
+    #[cfg(test)]
     pub fn find_test_recommendations(
         &self,
         capability_id: &str,
@@ -469,6 +552,7 @@ impl Repository {
             r#"
             SELECT
                 a.id,
+                a.identifier,
                 a.name,
                 a.platform,
                 a.is_system,
@@ -497,15 +581,16 @@ impl Repository {
                     Ok(TestRecommendationRecord {
                         application: ApplicationRecord {
                             id: row.get(0)?,
-                            name: row.get(1)?,
-                            platform: row.get(2)?,
-                            is_system: i64_to_bool(row.get(3)?),
-                            is_free: i64_to_bool(row.get(4)?),
-                            is_local: i64_to_bool(row.get(5)?),
+                            identifier: row.get(1)?,
+                            name: row.get(2)?,
+                            platform: row.get(3)?,
+                            is_system: i64_to_bool(row.get(4)?),
+                            is_free: i64_to_bool(row.get(5)?),
+                            is_local: i64_to_bool(row.get(6)?),
                         },
-                        capability_id: row.get(6)?,
-                        confidence: row.get(7)?,
-                        instruction_content: row.get(8)?,
+                        capability_id: row.get(7)?,
+                        confidence: row.get(8)?,
+                        instruction_content: row.get(9)?,
                     })
                 },
             )?
@@ -638,6 +723,7 @@ mod tests {
 
         let application = ApplicationRecord {
             id: "quicktime-player".to_string(),
+            identifier: Some("com.apple.QuickTimePlayerX".to_string()),
             name: "QuickTime Player".to_string(),
             platform: "macos".to_string(),
             is_system: true,
@@ -654,6 +740,10 @@ mod tests {
         let applications = repository.list_applications()?;
 
         assert_eq!(applications.len(), 1);
+        assert_eq!(
+            applications[0].identifier.as_deref(),
+            Some("com.apple.QuickTimePlayerX")
+        );
         assert_eq!(applications[0].name, "QuickTime");
         assert!(applications[0].is_system);
         assert!(applications[0].is_free);
@@ -666,7 +756,27 @@ mod tests {
     fn migrations_create_metadata_documentation_and_evidence_schema() -> DatabaseResult<()> {
         let repository = Repository::open_in_memory()?;
 
-        assert_eq!(schema_version(&repository)?, 3);
+        assert_eq!(schema_version(&repository)?, 5);
+        assert!(table_column_exists(
+            &repository,
+            "applications",
+            "identifier"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "index",
+            "idx_applications_platform_identifier"
+        )?);
+        assert!(table_column_exists(
+            &repository,
+            "detected_applications",
+            "identifier"
+        )?);
+        assert!(table_column_exists(
+            &repository,
+            "detected_applications",
+            "match_method"
+        )?);
         assert!(sqlite_object_exists(
             &repository,
             "table",
@@ -697,6 +807,78 @@ mod tests {
             "index",
             "idx_capability_evidence_detected_application_id"
         )?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn migrations_add_matching_columns_to_existing_tables() -> DatabaseResult<()> {
+        let connection = Connection::open_in_memory()?;
+        connection.execute_batch(
+            r#"
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE applications (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                is_system INTEGER NOT NULL CHECK (is_system IN (0, 1)),
+                is_free INTEGER NOT NULL CHECK (is_free IN (0, 1)),
+                is_local INTEGER NOT NULL CHECK (is_local IN (0, 1))
+            );
+
+            CREATE TABLE detected_applications (
+                id TEXT PRIMARY KEY,
+                application_id TEXT,
+                name TEXT NOT NULL,
+                path TEXT NOT NULL,
+                version TEXT,
+                platform TEXT NOT NULL,
+                detected_at TEXT NOT NULL,
+                FOREIGN KEY (application_id) REFERENCES applications(id) ON DELETE SET NULL
+            );
+
+            INSERT INTO schema_migrations (version) VALUES (3);
+            "#,
+        )?;
+
+        schema::run_migrations(&connection)?;
+
+        let repository = Repository { connection };
+
+        assert_eq!(schema_version(&repository)?, 5);
+        assert!(table_column_exists(
+            &repository,
+            "applications",
+            "identifier"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "index",
+            "idx_applications_platform_identifier"
+        )?);
+        assert!(table_column_exists(
+            &repository,
+            "detected_applications",
+            "identifier"
+        )?);
+        assert!(table_column_exists(
+            &repository,
+            "detected_applications",
+            "match_method"
+        )?);
+
+        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+
+        let persisted = repository.list_persisted_detected_applications()?;
+
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].detected_application.match_method, "unmatched");
 
         Ok(())
     }
@@ -899,7 +1081,7 @@ mod tests {
         schema::run_migrations(&repository.connection)?;
         schema::run_migrations(&repository.connection)?;
 
-        assert_eq!(schema_version(&repository)?, 3);
+        assert_eq!(schema_version(&repository)?, 5);
         assert_eq!(repository.count_detected_applications()?, 1);
         assert_eq!(repository.count_application_metadata()?, 1);
 
@@ -910,6 +1092,8 @@ mod tests {
         DetectedApplicationRecord {
             id: id.to_string(),
             application_id: None,
+            identifier: Some(format!("com.example.{id}")),
+            match_method: "unmatched".to_string(),
             name: id.replace('-', " "),
             path: format!("/Applications/{id}.app"),
             version: Some("1.0".to_string()),
@@ -987,6 +1171,20 @@ mod tests {
         )?;
 
         Ok(count == 1)
+    }
+
+    fn table_column_exists(
+        repository: &Repository,
+        table_name: &str,
+        column_name: &str,
+    ) -> rusqlite::Result<bool> {
+        let sql = format!("PRAGMA table_info({table_name})");
+        let mut statement = repository.connection.prepare(&sql)?;
+        let columns = statement
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(columns.iter().any(|column| column == column_name))
     }
 
     fn schema_version(repository: &Repository) -> rusqlite::Result<i64> {

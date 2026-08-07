@@ -9,10 +9,10 @@ The most important distinction in this document is:
 - Current / implemented: present in the repository today.
 - Planned for MVP: architectural direction, not implemented yet.
 
-The current visible `CommandPalette` recommendation flow still uses frontend
-mock data for UI-state development. The backend already exposes Tauri commands,
-SQLite persistence, repository logic, seed/catalog data, and database-backed
-test/catalog access.
+The current visible `CommandPalette` uses real persisted detected application
+data for scanner/sync verification. The recommendation search area shows an
+honest placeholder until intent detection, candidate resolution, and ranking are
+connected.
 
 ## 1. Architecture Overview
 
@@ -94,10 +94,10 @@ Current status of that target:
 
 - Implemented: React command-palette UI shell, Tauri IPC, Rust commands, shared
   platform adapter abstraction, bounded macOS application scanning,
-  deterministic application matching against the curated catalog, SQLite
-  initialization, migrations, repository layer, metadata/documentation/evidence
-  persistence schema, seed catalog data, and database-backed test
-  recommendations.
+  deterministic application matching against the curated catalog, detected
+  application sync into SQLite, SQLite initialization, migrations, repository
+  layer, metadata/documentation/evidence persistence schema, and seed catalog
+  data.
 - Planned: Windows/Linux discovery behavior, system-tool discovery, richer alias
   data if needed, metadata collectors, documentation collectors, capability
   inference, intent detection, deterministic ranking, application launching, and
@@ -146,10 +146,10 @@ Boundary rules:
 
 Important current limitation:
 
-The main visible `CommandPalette` still uses UI-only mock recommendations to
-demonstrate states such as idle, loading, recommendations, instructions,
-permission, no results, and error. It should be connected to the real pipeline
-only after intent detection and recommendation logic are implemented.
+The main visible `CommandPalette` does not yet turn a query into a capability or
+ranked recommendation. It shows persisted detected applications from SQLite and
+keeps the search result area in a placeholder state until the real
+recommendation pipeline is implemented.
 
 ## 3. Platform Adapter Architecture
 
@@ -236,9 +236,13 @@ Current implementation:
 - macOS application scanning is implemented behind `PlatformAdapter` and returns
   platform-independent discovered application records.
 - Deterministic matching compares discovered applications against curated
-  catalog records loaded from SQLite. The current catalog has no stable
-  identifier column, so matching currently uses exact normalized-name fallback.
-- The scanner currently returns results to callers and does not persist them.
+  catalog records loaded from SQLite. Matching prefers stable catalog
+  identifiers when both sides provide one, then uses conservative exact
+  normalized-name fallback.
+- `sync_detected_applications` scans, matches, upserts `detected_applications`,
+  and returns the persisted SQLite state to the frontend.
+- `get_detected_applications` reads the latest persisted detected application
+  state without scanning.
 - Seed data does not populate `detected_applications`.
 
 ## 5. Curated Applications vs Detected Applications
@@ -449,9 +453,9 @@ not directly determine the final recommendation order.
 Current implementation:
 
 - There is no full ranking engine.
-- `get_test_recommendations` returns catalog-backed test recommendations from
-  SQLite using `application_capabilities.confidence`, sorted by static
-  confidence and limited to three results.
+- Runtime UI does not display recommendation fixtures.
+- Repository tests still verify the seeded application-capability mappings using
+  deterministic in-memory data.
 
 ## 10. Explainable Recommendations
 
@@ -480,10 +484,9 @@ explanation.
 
 Current implementation:
 
-- Frontend mock recommendations include explanation and instruction steps.
-- Backend database-backed test recommendations include application, capability,
-  static score, generated explanation, and instruction steps from
-  `application_instructions` when available.
+- Runtime frontend does not display generated recommendation explanations yet.
+- Seeded `application_instructions` remain available for the future
+  recommendation flow.
 - Backend catalog records are not treated as installed applications.
 
 ## 11. Screen Capture / OCR Optional Context
@@ -522,7 +525,7 @@ Constraints:
 
 Current implementation:
 
-- The UI has a `PermissionDialog` mock state.
+- The reusable `PermissionDialog` component exists.
 - Real screen capture and OCR are not implemented.
 
 ## 12. Privacy Boundaries
@@ -549,7 +552,7 @@ Current implementation:
 ## 13. Current SQLite Tables
 
 The current schema is defined in `src-tauri/src/database/schema.rs` with schema
-version `3`.
+version `4`.
 
 ### `schema_migrations`
 
@@ -579,6 +582,7 @@ Responsibility:
 Columns:
 
 - `id TEXT PRIMARY KEY`
+- `identifier TEXT`
 - `name TEXT NOT NULL`
 - `platform TEXT NOT NULL`
 - `is_system INTEGER NOT NULL CHECK (is_system IN (0, 1))`
@@ -588,6 +592,7 @@ Columns:
 Responsibility:
 
 - Stores the curated/reference catalog of known system and third-party tools.
+- Stores an optional stable platform identifier when the catalog has one.
 - Does not prove that an application is installed on the current device.
 
 ### `application_capabilities`
@@ -616,6 +621,8 @@ Columns:
 
 - `id TEXT PRIMARY KEY`
 - `application_id TEXT`
+- `identifier TEXT`
+- `match_method TEXT NOT NULL DEFAULT 'unmatched'`
 - `name TEXT NOT NULL`
 - `path TEXT NOT NULL`
 - `version TEXT`
@@ -626,10 +633,17 @@ Constraints:
 
 - Foreign key: `application_id` references `applications(id)` with set-null on
   delete.
+- Check: `match_method` is one of `identifier`, `normalizedName`, `ambiguous`,
+  or `unmatched`.
 
 Responsibility:
 
 - Reserved for applications actually found on the current device.
+- Uses a deterministic primary key generated from platform plus bundle/package
+  identifier when available, otherwise platform plus path.
+- Stores a catalog reference only when deterministic matching produced an
+  unambiguous `identifier` or `normalizedName` match.
+- Stores `ambiguous` and `unmatched` states without a catalog reference.
 - Must not be populated by fake catalog seed data.
 
 ### `application_metadata`
@@ -775,15 +789,15 @@ Current runtime database location:
 ## 14. Future SQLite Notes
 
 The metadata/documentation/evidence persistence tables are now implemented.
-Future schema work may still add richer application aliases or stable platform
-identifiers if matcher requirements need them. Query history and feedback
-storage remain intentionally out of scope for the current MVP foundation.
+Future schema work may still add richer application aliases if matcher
+requirements need them. Query history and feedback storage remain intentionally
+out of scope for the current MVP foundation.
 
 ## 15. Current vs Planned Implementation Status
 
 | Component                                | Status                                   |
 | ---------------------------------------- | ---------------------------------------- |
-| React command-palette UI                 | Implemented, currently uses UI mock flow |
+| React command-palette UI                 | Implemented with real detected app panel |
 | Reusable MVP UI components/states        | Implemented                              |
 | Frontend Tauri service layer             | Implemented                              |
 | Tauri IPC                                | Implemented                              |
@@ -793,7 +807,7 @@ storage remain intentionally out of scope for the current MVP foundation.
 | Repository layer                         | Implemented                              |
 | Curated capability/application seed      | Implemented                              |
 | Database-backed catalog/test access      | Implemented                              |
-| Database-backed main CommandPalette flow | Planned                                  |
+| Database-backed main CommandPalette flow | Partial: detected apps visible in UI     |
 | Platform adapter abstraction             | Implemented                              |
 | macOS adapter module                     | Implemented with application scanning    |
 | Windows/Linux adapter modules            | Implemented as minimal stubs             |
@@ -816,8 +830,8 @@ storage remain intentionally out of scope for the current MVP foundation.
 Frontend:
 
 - `src/App.tsx`: root shell and development-only IPC status badge.
-- `src/features/command-palette/CommandPalette.tsx`: compact UI state flow with
-  frontend mock recommendations.
+- `src/features/command-palette/CommandPalette.tsx`: compact UI shell with a
+  search placeholder and a database-backed detected applications panel.
 - `src/components/ui`: reusable `Button`, `Input`, and `Spinner`.
 - `src/components/states`: reusable loading, empty/no-results, and error
   states.
@@ -834,6 +848,8 @@ Rust/Tauri:
   command registration.
 - `src-tauri/src/application_matching.rs`: platform-independent deterministic
   matching between discovered applications and curated catalog records.
+- `src-tauri/src/detected_application_sync.rs`: orchestrates scanner output,
+  catalog matching, detected application upsert, and persisted state reads.
 - `src-tauri/src/commands/mod.rs`: Tauri command handlers and DTO mapping.
 - `src-tauri/src/database/mod.rs`: database path, initialization, debug smoke
   check entry points.
@@ -854,8 +870,6 @@ Implemented Tauri commands:
 
 - `get_os_info`: returns `platform` and `architecture` through the current
   platform adapter.
-- `get_mock_applications`: reads catalog applications from SQLite through the
-  repository layer.
 - `scan_installed_applications`: returns real platform-independent discovered
   application records through the current platform adapter. On macOS, this scans
   bounded `.app` bundle locations and reads basic bundle metadata where
@@ -863,32 +877,24 @@ Implemented Tauri commands:
 - `match_installed_applications`: scans local applications, loads the curated
   SQLite catalog once, and returns structured matched, ambiguous, or unmatched
   results with a match method.
-- `get_mock_recommendations`: compatibility command that currently returns
-  database-backed test recommendations for `video.compress`.
-- `get_test_recommendations(capabilityId, platform?)`: reads matching
-  applications from SQLite using `applications` plus `application_capabilities`,
-  optionally includes only the requested platform and `cross-platform`, sorts by
-  static confidence, and returns at most three recommendations.
+- `sync_detected_applications`: scans local applications, deterministically
+  matches them, upserts `detected_applications`, and returns the persisted
+  detected application list.
+- `get_detected_applications`: returns the persisted detected application list
+  from SQLite without triggering a scan.
 
-The command names still include "mock" in places for compatibility with the
-current frontend development flow. The backend data source for catalog/test
-recommendations is SQLite, not a Rust hardcoded recommendation list.
+There are no runtime Tauri commands reserved for fixture data.
 
 ## Current Data Source Boundaries
-
-Current frontend mock data:
-
-- The visible `CommandPalette` uses a local `mockRecommendations` array only to
-  exercise UI states and action flows.
 
 Current SQLite-backed data available to frontend through IPC:
 
 - OS information from Rust.
-- Catalog applications from SQLite.
 - Real discovered applications from the current platform adapter.
 - Matched discovered applications with optional curated catalog records and an
   explicit method for ambiguous/unmatched cases.
-- Database-backed test recommendations for a requested capability.
+- Persisted detected applications from SQLite with match method and optional
+  catalog application details.
 
-There is no second hardcoded backend catalog in React. The frontend mock
-recommendations should not be expanded into a duplicate source of truth.
+There is no second hardcoded backend catalog or recommendation fixture in the
+runtime React UI.

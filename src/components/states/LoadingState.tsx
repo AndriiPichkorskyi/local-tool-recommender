@@ -6,7 +6,7 @@ type LoadingStateProps = {
 };
 
 /**
- * Shared loading state shown while the mock recommendation flow is in progress.
+ * Shared loading state shown while an asynchronous flow is in progress.
  */
 export default function LoadingState({
   description = "Checking matching local tools.",

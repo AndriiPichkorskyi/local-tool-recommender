@@ -1,6 +1,6 @@
 use rusqlite::Connection;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA_SQL: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS capabilities (
 
 CREATE TABLE IF NOT EXISTS applications (
     id TEXT PRIMARY KEY,
+    identifier TEXT,
     name TEXT NOT NULL,
     platform TEXT NOT NULL,
     is_system INTEGER NOT NULL CHECK (is_system IN (0, 1)),
@@ -37,6 +38,10 @@ CREATE TABLE IF NOT EXISTS application_capabilities (
 CREATE TABLE IF NOT EXISTS detected_applications (
     id TEXT PRIMARY KEY,
     application_id TEXT,
+    identifier TEXT,
+    match_method TEXT NOT NULL DEFAULT 'unmatched' CHECK (
+        match_method IN ('identifier', 'normalizedName', 'ambiguous', 'unmatched')
+    ),
     name TEXT NOT NULL,
     path TEXT NOT NULL,
     version TEXT,
@@ -123,10 +128,38 @@ CREATE TABLE IF NOT EXISTS application_instructions (
 INSERT OR IGNORE INTO schema_migrations (version) VALUES (1);
 INSERT OR IGNORE INTO schema_migrations (version) VALUES (2);
 INSERT OR IGNORE INTO schema_migrations (version) VALUES (3);
+INSERT OR IGNORE INTO schema_migrations (version) VALUES (4);
 "#;
 
 pub fn run_migrations(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(SCHEMA_SQL)?;
+    add_column_if_missing(connection, "applications", "identifier", "identifier TEXT")?;
+    add_column_if_missing(
+        connection,
+        "detected_applications",
+        "identifier",
+        "identifier TEXT",
+    )?;
+    add_column_if_missing(
+        connection,
+        "detected_applications",
+        "match_method",
+        r#"match_method TEXT NOT NULL DEFAULT 'unmatched' CHECK (
+            match_method IN ('identifier', 'normalizedName', 'ambiguous', 'unmatched')
+        )"#,
+    )?;
+    connection.execute(
+        r#"
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_applications_platform_identifier
+            ON applications(platform, identifier)
+            WHERE identifier IS NOT NULL
+        "#,
+        [],
+    )?;
+    connection.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (5)",
+        [],
+    )?;
 
     let version: i64 = connection.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
@@ -137,4 +170,38 @@ pub fn run_migrations(connection: &Connection) -> rusqlite::Result<()> {
     debug_assert_eq!(version, SCHEMA_VERSION);
 
     Ok(())
+}
+
+fn add_column_if_missing(
+    connection: &Connection,
+    table_name: &str,
+    column_name: &str,
+    column_definition: &str,
+) -> rusqlite::Result<()> {
+    let column_exists = match table_name {
+        "applications" => table_has_column(connection, table_name, column_name)?,
+        "detected_applications" => table_has_column(connection, table_name, column_name)?,
+        _ => unreachable!("unsupported migration table requested"),
+    };
+
+    if !column_exists {
+        let sql = format!("ALTER TABLE {table_name} ADD COLUMN {column_definition}");
+        connection.execute(&sql, [])?;
+    }
+
+    Ok(())
+}
+
+fn table_has_column(
+    connection: &Connection,
+    table_name: &str,
+    column_name: &str,
+) -> rusqlite::Result<bool> {
+    let sql = format!("PRAGMA table_info({table_name})");
+    let mut statement = connection.prepare(&sql)?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    Ok(columns.iter().any(|column| column == column_name))
 }

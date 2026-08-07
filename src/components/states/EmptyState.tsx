@@ -11,7 +11,7 @@ type EmptyStateProps = {
  */
 export default function EmptyState({
   action,
-  description = "Try another task or choose a mock state.",
+  description = "Try another task.",
   title = "No recommendations yet",
 }: EmptyStateProps) {
   return (

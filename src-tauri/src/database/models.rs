@@ -12,6 +12,7 @@ pub struct CapabilityRecord {
 #[serde(rename_all = "camelCase")]
 pub struct ApplicationRecord {
     pub id: String,
+    pub identifier: Option<String>,
     pub name: String,
     pub platform: String,
     pub is_system: bool,
@@ -24,11 +25,20 @@ pub struct ApplicationRecord {
 pub struct DetectedApplicationRecord {
     pub id: String,
     pub application_id: Option<String>,
+    pub identifier: Option<String>,
+    pub match_method: String,
     pub name: String,
     pub path: String,
     pub version: Option<String>,
     pub platform: String,
     pub detected_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedDetectedApplicationRecord {
+    pub detected_application: DetectedApplicationRecord,
+    pub catalog_application: Option<ApplicationRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -94,6 +104,7 @@ pub struct CapabilityEvidenceRecord {
     pub collected_at: String,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestRecommendationRecord {

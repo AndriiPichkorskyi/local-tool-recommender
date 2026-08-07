@@ -9,7 +9,7 @@ type RecommendationItemProps = {
 };
 
 /**
- * Formats the mock ranking score as a compact confidence percentage.
+ * Formats a ranking score as a compact confidence percentage.
  */
 function formatScore(score: number) {
   return `${Math.round(score * 100)}%`;

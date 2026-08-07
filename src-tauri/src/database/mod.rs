@@ -69,6 +69,7 @@ pub fn run_development_smoke_check() -> DatabaseResult<DatabaseSmokeCheck> {
 
     let application = ApplicationRecord {
         id: DEVELOPMENT_SMOKE_APPLICATION_ID.to_string(),
+        identifier: None,
         name: "Development Smoke Application".to_string(),
         platform: "development".to_string(),
         is_system: false,
@@ -81,6 +82,8 @@ pub fn run_development_smoke_check() -> DatabaseResult<DatabaseSmokeCheck> {
     repository.upsert_detected_application(&DetectedApplicationRecord {
         id: DEVELOPMENT_SMOKE_DETECTED_APPLICATION_ID.to_string(),
         application_id: Some(DEVELOPMENT_SMOKE_APPLICATION_ID.to_string()),
+        identifier: Some("dev.smoke.application".to_string()),
+        match_method: "identifier".to_string(),
         name: "Development Smoke Application".to_string(),
         path: "/Applications/Development Smoke Application.app".to_string(),
         version: Some("1.0".to_string()),

@@ -9,7 +9,7 @@ type RecommendationListProps = {
 };
 
 /**
- * Renders the top mock recommendations that match the command palette query.
+ * Renders the top recommendations that match the command palette query.
  */
 export default function RecommendationList({
   onOpen,

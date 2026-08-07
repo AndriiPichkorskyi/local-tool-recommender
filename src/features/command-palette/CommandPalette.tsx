@@ -1,122 +1,51 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import EmptyState from "../../components/states/EmptyState";
-import ErrorState from "../../components/states/ErrorState";
-import LoadingState from "../../components/states/LoadingState";
 import Button from "../../components/ui/Button";
 import Input from "../../components/ui/Input";
-import InstructionPanel from "../instructions/InstructionPanel";
-import RecommendationList from "../recommendations/RecommendationList";
-import PermissionDialog from "../screen-analysis/PermissionDialog";
-import type { Recommendation } from "../../types/recommendations";
+import { getDetectedApplications, syncDetectedApplications } from "../../services/tauri";
+import type { ApplicationMatchMethod, PersistedDetectedApplication } from "../../types/ipc";
 
-type PaletteMode =
-  "idle" | "loading" | "recommendations" | "instructions" | "permission" | "noResults" | "error";
+type PaletteMode = "idle" | "recommendationsUnavailable";
 
-const mockRecommendations: Recommendation[] = [
-  {
-    id: "preview-pdf-merge",
-    application: {
-      id: "preview",
-      name: "Preview",
-      executable: "/System/Applications/Preview.app",
-      free: true,
-      installed: true,
-      local: true,
-      platform: "macos",
-      requiresInternet: false,
-      systemTool: true,
-    },
-    capability: "pdf.merge",
-    explanation:
-      "Preview is already installed, works locally, and can combine PDF pages without extra software.",
-    instructionSteps: [
-      "Open the PDF files in Preview.",
-      "Show thumbnails from the sidebar.",
-      "Drag pages between documents, then save the combined file.",
-    ],
-    score: 0.94,
-  },
-  {
-    id: "quicktime-screen-record",
-    application: {
-      id: "quicktime-player",
-      name: "QuickTime Player",
-      executable: "/System/Applications/QuickTime Player.app",
-      free: true,
-      installed: true,
-      local: true,
-      platform: "macos",
-      requiresInternet: false,
-      systemTool: true,
-    },
-    capability: "screen.record",
-    explanation: "QuickTime Player is local, free, and supports simple screen recording on macOS.",
-    instructionSteps: [
-      "Open QuickTime Player.",
-      "Choose File, then New Screen Recording.",
-      "Select the recording area and start recording.",
-    ],
-    score: 0.88,
-  },
-  {
-    id: "finder-archive",
-    application: {
-      id: "finder",
-      name: "Finder",
-      executable: "/System/Library/CoreServices/Finder.app",
-      free: true,
-      installed: true,
-      local: true,
-      platform: "macos",
-      requiresInternet: false,
-      systemTool: true,
-    },
-    capability: "files.archive",
-    explanation: "Finder is a built-in local option for creating archives from selected files.",
-    instructionSteps: [
-      "Select the files in Finder.",
-      "Open the context menu.",
-      "Choose Compress to create a zip archive.",
-    ],
-    score: 0.82,
-  },
-];
+type DetectedApplicationsStatus = "loading" | "ready" | "syncing" | "failed";
 
 /**
- * Compact command palette that wires the MVP UI states together using mock data.
+ * Compact command palette with real detected application data and a placeholder search state.
  */
 export default function CommandPalette() {
   const [mode, setMode] = useState<PaletteMode>("idle");
   const [query, setQuery] = useState("");
   const [queryError, setQueryError] = useState("");
   const [lastSubmittedQuery, setLastSubmittedQuery] = useState("");
-  const [selectedRecommendationId, setSelectedRecommendationId] = useState(
-    mockRecommendations[0].id,
-  );
   const [statusMessage, setStatusMessage] = useState("");
-
-  const selectedRecommendation = useMemo(
-    () =>
-      mockRecommendations.find(
-        (recommendation) => recommendation.id === selectedRecommendationId,
-      ) ?? mockRecommendations[0],
-    [selectedRecommendationId],
+  const [detectedApplications, setDetectedApplications] = useState<PersistedDetectedApplication[]>(
+    [],
   );
+  const [detectedApplicationsStatus, setDetectedApplicationsStatus] =
+    useState<DetectedApplicationsStatus>("loading");
+  const [detectedApplicationsError, setDetectedApplicationsError] = useState("");
 
-  // Mock async boundary for idle -> loading -> recommendations.
-  // Later this is where intent detection, tool discovery, and ranking will be invoked.
   useEffect(() => {
-    if (mode !== "loading") {
-      return;
-    }
+    let isCancelled = false;
 
-    const timeoutId = window.setTimeout(() => {
-      setMode("recommendations");
-      setStatusMessage("Showing mock recommendations.");
-    }, 700);
+    getDetectedApplications()
+      .then((applications) => {
+        if (!isCancelled) {
+          setDetectedApplications(applications);
+          setDetectedApplicationsStatus("ready");
+        }
+      })
+      .catch((error: unknown) => {
+        if (!isCancelled) {
+          setDetectedApplicationsError(errorMessage(error));
+          setDetectedApplicationsStatus("failed");
+        }
+      });
 
-    return () => window.clearTimeout(timeoutId);
-  }, [mode]);
+    return () => {
+      isCancelled = true;
+    };
+  }, []);
 
   function submitQuery() {
     setStatusMessage("");
@@ -130,56 +59,27 @@ export default function CommandPalette() {
     }
 
     setLastSubmittedQuery(trimmedQuery);
-    setMode("loading");
+    setMode("recommendationsUnavailable");
   }
 
-  function handleOpen(recommendation: Recommendation) {
-    setSelectedRecommendationId(recommendation.id);
-    setStatusMessage(`${recommendation.application.name} open action is mocked.`);
-  }
-
-  function handleShowInstructions(recommendation: Recommendation) {
-    setSelectedRecommendationId(recommendation.id);
-    setMode("instructions");
+  async function handleSyncDetectedApplications() {
+    setDetectedApplicationsStatus("syncing");
+    setDetectedApplicationsError("");
     setStatusMessage("");
+
+    try {
+      const applications = await syncDetectedApplications();
+      setDetectedApplications(applications);
+      setDetectedApplicationsStatus("ready");
+      setStatusMessage(`Synced ${applications.length} detected applications.`);
+    } catch (error: unknown) {
+      setDetectedApplicationsError(errorMessage(error));
+      setDetectedApplicationsStatus("failed");
+    }
   }
 
   function renderBody() {
-    if (mode === "loading") {
-      return <LoadingState />;
-    }
-
-    if (mode === "recommendations") {
-      return (
-        <RecommendationList
-          onOpen={handleOpen}
-          onShowInstructions={handleShowInstructions}
-          recommendations={mockRecommendations}
-          selectedRecommendationId={selectedRecommendationId}
-        />
-      );
-    }
-
-    if (mode === "instructions") {
-      return (
-        <InstructionPanel
-          onBack={() => setMode("recommendations")}
-          onOpen={handleOpen}
-          recommendation={selectedRecommendation}
-        />
-      );
-    }
-
-    if (mode === "permission") {
-      return (
-        <PermissionDialog
-          onCancel={() => setMode("idle")}
-          onOpenSettings={() => setStatusMessage("Settings action is mocked for this UI state.")}
-        />
-      );
-    }
-
-    if (mode === "noResults") {
+    if (mode === "recommendationsUnavailable") {
       return (
         <EmptyState
           action={
@@ -187,26 +87,15 @@ export default function CommandPalette() {
               Reset
             </Button>
           }
-          description={`No mock tools matched "${
-            lastSubmittedQuery || "this request"
-          }". Try a different task or check another state.`}
-          title="No results found"
-        />
-      );
-    }
-
-    if (mode === "error") {
-      return (
-        <ErrorState
-          description="This state lets the UI be checked without calling backend services."
-          onRetry={() => setMode("idle")}
+          description={`"${lastSubmittedQuery}" is kept only in this session. Intent detection and ranking are not connected yet.`}
+          title="Recommendations unavailable"
         />
       );
     }
 
     return (
       <EmptyState
-        description="Type a task to see up to three local tool recommendations."
+        description="Detected applications below are loaded from SQLite. Recommendations will appear after intent detection and ranking are connected."
         title="What do you want to do?"
       />
     );
@@ -248,41 +137,18 @@ export default function CommandPalette() {
         </Button>
       </form>
 
-      {/* Mock state controls */}
-      <div className="command-palette__toolbar" aria-label="Mock state controls">
-        <Button onClick={() => setMode("permission")} size="small" variant="ghost">
-          Analyze screen
-        </Button>
-        <div className="command-palette__segments">
-          <Button onClick={() => setMode("idle")} size="small" variant="ghost">
-            Idle
-          </Button>
-          <Button onClick={() => setMode("loading")} size="small" variant="ghost">
-            Loading
-          </Button>
-          <Button onClick={() => setMode("recommendations")} size="small" variant="ghost">
-            Results
-          </Button>
-          <Button
-            onClick={() => {
-              setLastSubmittedQuery(query.trim() || "compress a video");
-              setMode("noResults");
-            }}
-            size="small"
-            variant="ghost"
-          >
-            No results
-          </Button>
-          <Button onClick={() => setMode("error")} size="small" variant="ghost">
-            Error
-          </Button>
-        </div>
-      </div>
-
       {/* Active palette state */}
       <div className="command-palette__body">{renderBody()}</div>
 
-      {/* Mock action feedback */}
+      {/* Persisted detected applications */}
+      <DetectedApplicationsPanel
+        applications={detectedApplications}
+        errorMessage={detectedApplicationsError}
+        onSync={handleSyncDetectedApplications}
+        status={detectedApplicationsStatus}
+      />
+
+      {/* Action feedback */}
       {statusMessage ? (
         <p className="command-palette__status" aria-live="polite">
           {statusMessage}
@@ -290,4 +156,139 @@ export default function CommandPalette() {
       ) : null}
     </section>
   );
+}
+
+/**
+ * Compact persisted detected applications view for manual scanner/sync verification.
+ */
+function DetectedApplicationsPanel({
+  applications,
+  errorMessage,
+  onSync,
+  status,
+}: {
+  applications: PersistedDetectedApplication[];
+  errorMessage: string;
+  onSync: () => void;
+  status: DetectedApplicationsStatus;
+}) {
+  const isBusy = status === "loading" || status === "syncing";
+  const matchedCount = applications.filter(
+    (application) => application.catalogApplication !== null,
+  ).length;
+  const ambiguousCount = applications.filter(
+    (application) => application.detectedApplication.matchMethod === "ambiguous",
+  ).length;
+  const unmatchedCount = applications.filter(
+    (application) => application.detectedApplication.matchMethod === "unmatched",
+  ).length;
+
+  return (
+    <section className="detected-apps" aria-label="Detected applications">
+      <header className="detected-apps__header">
+        <div>
+          <h2>Detected apps</h2>
+          <p>
+            {applications.length} total · {matchedCount} matched · {ambiguousCount} ambiguous ·{" "}
+            {unmatchedCount} unmatched
+          </p>
+        </div>
+        <Button disabled={isBusy} onClick={onSync} size="small" variant="primary">
+          {status === "syncing" ? "Scanning..." : "Scan apps"}
+        </Button>
+      </header>
+
+      {status === "loading" ? (
+        <p className="detected-apps__message">Loading persisted apps...</p>
+      ) : null}
+
+      {status === "failed" ? (
+        <p className="detected-apps__message detected-apps__message--error">
+          {errorMessage || "Could not load detected applications."}
+        </p>
+      ) : null}
+
+      {status !== "loading" && applications.length === 0 ? (
+        <p className="detected-apps__message">No persisted detected apps yet.</p>
+      ) : null}
+
+      {applications.length > 0 ? (
+        <ul className="detected-apps__list">
+          {applications.map((application) => (
+            <DetectedApplicationRow
+              application={application}
+              key={application.detectedApplication.id}
+            />
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * One persisted detected application row with match state and basic scanner data.
+ */
+function DetectedApplicationRow({ application }: { application: PersistedDetectedApplication }) {
+  const detectedApplication = application.detectedApplication;
+  const catalogApplication = application.catalogApplication;
+
+  return (
+    <li className="detected-apps__item">
+      <div className="detected-apps__main">
+        <div>
+          <h3>{detectedApplication.name}</h3>
+          <p>{catalogApplication ? `Catalog: ${catalogApplication.name}` : "No catalog match"}</p>
+        </div>
+        <span
+          className={`detected-apps__badge detected-apps__badge--${detectedApplication.matchMethod}`}
+        >
+          {matchMethodLabel(detectedApplication.matchMethod)}
+        </span>
+      </div>
+
+      <dl className="detected-apps__meta">
+        <div>
+          <dt>Platform</dt>
+          <dd>{detectedApplication.platform}</dd>
+        </div>
+        <div>
+          <dt>Version</dt>
+          <dd>{detectedApplication.version || "Unknown"}</dd>
+        </div>
+        <div>
+          <dt>Identifier</dt>
+          <dd>{detectedApplication.identifier || "None"}</dd>
+        </div>
+        <div>
+          <dt>Path</dt>
+          <dd>{detectedApplication.path}</dd>
+        </div>
+      </dl>
+    </li>
+  );
+}
+
+function matchMethodLabel(matchMethod: ApplicationMatchMethod): string {
+  if (matchMethod === "identifier") {
+    return "Identifier";
+  }
+
+  if (matchMethod === "normalizedName") {
+    return "Name";
+  }
+
+  if (matchMethod === "ambiguous") {
+    return "Ambiguous";
+  }
+
+  return "Unmatched";
+}
+
+function errorMessage(error: unknown): string {
+  if (typeof error === "string") {
+    return error;
+  }
+
+  return error instanceof Error ? error.message : "Unknown error";
 }

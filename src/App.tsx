@@ -59,7 +59,7 @@ function IpcDevStatusBadge({ status }: { status: IpcDevStatus }) {
   return (
     <p className="ipc-dev-status ipc-dev-status--ok">
       IPC OK: {status.result.osInfo.platform}/{status.result.osInfo.architecture},{" "}
-      {status.result.applicationsCount} apps, {status.result.recommendationsCount} recommendations
+      {status.result.persistedDetectedApplicationsCount} detected
     </p>
   );
 }
