@@ -1,3 +1,4 @@
+mod application_evidence_collection;
 mod application_matching;
 mod commands;
 mod database;

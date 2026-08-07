@@ -6,6 +6,7 @@ use serde::Serialize;
 
 pub mod linux;
 pub mod macos;
+pub mod macos_metadata;
 pub mod windows;
 
 pub use linux::LinuxPlatformAdapter;
@@ -88,6 +89,27 @@ pub struct SystemTool {
 pub enum LaunchTarget {
     ApplicationPath(PathBuf),
     SystemToolId(String),
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LocalApplicationEvidence {
+    pub metadata_readable: bool,
+    pub metadata: Vec<LocalMetadataItem>,
+    pub documentation_sources: Vec<LocalDocumentationSource>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalMetadataItem {
+    pub source_type: String,
+    pub metadata_key: String,
+    pub metadata_value: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalDocumentationSource {
+    pub source_type: String,
+    pub source_reference: String,
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

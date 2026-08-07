@@ -1,3 +1,4 @@
+use crate::application_evidence_collection;
 use crate::application_matching::{self, DetectedApplicationMatch};
 use crate::database;
 use crate::database::models::PersistedDetectedApplicationRecord;
@@ -96,6 +97,14 @@ pub fn sync_detected_applications(
         discovered_applications,
     )
     .map_err(|error| error.to_string())?;
+    let evidence_summary = application_evidence_collection::collect_detected_application_evidence(
+        &repository,
+        &persisted_applications,
+    )
+    .map_err(|error| error.to_string())?;
+
+    #[cfg(not(debug_assertions))]
+    drop(evidence_summary);
 
     #[cfg(debug_assertions)]
     {
@@ -108,6 +117,13 @@ pub fn sync_detected_applications(
             "[ipc] sync_detected_applications persisted {} applications ({} matched)",
             persisted_applications.len(),
             matched_count
+        );
+        eprintln!(
+            "[ipc] collected application evidence for {} applications ({} with readable metadata, {} metadata records, {} documentation sources)",
+            evidence_summary.inspected_applications,
+            evidence_summary.metadata_readable_applications,
+            evidence_summary.metadata_records,
+            evidence_summary.documentation_sources
         );
     }
 

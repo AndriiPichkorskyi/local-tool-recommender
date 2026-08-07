@@ -96,12 +96,12 @@ Current status of that target:
   platform adapter abstraction, bounded macOS application scanning,
   deterministic application matching against the curated catalog, detected
   application sync into SQLite, SQLite initialization, migrations, repository
-  layer, metadata/documentation/evidence persistence schema, and seed catalog
-  data.
+  layer, metadata/documentation/evidence persistence schema, macOS local
+  metadata/documentation collection, and seed catalog data.
 - Planned: Windows/Linux discovery behavior, system-tool discovery, richer alias
-  data if needed, metadata collectors, documentation collectors, capability
-  inference, intent detection, deterministic ranking, application launching, and
-  optional screen OCR.
+  data if needed, Windows/Linux metadata collectors, capability inference,
+  intent detection, deterministic ranking, application launching, and optional
+  screen OCR.
 
 ## 2. Frontend / Backend Boundary
 
@@ -326,14 +326,23 @@ discovery flow should remain local-first.
 
 Current implementation:
 
-- Metadata collectors are not implemented.
-- Documentation collectors are not implemented.
+- A macOS local metadata collector reads selected `Info.plist` fields from
+  detected `.app` bundles.
+- The macOS collector persists selected identity evidence, document/content type
+  declarations, imported/exported type declarations, and URL scheme declarations
+  as `application_metadata`.
+- A bounded macOS documentation collector records Help Book references and
+  obvious local documentation resources from application bundles as
+  `documentation_sources`.
+- The collector is connected to `sync_detected_applications` after detected
+  applications are matched and persisted.
+- Windows/Linux metadata and documentation collectors are not implemented.
 - `application_metadata` stores key/value metadata for a concrete
   `detected_applications` row.
 - `documentation_sources` stores deterministic documentation references for a
   concrete `detected_applications` row.
-- Crawling, downloading, and documentation content extraction are not
-  implemented.
+- Capability inference, crawling, downloading, and documentation content
+  extraction are not implemented.
 
 ## 7. Capability Evidence Model
 
@@ -552,7 +561,7 @@ Current implementation:
 ## 13. Current SQLite Tables
 
 The current schema is defined in `src-tauri/src/database/schema.rs` with schema
-version `4`.
+version `5`.
 
 ### `schema_migrations`
 
@@ -815,8 +824,8 @@ out of scope for the current MVP foundation.
 | Real macOS application scanner           | Implemented                              |
 | System-tool scanner                      | Planned                                  |
 | Application normalization/catalog match  | Implemented deterministic matching       |
-| Metadata collection                      | Planned; persistence schema implemented  |
-| Documentation discovery                  | Planned; source schema implemented       |
+| Metadata collection                      | Implemented for macOS local bundles      |
+| Documentation discovery                  | Implemented for bounded macOS local docs |
 | Capability evidence table/model          | Implemented schema and repository API    |
 | Keyword intent baseline                  | Planned                                  |
 | Lightweight local model                  | Planned                                  |
@@ -848,6 +857,9 @@ Rust/Tauri:
   command registration.
 - `src-tauri/src/application_matching.rs`: platform-independent deterministic
   matching between discovered applications and curated catalog records.
+- `src-tauri/src/application_evidence_collection.rs`: service that collects
+  metadata and local documentation for persisted detected applications and
+  stores it through the repository layer.
 - `src-tauri/src/detected_application_sync.rs`: orchestrates scanner output,
   catalog matching, detected application upsert, and persisted state reads.
 - `src-tauri/src/commands/mod.rs`: Tauri command handlers and DTO mapping.
@@ -861,6 +873,8 @@ Rust/Tauri:
   current adapter resolver.
 - `src-tauri/src/platform/macos.rs`: bounded macOS `.app` scanner and minimal
   macOS adapter.
+- `src-tauri/src/platform/macos_metadata.rs`: macOS `Info.plist` metadata and
+  bounded local documentation collector.
 - `src-tauri/src/platform/windows.rs`: minimal Windows adapter.
 - `src-tauri/src/platform/linux.rs`: minimal Linux adapter.
 
@@ -879,7 +893,8 @@ Implemented Tauri commands:
   results with a match method.
 - `sync_detected_applications`: scans local applications, deterministically
   matches them, upserts `detected_applications`, and returns the persisted
-  detected application list.
+  detected application list. It also collects and persists local macOS
+  application metadata/documentation evidence for those detected applications.
 - `get_detected_applications`: returns the persisted detected application list
   from SQLite without triggering a scan.
 
@@ -895,6 +910,9 @@ Current SQLite-backed data available to frontend through IPC:
   explicit method for ambiguous/unmatched cases.
 - Persisted detected applications from SQLite with match method and optional
   catalog application details.
+- Persisted local application metadata and documentation sources collected for
+  detected macOS applications; these are backend data for future capability
+  inference and are not wired into recommendations yet.
 
 There is no second hardcoded backend catalog or recommendation fixture in the
 runtime React UI.
