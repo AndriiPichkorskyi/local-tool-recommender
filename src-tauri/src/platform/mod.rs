@@ -62,16 +62,20 @@ impl OsInfo {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DiscoveredApplication {
     pub catalog_application_id: Option<String>,
+    pub identifier: Option<String>,
+    pub launch_target: LaunchTarget,
     pub name: String,
     pub path: PathBuf,
     pub platform: String,
     pub version: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SystemTool {
     pub id: String,
     pub launch_target: LaunchTarget,
@@ -79,7 +83,8 @@ pub struct SystemTool {
     pub platform: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind", content = "value")]
 pub enum LaunchTarget {
     ApplicationPath(PathBuf),
     SystemToolId(String),
@@ -296,15 +301,15 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_discovery_returns_structured_error() {
-        let adapter = MacOsPlatformAdapter;
+    fn windows_discovery_stub_returns_structured_error() {
+        let adapter = WindowsPlatformAdapter;
         let error = adapter
             .discover_applications()
             .expect_err("scanner should not be implemented in this card");
 
         assert_eq!(error.kind, PlatformErrorKind::NotImplemented);
         assert_eq!(error.operation, "discover_applications");
-        assert_eq!(error.platform, "macos");
+        assert_eq!(error.platform, "windows");
     }
 
     #[test]

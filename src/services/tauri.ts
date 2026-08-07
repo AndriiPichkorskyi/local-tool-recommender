@@ -1,5 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { MockApplication, MockRecommendation, OsInfo, TestRecommendation } from "../types/ipc";
+import type {
+  DiscoveredApplication,
+  MockApplication,
+  MockRecommendation,
+  OsInfo,
+  TestRecommendation,
+} from "../types/ipc";
 
 /**
  * Reads basic OS metadata from the Rust backend through Tauri IPC.
@@ -13,6 +19,13 @@ export function getOsInfo(): Promise<OsInfo> {
  */
 export function getMockApplications(): Promise<MockApplication[]> {
   return invoke<MockApplication[]>("get_mock_applications");
+}
+
+/**
+ * Scans locally installed applications through the current Rust platform adapter.
+ */
+export function scanInstalledApplications(): Promise<DiscoveredApplication[]> {
+  return invoke<DiscoveredApplication[]>("scan_installed_applications");
 }
 
 /**

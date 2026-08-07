@@ -1,7 +1,7 @@
 use crate::database;
 use crate::database::models::{ApplicationRecord, TestRecommendationRecord};
 use crate::database::Repository;
-use crate::platform::{self, OsInfo};
+use crate::platform::{self, DiscoveredApplication, OsInfo};
 use serde::Serialize;
 use tauri::AppHandle;
 
@@ -130,6 +130,23 @@ pub fn get_mock_applications(app_handle: AppHandle) -> Result<Vec<Application>, 
 }
 
 #[tauri::command]
+pub fn scan_installed_applications() -> Result<Vec<DiscoveredApplication>, String> {
+    log_command("scan_installed_applications");
+
+    let applications = platform::current_platform_adapter()
+        .discover_applications()
+        .map_err(|error| error.to_string())?;
+
+    #[cfg(debug_assertions)]
+    eprintln!(
+        "[ipc] scan_installed_applications returned {} applications",
+        applications.len()
+    );
+
+    Ok(applications)
+}
+
+#[tauri::command]
 pub fn get_mock_recommendations(app_handle: AppHandle) -> Result<Vec<Recommendation>, String> {
     log_command("get_mock_recommendations");
 
@@ -150,4 +167,26 @@ pub fn get_test_recommendations(
     log_command("get_test_recommendations");
 
     query_test_recommendations(app_handle, capability_id, platform)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn scan_installed_applications_command_returns_real_macos_results() {
+        let applications = scan_installed_applications()
+            .expect("scan_installed_applications command should complete");
+
+        eprintln!(
+            "scan_installed_applications command returned {} applications",
+            applications.len()
+        );
+
+        assert!(!applications.is_empty());
+        assert!(applications
+            .iter()
+            .all(|application| application.platform == "macos"));
+    }
 }

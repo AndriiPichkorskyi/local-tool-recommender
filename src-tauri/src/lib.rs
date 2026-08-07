@@ -44,6 +44,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_os_info,
             commands::get_mock_applications,
+            commands::scan_installed_applications,
             commands::get_mock_recommendations,
             commands::get_test_recommendations
         ])

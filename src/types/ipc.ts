@@ -5,6 +5,19 @@ export type OsInfo = {
   platform: string;
 };
 
+export type LaunchTarget =
+  { kind: "applicationPath"; value: string } | { kind: "systemToolId"; value: string };
+
+export type DiscoveredApplication = {
+  catalogApplicationId: string | null;
+  identifier: string | null;
+  launchTarget: LaunchTarget;
+  name: string;
+  path: string;
+  platform: string;
+  version: string | null;
+};
+
 export type MockApplication = ToolApplication;
 
 export type MockRecommendation = Recommendation;

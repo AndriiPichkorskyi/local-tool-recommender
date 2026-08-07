@@ -93,12 +93,13 @@ User Query -> Normalization   |
 Current status of that target:
 
 - Implemented: React command-palette UI shell, Tauri IPC, Rust commands, shared
-  platform adapter abstraction, SQLite initialization, migrations, repository
-  layer, seed catalog data, and database-backed test recommendations.
-- Planned: real platform-specific adapter behavior, real application scanning,
-  metadata collectors, documentation collectors, capability evidence storage,
-  intent detection, deterministic ranking, application launching, and optional
-  screen OCR.
+  platform adapter abstraction, bounded macOS application scanning, SQLite
+  initialization, migrations, repository layer, seed catalog data, and
+  database-backed test recommendations.
+- Planned: Windows/Linux discovery behavior, system-tool discovery, metadata
+  collectors, documentation collectors, capability evidence storage, intent
+  detection, deterministic ranking, application launching, and optional screen
+  OCR.
 
 ## 2. Frontend / Backend Boundary
 
@@ -186,8 +187,10 @@ Current implementation:
   using conditional compilation inside the platform module.
 - `get_os_info` now reads basic platform and architecture through the current
   adapter.
-- Application discovery, system-tool discovery, launching, and real permission
-  checks are contract/stub-level only.
+- The macOS adapter performs bounded discovery of `.app` bundles from standard
+  system-wide, system, utility, and user application directories.
+- Windows and Linux discovery, system-tool discovery, launching, and real
+  permission checks are contract/stub-level only.
 
 MVP direction:
 
@@ -228,7 +231,9 @@ unknown detected applications should still be stored and represented.
 Current implementation:
 
 - The `detected_applications` table exists.
-- Real scanning is not implemented.
+- macOS application scanning is implemented behind `PlatformAdapter` and returns
+  platform-independent discovered application records.
+- The scanner currently returns results to callers and does not persist them.
 - Seed data does not populate `detected_applications`.
 
 ## 5. Curated Applications vs Detected Applications
@@ -774,9 +779,11 @@ local_model
 | Database-backed catalog/test access      | Implemented                              |
 | Database-backed main CommandPalette flow | Planned                                  |
 | Platform adapter abstraction             | Implemented                              |
-| macOS/Windows/Linux adapter modules      | Implemented as minimal stubs             |
-| Real platform-specific adapter behavior  | Planned                                  |
-| Real application scanner                 | Planned                                  |
+| macOS adapter module                     | Implemented with application scanning    |
+| Windows/Linux adapter modules            | Implemented as minimal stubs             |
+| Real Windows/Linux discovery behavior    | Planned                                  |
+| Real macOS application scanner           | Implemented                              |
+| System-tool scanner                      | Planned                                  |
 | Application normalization                | Planned                                  |
 | Metadata collection                      | Planned                                  |
 | Documentation discovery                  | Planned                                  |
@@ -818,7 +825,8 @@ Rust/Tauri:
 - `src-tauri/src/database/seed.rs`: idempotent seed data and seed tests.
 - `src-tauri/src/platform/mod.rs`: shared platform trait, types, errors, and
   current adapter resolver.
-- `src-tauri/src/platform/macos.rs`: minimal macOS adapter.
+- `src-tauri/src/platform/macos.rs`: bounded macOS `.app` scanner and minimal
+  macOS adapter.
 - `src-tauri/src/platform/windows.rs`: minimal Windows adapter.
 - `src-tauri/src/platform/linux.rs`: minimal Linux adapter.
 
@@ -830,6 +838,10 @@ Implemented Tauri commands:
   platform adapter.
 - `get_mock_applications`: reads catalog applications from SQLite through the
   repository layer.
+- `scan_installed_applications`: returns real platform-independent discovered
+  application records through the current platform adapter. On macOS, this scans
+  bounded `.app` bundle locations and reads basic bundle metadata where
+  available.
 - `get_mock_recommendations`: compatibility command that currently returns
   database-backed test recommendations for `video.compress`.
 - `get_test_recommendations(capabilityId, platform?)`: reads matching
@@ -852,6 +864,7 @@ Current SQLite-backed data available to frontend through IPC:
 
 - OS information from Rust.
 - Catalog applications from SQLite.
+- Real discovered applications from the current platform adapter.
 - Database-backed test recommendations for a requested capability.
 
 There is no second hardcoded backend catalog in React. The frontend mock
