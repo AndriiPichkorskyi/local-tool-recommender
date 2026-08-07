@@ -6,6 +6,7 @@ use crate::database::models::PersistedDetectedApplicationRecord;
 use crate::database::Repository;
 use crate::detected_application_sync;
 use crate::platform::{self, DiscoveredApplication, OsInfo};
+use crate::scan_diagnostics::{self, ScanDiagnostics};
 use tauri::AppHandle;
 
 #[cfg(debug_assertions)]
@@ -158,6 +159,15 @@ pub fn get_detected_applications(
     repository
         .list_persisted_detected_applications()
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn get_scan_diagnostics(app_handle: AppHandle) -> Result<ScanDiagnostics, String> {
+    log_command("get_scan_diagnostics");
+
+    let repository = open_repository(&app_handle)?;
+
+    scan_diagnostics::load_scan_diagnostics(&repository).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

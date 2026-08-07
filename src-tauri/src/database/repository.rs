@@ -566,6 +566,51 @@ impl Repository {
         Ok(records)
     }
 
+    pub fn list_all_capability_evidence(&self) -> rusqlite::Result<Vec<CapabilityEvidenceRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                id,
+                detected_application_id,
+                capability_id,
+                source_type,
+                source_reference,
+                evidence_text,
+                confidence,
+                inference_method,
+                collected_at
+            FROM capability_evidence
+            ORDER BY detected_application_id, capability_id, source_type, source_reference, inference_method, id
+            "#,
+        )?;
+
+        let records = statement
+            .query_map([], |row| {
+                Ok(CapabilityEvidenceRecord {
+                    id: row.get(0)?,
+                    detected_application_id: row.get(1)?,
+                    capability_id: row.get(2)?,
+                    source_type: row.get(3)?,
+                    source_reference: row.get(4)?,
+                    evidence_text: row.get(5)?,
+                    confidence: row.get(6)?,
+                    inference_method: row.get(7)?,
+                    collected_at: row.get(8)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
+    pub fn latest_detected_application_scan_time(&self) -> rusqlite::Result<Option<String>> {
+        self.connection.query_row(
+            "SELECT MAX(detected_at) FROM detected_applications",
+            [],
+            |row| row.get(0),
+        )
+    }
+
     #[cfg(test)]
     pub fn find_test_recommendations(
         &self,

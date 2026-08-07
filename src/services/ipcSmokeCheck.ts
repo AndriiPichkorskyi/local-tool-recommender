@@ -1,7 +1,8 @@
-import { getDetectedApplications, getOsInfo } from "./tauri";
+import { getDetectedApplications, getOsInfo, getScanDiagnostics } from "./tauri";
 import type { OsInfo } from "../types/ipc";
 
 export type IpcSmokeCheckResult = {
+  diagnosticDetectedApplicationsCount: number;
   osInfo: OsInfo;
   persistedDetectedApplicationsCount: number;
 };
@@ -16,11 +17,14 @@ export async function runIpcSmokeCheck(): Promise<IpcSmokeCheckResult | null> {
 
   const osInfo = await getOsInfo();
   const persistedDetectedApplications = await getDetectedApplications();
+  const scanDiagnostics = await getScanDiagnostics();
 
   console.info("[ipc smoke check] get_os_info", osInfo);
   console.info("[ipc smoke check] get_detected_applications", persistedDetectedApplications);
+  console.info("[ipc smoke check] get_scan_diagnostics", scanDiagnostics);
 
   return {
+    diagnosticDetectedApplicationsCount: scanDiagnostics.detectedApplicationCount,
     osInfo,
     persistedDetectedApplicationsCount: persistedDetectedApplications.length,
   };

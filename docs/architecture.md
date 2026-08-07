@@ -9,8 +9,10 @@ The most important distinction in this document is:
 - Current / implemented: present in the repository today.
 - Planned for MVP: architectural direction, not implemented yet.
 
-The current visible `CommandPalette` uses real persisted detected application
-data for scanner/sync verification. The recommendation search area shows an
+The current visible `CommandPalette` keeps the main natural-language
+recommendation input separate from a compact diagnostic device-analysis panel.
+The diagnostic panel uses real persisted detected application data for
+scanner/sync/evidence verification. The recommendation search area shows an
 honest placeholder until intent detection, candidate resolution, and ranking are
 connected.
 
@@ -150,8 +152,9 @@ Important current limitation:
 
 The main visible `CommandPalette` does not yet turn a query into a capability or
 ranked recommendation. It shows persisted detected applications from SQLite and
-keeps the search result area in a placeholder state until the real
-recommendation pipeline is implemented.
+capability evidence in a secondary diagnostic panel and keeps the search result
+area in a placeholder state until the real recommendation pipeline is
+implemented.
 
 ## 3. Platform Adapter Architecture
 
@@ -490,6 +493,8 @@ Current implementation:
 
 - There is no full ranking engine.
 - Runtime UI does not display recommendation fixtures.
+- Runtime UI exposes a separate diagnostic filter for already-loaded persisted
+  detected applications; that filter is not an intent or recommendation flow.
 - Repository tests still verify the seeded application-capability mappings using
   deterministic in-memory data.
 
@@ -833,7 +838,7 @@ out of scope for the current MVP foundation.
 
 | Component                                | Status                                   |
 | ---------------------------------------- | ---------------------------------------- |
-| React command-palette UI                 | Implemented with real detected app panel |
+| React command-palette UI                 | Implemented with diagnostic scan panel   |
 | Reusable MVP UI components/states        | Implemented                              |
 | Frontend Tauri service layer             | Implemented                              |
 | Tauri IPC                                | Implemented                              |
@@ -844,6 +849,7 @@ out of scope for the current MVP foundation.
 | Curated capability/application seed      | Implemented                              |
 | Database-backed catalog/test access      | Implemented                              |
 | Database-backed main CommandPalette flow | Partial: detected apps visible in UI     |
+| Diagnostic scan-results view             | Implemented                              |
 | Platform adapter abstraction             | Implemented                              |
 | macOS adapter module                     | Implemented with application scanning    |
 | Windows adapter module                   | Implemented with registry scanning       |
@@ -869,7 +875,11 @@ Frontend:
 
 - `src/App.tsx`: root shell and development-only IPC status badge.
 - `src/features/command-palette/CommandPalette.tsx`: compact UI shell with a
-  search placeholder and a database-backed detected applications panel.
+  search placeholder and an embedded diagnostic scan-results panel.
+- `src/features/diagnostics/ScanDiagnosticsPanel.tsx`: compact diagnostic view
+  for real persisted device-analysis results.
+- `src/features/diagnostics/diagnosticFilter.ts`: simple client-side filter for
+  already-loaded diagnostic application records.
 - `src/components/ui`: reusable `Button`, `Input`, and `Spinner`.
 - `src/components/states`: reusable loading, empty/no-results, and error
   states.
@@ -894,6 +904,8 @@ Rust/Tauri:
   `capability_evidence` for detected applications.
 - `src-tauri/src/detected_application_sync.rs`: orchestrates scanner output,
   catalog matching, detected application upsert, and persisted state reads.
+- `src-tauri/src/scan_diagnostics.rs`: aggregates persisted scan diagnostics
+  for the frontend without duplicating domain joins in React.
 - `src-tauri/src/commands/mod.rs`: Tauri command handlers and DTO mapping.
 - `src-tauri/src/database/mod.rs`: database path, initialization, debug smoke
   check entry points.
@@ -933,6 +945,9 @@ Implemented Tauri commands:
   `capability_evidence` for those detected applications.
 - `get_detected_applications`: returns the persisted detected application list
   from SQLite without triggering a scan.
+- `get_scan_diagnostics`: returns a read-only aggregate of persisted detected
+  applications, catalog match status, capability evidence, detected system-tool
+  summary, and latest scan timestamp without triggering a scan.
 
 There are no runtime Tauri commands reserved for fixture data.
 
@@ -946,6 +961,10 @@ Current SQLite-backed data available to frontend through IPC:
   explicit method for ambiguous/unmatched cases.
 - Persisted detected applications from SQLite with match method and optional
   catalog application details.
+- Aggregated diagnostic scan results from SQLite, including capability evidence
+  grouped by detected application and a system-tool summary derived from
+  detected applications matched to curated catalog entries marked as system
+  tools.
 - Persisted local application metadata and documentation sources collected for
   detected macOS applications; these are backend data for future capability
   inference and are not wired into recommendations yet.

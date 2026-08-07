@@ -5,6 +5,7 @@ mod commands;
 mod database;
 mod detected_application_sync;
 pub mod platform;
+mod scan_diagnostics;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -50,7 +51,8 @@ pub fn run() {
             commands::scan_installed_applications,
             commands::match_installed_applications,
             commands::sync_detected_applications,
-            commands::get_detected_applications
+            commands::get_detected_applications,
+            commands::get_scan_diagnostics
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
