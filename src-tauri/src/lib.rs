@@ -8,6 +8,7 @@ mod device_analysis;
 #[cfg(test)]
 mod intent_evaluation_dataset;
 pub mod platform;
+pub mod query_normalization;
 mod scan_diagnostics;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

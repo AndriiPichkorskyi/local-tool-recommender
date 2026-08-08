@@ -494,7 +494,18 @@ The local model must only return supported capability IDs. It must not:
 
 Current implementation:
 
-- Intent detection is not implemented.
+- Query normalization is implemented in Rust as a standalone domain module.
+- Normalization preserves the original query and returns a structured result
+  with normalized text, detected language, and normalized tokens.
+- Unicode normalization uses standalone ICU4X `icu_normalizer` with NFKC before
+  project-specific cleanup.
+- Language detection uses `whatlang` locally with an English/Ukrainian
+  allowlist and returns `unknown` for short or unsupported inputs.
+- English word-form normalization uses `rust-stemmers` Snowball stemming on
+  normalized token output.
+- Ukrainian token forms are preserved after Unicode/text normalization because
+  no lightweight mature Rust Ukrainian morphology dependency is currently used.
+- Intent classification is not implemented.
 - The main `CommandPalette` does not yet translate a user query into a real
   capability lookup.
 - `capability_examples` already stores English and Ukrainian examples that can
@@ -921,6 +932,7 @@ out of scope for the current MVP foundation.
 | Documentation discovery                  | Implemented for bounded macOS local docs |
 | Capability evidence table/model          | Implemented schema and repository API    |
 | Deterministic capability resolver        | Implemented                              |
+| Query normalization                      | Implemented                              |
 | Keyword intent baseline                  | Planned                                  |
 | Lightweight local model                  | Planned                                  |
 | Candidate resolver                       | Planned                                  |
@@ -955,6 +967,10 @@ Rust/Tauri:
   command registration.
 - `src-tauri/src/application_matching.rs`: platform-independent deterministic
   matching between discovered applications and curated catalog records.
+- `src-tauri/src/query_normalization.rs`: deterministic user-query
+  normalization for future intent detection, including Unicode normalization,
+  conservative punctuation cleanup, language detection, and English token
+  stemming.
 - `src-tauri/src/application_evidence_collection.rs`: service that collects
   metadata and local documentation for persisted detected applications and
   stores it through the repository layer.
