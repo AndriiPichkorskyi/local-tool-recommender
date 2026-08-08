@@ -11,11 +11,34 @@ use crate::database::{DatabaseResult, Repository};
 #[serde(rename_all = "camelCase")]
 pub struct ScanDiagnostics {
     pub last_scan_at: Option<String>,
+    pub scan_cache: ScanCacheDiagnostic,
+    pub refresh_error: Option<String>,
     pub detected_application_count: usize,
     pub applications_with_capabilities_count: usize,
     pub system_tool_count: usize,
     pub applications: Vec<DetectedApplicationDiagnostic>,
     pub system_tools: Vec<SystemToolDiagnostic>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanCacheDiagnostic {
+    pub platform: String,
+    pub last_successful_scan_at: Option<String>,
+    pub scanner_version: Option<i64>,
+    pub current_scanner_version: i64,
+    pub refresh_interval_seconds: i64,
+    pub status: ScanCacheStatus,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScanCacheStatus {
+    Fresh,
+    Missing,
+    Stale,
+    VersionMismatch,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -47,9 +70,15 @@ pub struct SystemToolDiagnostic {
     pub platform: String,
 }
 
-pub fn load_scan_diagnostics(repository: &Repository) -> DatabaseResult<ScanDiagnostics> {
-    let persisted_applications = repository.list_persisted_detected_applications()?;
-    let last_scan_at = repository.latest_detected_application_scan_time()?;
+pub fn load_scan_diagnostics(
+    repository: &Repository,
+    platform: &str,
+    scan_cache: ScanCacheDiagnostic,
+    refresh_error: Option<String>,
+) -> DatabaseResult<ScanDiagnostics> {
+    let persisted_applications =
+        repository.list_persisted_detected_applications_for_platform(platform)?;
+    let last_scan_at = scan_cache.last_successful_scan_at.clone();
     let mut evidence_by_application =
         capability_evidence_by_application(repository.list_all_capability_evidence()?);
 
@@ -78,6 +107,8 @@ pub fn load_scan_diagnostics(repository: &Repository) -> DatabaseResult<ScanDiag
 
     Ok(ScanDiagnostics {
         last_scan_at,
+        scan_cache,
+        refresh_error,
         detected_application_count: applications.len(),
         applications_with_capabilities_count,
         system_tool_count: system_tools.len(),
@@ -148,9 +179,11 @@ mod tests {
     #[test]
     fn empty_database_returns_empty_diagnostics() -> DatabaseResult<()> {
         let repository = Repository::open_in_memory()?;
-        let diagnostics = load_scan_diagnostics(&repository)?;
+        let diagnostics = load_scan_diagnostics(&repository, "macos", test_scan_cache(None), None)?;
 
         assert_eq!(diagnostics.last_scan_at, None);
+        assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Missing);
+        assert_eq!(diagnostics.refresh_error, None);
         assert_eq!(diagnostics.detected_application_count, 0);
         assert_eq!(diagnostics.applications_with_capabilities_count, 0);
         assert_eq!(diagnostics.system_tool_count, 0);
@@ -200,12 +233,18 @@ mod tests {
             0.95,
         ))?;
 
-        let diagnostics = load_scan_diagnostics(&repository)?;
+        let diagnostics = load_scan_diagnostics(
+            &repository,
+            "macos",
+            test_scan_cache(Some("2026-08-08 12:00:00")),
+            None,
+        )?;
 
         assert_eq!(
             diagnostics.last_scan_at.as_deref(),
-            Some("2026-08-08 11:00:00")
+            Some("2026-08-08 12:00:00")
         );
+        assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
         assert_eq!(diagnostics.detected_application_count, 3);
         assert_eq!(diagnostics.applications_with_capabilities_count, 1);
         assert_eq!(diagnostics.system_tool_count, 1);
@@ -264,7 +303,13 @@ mod tests {
         collect_detected_application_evidence(&repository, &persisted_applications)?;
         resolve_detected_application_capabilities(&repository, &persisted_applications)?;
 
-        let diagnostics = load_scan_diagnostics(&repository)?;
+        let scan_completed_at = repository.current_timestamp()?;
+        let diagnostics = load_scan_diagnostics(
+            &repository,
+            "macos",
+            test_scan_cache(Some(&scan_completed_at)),
+            None,
+        )?;
 
         eprintln!(
             "scan diagnostics: {} detected, {} system tools, {} with capability evidence, last scan {:?}",
@@ -359,6 +404,22 @@ mod tests {
             .iter()
             .find(|application| application.detected_application.id == detected_application_id)
             .expect("diagnostic application should exist")
+    }
+
+    fn test_scan_cache(last_successful_scan_at: Option<&str>) -> ScanCacheDiagnostic {
+        ScanCacheDiagnostic {
+            platform: "macos".to_string(),
+            last_successful_scan_at: last_successful_scan_at.map(str::to_string),
+            scanner_version: last_successful_scan_at.map(|_| 1),
+            current_scanner_version: 1,
+            refresh_interval_seconds: 86_400,
+            status: if last_successful_scan_at.is_some() {
+                ScanCacheStatus::Fresh
+            } else {
+                ScanCacheStatus::Missing
+            },
+            reason: None,
+        }
     }
 
     fn capability(id: &str) -> CapabilityRecord {

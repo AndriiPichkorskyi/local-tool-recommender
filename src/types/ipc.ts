@@ -63,11 +63,25 @@ export type SystemToolDiagnostic = {
   platform: string;
 };
 
+export type ScanCacheStatus = "fresh" | "missing" | "stale" | "versionMismatch";
+
+export type ScanCacheDiagnostic = {
+  currentScannerVersion: number;
+  lastSuccessfulScanAt: string | null;
+  platform: string;
+  reason: string | null;
+  refreshIntervalSeconds: number;
+  scannerVersion: number | null;
+  status: ScanCacheStatus;
+};
+
 export type ScanDiagnostics = {
   applications: DetectedApplicationDiagnostic[];
   applicationsWithCapabilitiesCount: number;
   detectedApplicationCount: number;
   lastScanAt: string | null;
+  refreshError: string | null;
+  scanCache: ScanCacheDiagnostic;
   systemToolCount: number;
   systemTools: SystemToolDiagnostic[];
 };

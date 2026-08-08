@@ -1,6 +1,6 @@
 use rusqlite::Connection;
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA_SQL: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -125,6 +125,12 @@ CREATE TABLE IF NOT EXISTS application_instructions (
     FOREIGN KEY (capability_id) REFERENCES capabilities(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS scan_state (
+    platform TEXT PRIMARY KEY,
+    last_successful_scan_at TEXT NOT NULL,
+    scanner_version INTEGER NOT NULL
+);
+
 INSERT OR IGNORE INTO schema_migrations (version) VALUES (1);
 INSERT OR IGNORE INTO schema_migrations (version) VALUES (2);
 INSERT OR IGNORE INTO schema_migrations (version) VALUES (3);
@@ -158,6 +164,10 @@ pub fn run_migrations(connection: &Connection) -> rusqlite::Result<()> {
     )?;
     connection.execute(
         "INSERT OR IGNORE INTO schema_migrations (version) VALUES (5)",
+        [],
+    )?;
+    connection.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (6)",
         [],
     )?;
 

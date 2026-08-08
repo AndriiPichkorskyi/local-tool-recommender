@@ -104,6 +104,14 @@ pub struct CapabilityEvidenceRecord {
     pub collected_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanStateRecord {
+    pub platform: String,
+    pub last_successful_scan_at: String,
+    pub scanner_version: i64,
+}
+
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

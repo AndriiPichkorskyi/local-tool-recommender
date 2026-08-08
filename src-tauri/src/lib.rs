@@ -4,6 +4,7 @@ mod application_matching;
 mod commands;
 mod database;
 mod detected_application_sync;
+mod device_analysis;
 pub mod platform;
 mod scan_diagnostics;
 
@@ -48,11 +49,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_os_info,
-            commands::scan_installed_applications,
-            commands::match_installed_applications,
-            commands::sync_detected_applications,
             commands::get_detected_applications,
-            commands::get_scan_diagnostics
+            commands::get_scan_diagnostics,
+            commands::ensure_device_analysis,
+            commands::force_device_analysis_rescan
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

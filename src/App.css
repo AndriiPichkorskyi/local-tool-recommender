@@ -208,7 +208,7 @@ kbd {
 .scan-diagnostics__stats {
   margin: 12px 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 8px;
 }
 
@@ -232,6 +232,13 @@ kbd {
   overflow-wrap: anywhere;
   font-size: 0.9rem;
   font-weight: 800;
+}
+
+.scan-diagnostics__cache-note {
+  margin: -4px 0 12px;
+  color: #647066;
+  font-size: 0.78rem;
+  font-weight: 700;
 }
 
 .scan-diagnostics__system-tools {

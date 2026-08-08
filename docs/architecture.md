@@ -102,7 +102,7 @@ Current status of that target:
   application sync into SQLite, SQLite initialization, migrations, repository
   layer, metadata/documentation/evidence persistence schema, macOS local
   metadata/documentation collection, deterministic capability evidence
-  resolution, and seed catalog data.
+  resolution, SQLite-backed scan caching, and seed catalog data.
 - Planned: system-tool discovery, richer alias data if needed, Windows/Linux
   metadata collectors, local-model evidence inference, intent detection,
   deterministic ranking, application launching, and optional screen OCR.
@@ -137,6 +137,8 @@ Current implementation:
 - Shared UI recommendation types live in `src/types/recommendations.ts`.
 - Tauri commands live in `src-tauri/src/commands/mod.rs`.
 - Database access is encapsulated in `src-tauri/src/database`.
+- Device-analysis scan/cache orchestration lives in
+  `src-tauri/src/device_analysis.rs`.
 
 Boundary rules:
 
@@ -257,11 +259,44 @@ Current implementation:
   catalog records loaded from SQLite. Matching prefers stable catalog
   identifiers when both sides provide one, then uses conservative exact
   normalized-name fallback.
-- `sync_detected_applications` scans, matches, upserts `detected_applications`,
-  and returns the persisted SQLite state to the frontend.
+- `ensure_device_analysis` reads cached persisted analysis from SQLite when the
+  cache is fresh, or runs the full scan pipeline when the cache is missing,
+  stale, or produced by an old scanner version.
+- `force_device_analysis_rescan` is the explicit manual refresh path. It always
+  runs the full scan pipeline.
 - `get_detected_applications` reads the latest persisted detected application
-  state without scanning.
+  state for the current platform without scanning.
 - Seed data does not populate `detected_applications`.
+
+### Scan cache policy
+
+SQLite is the persistent scan cache. There is no separate in-memory cache layer.
+
+The `scan_state` table stores one latest successful scan marker per platform:
+
+- `platform`
+- `last_successful_scan_at`
+- `scanner_version`
+
+The current cache version is `SCAN_CACHE_VERSION = 1`. The default refresh
+interval is 24 hours. A full scan is required only when:
+
+- there is no `scan_state` row for the current platform;
+- the previous successful scan is at least 24 hours old;
+- the stored scanner version differs from the current scanner version;
+- the user explicitly requests Rescan.
+
+The `last_successful_scan_at` value is written only after scanning, matching,
+detected application persistence, local metadata/documentation collection, and
+capability-evidence resolution all succeed. The pipeline runs inside a
+transaction after application discovery has completed. If an automatic refresh
+fails while an older cache exists, the previous SQLite cache is preserved and
+the diagnostics response includes the refresh error.
+
+A successful full rescan represents the current device snapshot for the
+platform: detected applications missing from the latest scanner output are
+pruned, and collected metadata, documentation sources, and capability evidence
+for that platform are regenerated.
 
 ## 5. Curated Applications vs Detected Applications
 
@@ -354,8 +389,8 @@ Current implementation:
 - A bounded macOS documentation collector records Help Book references and
   obvious local documentation resources from application bundles as
   `documentation_sources`.
-- The collector is connected to `sync_detected_applications` after detected
-  applications are matched and persisted.
+- The collector is connected after detected applications are matched and
+  persisted through the shared device-analysis pipeline.
 - Windows/Linux metadata and documentation collectors are not implemented.
 - `application_metadata` stores key/value metadata for a concrete
   `detected_applications` row.
@@ -593,7 +628,7 @@ Current implementation:
 ## 13. Current SQLite Tables
 
 The current schema is defined in `src-tauri/src/database/schema.rs` with schema
-version `5`.
+version `6`.
 
 ### `schema_migrations`
 
@@ -809,6 +844,21 @@ Responsibility:
 
 - Stores short known instructions for selected application/capability pairs.
 
+### `scan_state`
+
+Columns:
+
+- `platform TEXT PRIMARY KEY`
+- `last_successful_scan_at TEXT NOT NULL`
+- `scanner_version INTEGER NOT NULL`
+
+Responsibility:
+
+- Stores the latest successful scan marker for each platform.
+- Lets the Rust device-analysis service decide whether the persisted SQLite
+  cache can be reused or a full scan is required.
+- Is not scan history; there is only one row per platform.
+
 Current seed data:
 
 - 12 capabilities.
@@ -850,6 +900,7 @@ out of scope for the current MVP foundation.
 | Database-backed catalog/test access      | Implemented                              |
 | Database-backed main CommandPalette flow | Partial: detected apps visible in UI     |
 | Diagnostic scan-results view             | Implemented                              |
+| SQLite scan cache                        | Implemented with 24h TTL and versioning  |
 | Platform adapter abstraction             | Implemented                              |
 | macOS adapter module                     | Implemented with application scanning    |
 | Windows adapter module                   | Implemented with registry scanning       |
@@ -902,10 +953,14 @@ Rust/Tauri:
 - `src-tauri/src/application_capability_resolution.rs`: deterministic resolver
   that converts curated mappings and strong local evidence into
   `capability_evidence` for detected applications.
+- `src-tauri/src/device_analysis.rs`: cache-aware orchestration for scanning,
+  matching, metadata/documentation collection, capability resolution, scan-state
+  updates, and manual force refresh.
 - `src-tauri/src/detected_application_sync.rs`: orchestrates scanner output,
-  catalog matching, detected application upsert, and persisted state reads.
+  catalog matching, detected application upsert, platform-scoped pruning, and
+  persisted state reads.
 - `src-tauri/src/scan_diagnostics.rs`: aggregates persisted scan diagnostics
-  for the frontend without duplicating domain joins in React.
+  and cache state for the frontend without duplicating domain joins in React.
 - `src-tauri/src/commands/mod.rs`: Tauri command handlers and DTO mapping.
 - `src-tauri/src/database/mod.rs`: database path, initialization, debug smoke
   check entry points.
@@ -930,24 +985,16 @@ Implemented Tauri commands:
 
 - `get_os_info`: returns `platform` and `architecture` through the current
   platform adapter.
-- `scan_installed_applications`: returns real platform-independent discovered
-  application records through the current platform adapter. On macOS, this scans
-  bounded `.app` bundle locations and reads basic bundle metadata where
-  available. On Windows, this scans standard uninstall registry locations. On
-  Linux, this scans standard `.desktop` application entry locations.
-- `match_installed_applications`: scans local applications, loads the curated
-  SQLite catalog once, and returns structured matched, ambiguous, or unmatched
-  results with a match method.
-- `sync_detected_applications`: scans local applications, deterministically
-  matches them, upserts `detected_applications`, and returns the persisted
-  detected application list. It also collects and persists local macOS
-  application metadata/documentation evidence, then resolves deterministic
-  `capability_evidence` for those detected applications.
 - `get_detected_applications`: returns the persisted detected application list
-  from SQLite without triggering a scan.
+  for the current platform from SQLite without triggering a scan.
 - `get_scan_diagnostics`: returns a read-only aggregate of persisted detected
   applications, catalog match status, capability evidence, detected system-tool
-  summary, and latest scan timestamp without triggering a scan.
+  summary, and scan cache state without triggering a scan.
+- `ensure_device_analysis`: returns fresh-enough SQLite-backed diagnostics or
+  runs the full device-analysis pipeline when the cache is missing, stale, or
+  produced by an older scanner version.
+- `force_device_analysis_rescan`: always runs the full device-analysis pipeline
+  and returns updated diagnostics. This is the manual Rescan path.
 
 There are no runtime Tauri commands reserved for fixture data.
 
@@ -956,15 +1003,14 @@ There are no runtime Tauri commands reserved for fixture data.
 Current SQLite-backed data available to frontend through IPC:
 
 - OS information from Rust.
-- Real discovered applications from the current platform adapter.
-- Matched discovered applications with optional curated catalog records and an
-  explicit method for ambiguous/unmatched cases.
 - Persisted detected applications from SQLite with match method and optional
   catalog application details.
 - Aggregated diagnostic scan results from SQLite, including capability evidence
   grouped by detected application and a system-tool summary derived from
   detected applications matched to curated catalog entries marked as system
   tools.
+- Scan cache state from SQLite, including latest successful scan timestamp,
+  scanner version, current cache version, cache status, and refresh interval.
 - Persisted local application metadata and documentation sources collected for
   detected macOS applications; these are backend data for future capability
   inference and are not wired into recommendations yet.

@@ -6,8 +6,22 @@ use crate::database::models::{DetectedApplicationRecord, PersistedDetectedApplic
 use crate::database::{DatabaseResult, Repository};
 use crate::platform::DiscoveredApplication;
 
+#[cfg(test)]
 pub fn sync_discovered_applications(
     repository: &Repository,
+    discovered_applications: Vec<DiscoveredApplication>,
+) -> DatabaseResult<Vec<PersistedDetectedApplicationRecord>> {
+    let platform = discovered_applications
+        .first()
+        .map(|application| application.platform.clone())
+        .unwrap_or_else(|| "unknown".to_string());
+
+    sync_discovered_applications_for_platform(repository, &platform, discovered_applications)
+}
+
+pub fn sync_discovered_applications_for_platform(
+    repository: &Repository,
+    platform: &str,
     discovered_applications: Vec<DiscoveredApplication>,
 ) -> DatabaseResult<Vec<PersistedDetectedApplicationRecord>> {
     let catalog_applications = repository.list_applications()?;
@@ -16,22 +30,40 @@ pub fn sync_discovered_applications(
         &catalog_applications,
     );
 
-    sync_detected_application_matches(repository, &application_matches)
+    sync_detected_application_matches_for_platform(repository, platform, &application_matches)
 }
 
+#[cfg(test)]
 pub fn sync_detected_application_matches(
     repository: &Repository,
     application_matches: &[DetectedApplicationMatch],
 ) -> DatabaseResult<Vec<PersistedDetectedApplicationRecord>> {
+    let platform = application_matches
+        .first()
+        .map(|application_match| application_match.discovered_application.platform.as_str())
+        .unwrap_or("unknown");
+
+    sync_detected_application_matches_for_platform(repository, platform, application_matches)
+}
+
+pub fn sync_detected_application_matches_for_platform(
+    repository: &Repository,
+    platform: &str,
+    application_matches: &[DetectedApplicationMatch],
+) -> DatabaseResult<Vec<PersistedDetectedApplicationRecord>> {
     let detected_at = repository.current_timestamp()?;
+    let mut retained_detected_application_ids = Vec::with_capacity(application_matches.len());
 
     for application_match in application_matches {
         let detected_application =
             detected_application_record_from_match(application_match, &detected_at);
+        retained_detected_application_ids.push(detected_application.id.clone());
         repository.upsert_detected_application(&detected_application)?;
     }
 
-    Ok(repository.list_persisted_detected_applications()?)
+    repository.delete_detected_applications_except(platform, &retained_detected_application_ids)?;
+
+    Ok(repository.list_persisted_detected_applications_for_platform(platform)?)
 }
 
 fn detected_application_record_from_match(
@@ -321,6 +353,68 @@ mod tests {
         assert!(returned_state
             .iter()
             .any(|application| application.detected_application.match_method == "unmatched"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn successful_sync_prunes_applications_missing_from_latest_snapshot() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+
+        sync_discovered_applications_for_platform(
+            &repository,
+            "macos",
+            vec![
+                discovered_application("Preview", None, "/Applications/Preview.app"),
+                discovered_application("Old Tool", None, "/Applications/Old Tool.app"),
+            ],
+        )?;
+        let persisted = sync_discovered_applications_for_platform(
+            &repository,
+            "macos",
+            vec![discovered_application(
+                "Preview",
+                None,
+                "/Applications/Preview.app",
+            )],
+        )?;
+
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(repository.count_detected_applications()?, 1);
+        assert_eq!(persisted[0].detected_application.name, "Preview");
+
+        Ok(())
+    }
+
+    #[test]
+    fn empty_successful_sync_clears_only_the_current_platform_snapshot() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+
+        sync_discovered_applications_for_platform(
+            &repository,
+            "macos",
+            vec![discovered_application(
+                "Preview",
+                None,
+                "/Applications/Preview.app",
+            )],
+        )?;
+        let mut windows_application =
+            discovered_application("Paint", None, "C:\\Program Files\\Paint\\Paint.exe");
+        windows_application.platform = "windows".to_string();
+        sync_discovered_applications_for_platform(
+            &repository,
+            "windows",
+            vec![windows_application],
+        )?;
+
+        let persisted = sync_discovered_applications_for_platform(&repository, "macos", vec![])?;
+        let windows_applications =
+            repository.list_persisted_detected_applications_for_platform("windows")?;
+
+        assert!(persisted.is_empty());
+        assert_eq!(repository.count_detected_applications()?, 1);
+        assert_eq!(windows_applications[0].detected_application.name, "Paint");
 
         Ok(())
     }

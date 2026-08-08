@@ -4,7 +4,7 @@ import ErrorState from "../../components/states/ErrorState";
 import LoadingState from "../../components/states/LoadingState";
 import Button from "../../components/ui/Button";
 import Input from "../../components/ui/Input";
-import { getScanDiagnostics, syncDetectedApplications } from "../../services/tauri";
+import { ensureDeviceAnalysis, forceDeviceAnalysisRescan } from "../../services/tauri";
 import type {
   CapabilityEvidenceRecord,
   CatalogMatchStatus,
@@ -31,7 +31,12 @@ export default function ScanDiagnosticsPanel() {
       .then((nextDiagnostics) => {
         if (!isCancelled) {
           setDiagnostics(nextDiagnostics);
-          setStatus("ready");
+          if (nextDiagnostics.refreshError) {
+            setErrorMessage(nextDiagnostics.refreshError);
+            setStatus("failed");
+          } else {
+            setStatus("ready");
+          }
         }
       })
       .catch((error: unknown) => {
@@ -61,11 +66,15 @@ export default function ScanDiagnosticsPanel() {
     setErrorMessage("");
 
     try {
-      await syncDetectedApplications();
-      const nextDiagnostics = await loadDiagnostics();
+      const nextDiagnostics = await forceDeviceAnalysisRescan();
 
       setDiagnostics(nextDiagnostics);
-      setStatus("ready");
+      if (nextDiagnostics.refreshError) {
+        setErrorMessage(nextDiagnostics.refreshError);
+        setStatus("failed");
+      } else {
+        setStatus("ready");
+      }
     } catch (error: unknown) {
       setErrorMessage(toErrorMessage(error));
       setStatus("failed");
@@ -94,7 +103,12 @@ export default function ScanDiagnosticsPanel() {
             loadDiagnostics()
               .then((nextDiagnostics) => {
                 setDiagnostics(nextDiagnostics);
-                setStatus("ready");
+                if (nextDiagnostics.refreshError) {
+                  setErrorMessage(nextDiagnostics.refreshError);
+                  setStatus("failed");
+                } else {
+                  setStatus("ready");
+                }
               })
               .catch((error: unknown) => {
                 setErrorMessage(toErrorMessage(error));
@@ -153,6 +167,7 @@ export default function ScanDiagnosticsPanel() {
 
       <dl className="scan-diagnostics__stats">
         <DiagnosticStat label="Last scan" value={formatScanTimestamp(diagnostics.lastScanAt)} />
+        <DiagnosticStat label="Cache" value={cacheStatusLabel(diagnostics.scanCache.status)} />
         <DiagnosticStat
           label="Detected applications"
           value={diagnostics.detectedApplicationCount.toString()}
@@ -163,6 +178,10 @@ export default function ScanDiagnosticsPanel() {
           value={diagnostics.applicationsWithCapabilitiesCount.toString()}
         />
       </dl>
+      <p className="scan-diagnostics__cache-note">
+        Scanner v{diagnostics.scanCache.currentScannerVersion} · refresh every{" "}
+        {formatRefreshInterval(diagnostics.scanCache.refreshIntervalSeconds)}
+      </p>
 
       <SystemToolsSummary systemTools={diagnostics.systemTools} />
 
@@ -200,7 +219,7 @@ export default function ScanDiagnosticsPanel() {
 }
 
 async function loadDiagnostics(): Promise<ScanDiagnostics> {
-  return getScanDiagnostics();
+  return ensureDeviceAnalysis();
 }
 
 function DiagnosticStat({ label, value }: { label: string; value: string }) {
@@ -327,6 +346,32 @@ function catalogStatusLabel(status: CatalogMatchStatus): string {
   }
 
   return "Unmatched";
+}
+
+function cacheStatusLabel(status: ScanDiagnostics["scanCache"]["status"]): string {
+  if (status === "fresh") {
+    return "Fresh";
+  }
+
+  if (status === "stale") {
+    return "Stale";
+  }
+
+  if (status === "versionMismatch") {
+    return "Version mismatch";
+  }
+
+  return "Missing";
+}
+
+function formatRefreshInterval(seconds: number): string {
+  const hours = seconds / 3600;
+
+  if (Number.isInteger(hours) && hours >= 1) {
+    return `${hours}h`;
+  }
+
+  return `${seconds}s`;
 }
 
 function formatConfidence(confidence: number): string {

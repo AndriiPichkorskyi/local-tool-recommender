@@ -9,13 +9,6 @@ export function getOsInfo(): Promise<OsInfo> {
 }
 
 /**
- * Scans locally installed applications, syncs them into SQLite, and returns persisted state.
- */
-export function syncDetectedApplications(): Promise<PersistedDetectedApplication[]> {
-  return invoke<PersistedDetectedApplication[]>("sync_detected_applications");
-}
-
-/**
  * Reads persisted detected applications from SQLite through Tauri IPC.
  */
 export function getDetectedApplications(): Promise<PersistedDetectedApplication[]> {
@@ -27,4 +20,18 @@ export function getDetectedApplications(): Promise<PersistedDetectedApplication[
  */
 export function getScanDiagnostics(): Promise<ScanDiagnostics> {
   return invoke<ScanDiagnostics>("get_scan_diagnostics");
+}
+
+/**
+ * Reads fresh-enough device analysis from SQLite or refreshes it in Rust when needed.
+ */
+export function ensureDeviceAnalysis(): Promise<ScanDiagnostics> {
+  return invoke<ScanDiagnostics>("ensure_device_analysis");
+}
+
+/**
+ * Forces the Rust device-analysis pipeline to rescan before returning diagnostics.
+ */
+export function forceDeviceAnalysisRescan(): Promise<ScanDiagnostics> {
+  return invoke<ScanDiagnostics>("force_device_analysis_rescan");
 }

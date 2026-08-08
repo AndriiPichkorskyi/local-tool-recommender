@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
 #[cfg(test)]
 use super::models::TestRecommendationRecord;
@@ -8,6 +8,7 @@ use super::models::{
     ApplicationCapabilityRecord, ApplicationInstructionRecord, ApplicationMetadataRecord,
     ApplicationRecord, CapabilityEvidenceRecord, CapabilityExampleRecord, CapabilityRecord,
     DetectedApplicationRecord, DocumentationSourceRecord, PersistedDetectedApplicationRecord,
+    ScanStateRecord,
 };
 use super::schema;
 use super::DatabaseResult;
@@ -166,8 +167,23 @@ impl Repository {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn list_persisted_detected_applications(
         &self,
+    ) -> rusqlite::Result<Vec<PersistedDetectedApplicationRecord>> {
+        self.list_persisted_detected_applications_with_platform(None)
+    }
+
+    pub fn list_persisted_detected_applications_for_platform(
+        &self,
+        platform: &str,
+    ) -> rusqlite::Result<Vec<PersistedDetectedApplicationRecord>> {
+        self.list_persisted_detected_applications_with_platform(Some(platform))
+    }
+
+    fn list_persisted_detected_applications_with_platform(
+        &self,
+        platform: Option<&str>,
     ) -> rusqlite::Result<Vec<PersistedDetectedApplicationRecord>> {
         let mut statement = self.connection.prepare(
             r#"
@@ -190,12 +206,13 @@ impl Repository {
                 a.is_local
             FROM detected_applications da
             LEFT JOIN applications a ON a.id = da.application_id
+            WHERE (?1 IS NULL OR da.platform = ?1)
             ORDER BY da.name COLLATE NOCASE, da.path
             "#,
         )?;
 
         let records = statement
-            .query_map([], |row| {
+            .query_map(params![platform], |row| {
                 let catalog_application_id = row.get::<_, Option<String>>(9)?;
 
                 let catalog_application = if let Some(id) = catalog_application_id {
@@ -232,9 +249,121 @@ impl Repository {
         Ok(records)
     }
 
+    pub fn delete_detected_applications_except(
+        &self,
+        platform: &str,
+        retained_detected_application_ids: &[String],
+    ) -> rusqlite::Result<usize> {
+        if retained_detected_application_ids.is_empty() {
+            return self.connection.execute(
+                "DELETE FROM detected_applications WHERE platform = ?1",
+                params![platform],
+            );
+        }
+
+        let placeholders = std::iter::repeat_n("?", retained_detected_application_ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "DELETE FROM detected_applications WHERE platform = ? AND id NOT IN ({placeholders})"
+        );
+        let mut values = Vec::with_capacity(retained_detected_application_ids.len() + 1);
+        values.push(platform.to_string());
+        values.extend(retained_detected_application_ids.iter().cloned());
+
+        self.connection
+            .execute(&sql, params_from_iter(values.iter()))
+    }
+
+    pub fn delete_collected_application_data_for_platform(
+        &self,
+        platform: &str,
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            DELETE FROM capability_evidence
+            WHERE detected_application_id IN (
+                SELECT id FROM detected_applications WHERE platform = ?1
+            )
+            "#,
+            params![platform],
+        )?;
+        self.connection.execute(
+            r#"
+            DELETE FROM documentation_sources
+            WHERE detected_application_id IN (
+                SELECT id FROM detected_applications WHERE platform = ?1
+            )
+            "#,
+            params![platform],
+        )?;
+        self.connection.execute(
+            r#"
+            DELETE FROM application_metadata
+            WHERE detected_application_id IN (
+                SELECT id FROM detected_applications WHERE platform = ?1
+            )
+            "#,
+            params![platform],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn begin_immediate_transaction(&self) -> rusqlite::Result<()> {
+        self.connection.execute_batch("BEGIN IMMEDIATE TRANSACTION")
+    }
+
+    pub fn commit_transaction(&self) -> rusqlite::Result<()> {
+        self.connection.execute_batch("COMMIT")
+    }
+
+    pub fn rollback_transaction(&self) -> rusqlite::Result<()> {
+        self.connection.execute_batch("ROLLBACK")
+    }
+
     pub fn current_timestamp(&self) -> rusqlite::Result<String> {
         self.connection
             .query_row("SELECT CURRENT_TIMESTAMP", [], |row| row.get(0))
+    }
+
+    pub fn upsert_scan_state(&self, scan_state: &ScanStateRecord) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO scan_state (platform, last_successful_scan_at, scanner_version)
+            VALUES (?1, ?2, ?3)
+            ON CONFLICT(platform) DO UPDATE SET
+                last_successful_scan_at = excluded.last_successful_scan_at,
+                scanner_version = excluded.scanner_version
+            "#,
+            params![
+                scan_state.platform,
+                scan_state.last_successful_scan_at,
+                scan_state.scanner_version
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn get_scan_state(&self, platform: &str) -> rusqlite::Result<Option<ScanStateRecord>> {
+        self.connection
+            .query_row(
+                r#"
+                SELECT platform, last_successful_scan_at, scanner_version
+                FROM scan_state
+                WHERE platform = ?1
+                "#,
+                params![platform],
+                |row| {
+                    Ok(ScanStateRecord {
+                        platform: row.get(0)?,
+                        last_successful_scan_at: row.get(1)?,
+                        scanner_version: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
     }
 
     pub fn upsert_application_capability(
@@ -603,14 +732,6 @@ impl Repository {
         Ok(records)
     }
 
-    pub fn latest_detected_application_scan_time(&self) -> rusqlite::Result<Option<String>> {
-        self.connection.query_row(
-            "SELECT MAX(detected_at) FROM detected_applications",
-            [],
-            |row| row.get(0),
-        )
-    }
-
     #[cfg(test)]
     pub fn find_test_recommendations(
         &self,
@@ -714,6 +835,11 @@ impl Repository {
         self.count_rows("capability_evidence")
     }
 
+    #[cfg(test)]
+    pub fn count_scan_state(&self) -> rusqlite::Result<i64> {
+        self.count_rows("scan_state")
+    }
+
     #[cfg(debug_assertions)]
     pub fn delete_capability_by_id(&self, capability_id: &str) -> rusqlite::Result<()> {
         self.connection.execute(
@@ -745,6 +871,7 @@ impl Repository {
             "capability_examples" => "SELECT COUNT(*) FROM capability_examples",
             "detected_applications" => "SELECT COUNT(*) FROM detected_applications",
             "documentation_sources" => "SELECT COUNT(*) FROM documentation_sources",
+            "scan_state" => "SELECT COUNT(*) FROM scan_state",
             _ => unreachable!("unsupported table count requested"),
         };
 
@@ -827,7 +954,7 @@ mod tests {
     fn migrations_create_metadata_documentation_and_evidence_schema() -> DatabaseResult<()> {
         let repository = Repository::open_in_memory()?;
 
-        assert_eq!(schema_version(&repository)?, 5);
+        assert_eq!(schema_version(&repository)?, 6);
         assert!(table_column_exists(
             &repository,
             "applications",
@@ -878,6 +1005,7 @@ mod tests {
             "index",
             "idx_capability_evidence_detected_application_id"
         )?);
+        assert!(sqlite_object_exists(&repository, "table", "scan_state")?);
 
         Ok(())
     }
@@ -922,7 +1050,7 @@ mod tests {
 
         let repository = Repository { connection };
 
-        assert_eq!(schema_version(&repository)?, 5);
+        assert_eq!(schema_version(&repository)?, 6);
         assert!(table_column_exists(
             &repository,
             "applications",
@@ -950,6 +1078,7 @@ mod tests {
 
         assert_eq!(persisted.len(), 1);
         assert_eq!(persisted[0].detected_application.match_method, "unmatched");
+        assert!(sqlite_object_exists(&repository, "table", "scan_state")?);
 
         Ok(())
     }
@@ -1097,6 +1226,101 @@ mod tests {
     }
 
     #[test]
+    fn collected_application_data_cleanup_is_platform_scoped() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_capability(&CapabilityRecord {
+            id: "image.convert".to_string(),
+            name: "Convert image".to_string(),
+            description: "Convert image formats.".to_string(),
+        })?;
+        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+
+        let mut windows_application = detected_application("detected-paint");
+        windows_application.platform = "windows".to_string();
+        windows_application.path = "C:\\Program Files\\Paint\\Paint.exe".to_string();
+        repository.upsert_detected_application(&windows_application)?;
+
+        repository.upsert_application_metadata(&application_metadata(
+            "metadata-preview-bundle-id",
+            "detected-preview",
+            "info_plist",
+            "bundle_identifier",
+            "com.apple.Preview",
+        ))?;
+        repository.upsert_documentation_source(&documentation_source(
+            "docs-preview-help",
+            "detected-preview",
+            "macos_help_book",
+            "com.apple.Preview.help",
+            Some("Preview Help"),
+        ))?;
+        repository.upsert_capability_evidence(&capability_evidence(
+            "evidence-preview-export",
+            "detected-preview",
+            "image.convert",
+            "documentation",
+            "docs-preview-help",
+            "Preview can export images.",
+            0.86,
+            "documentation_rule",
+        ))?;
+        repository.upsert_application_metadata(&application_metadata(
+            "metadata-paint-id",
+            "detected-paint",
+            "registry",
+            "display_name",
+            "Paint",
+        ))?;
+        repository.upsert_documentation_source(&documentation_source(
+            "docs-paint-help",
+            "detected-paint",
+            "local_help",
+            "paint-help",
+            Some("Paint Help"),
+        ))?;
+        repository.upsert_capability_evidence(&capability_evidence(
+            "evidence-paint-export",
+            "detected-paint",
+            "image.convert",
+            "documentation",
+            "docs-paint-help",
+            "Paint can save images.",
+            0.86,
+            "documentation_rule",
+        ))?;
+
+        repository.delete_collected_application_data_for_platform("macos")?;
+
+        assert!(repository
+            .list_application_metadata("detected-preview")?
+            .is_empty());
+        assert!(repository
+            .list_documentation_sources("detected-preview")?
+            .is_empty());
+        assert!(repository
+            .list_capability_evidence("detected-preview")?
+            .is_empty());
+        assert_eq!(
+            repository
+                .list_application_metadata("detected-paint")?
+                .len(),
+            1
+        );
+        assert_eq!(
+            repository
+                .list_documentation_sources("detected-paint")?
+                .len(),
+            1
+        );
+        assert_eq!(
+            repository.list_capability_evidence("detected-paint")?.len(),
+            1
+        );
+
+        Ok(())
+    }
+
+    #[test]
     fn metadata_documentation_and_evidence_foreign_keys_are_enforced() -> DatabaseResult<()> {
         let repository = Repository::open_in_memory()?;
 
@@ -1152,9 +1376,45 @@ mod tests {
         schema::run_migrations(&repository.connection)?;
         schema::run_migrations(&repository.connection)?;
 
-        assert_eq!(schema_version(&repository)?, 5);
+        assert_eq!(schema_version(&repository)?, 6);
         assert_eq!(repository.count_detected_applications()?, 1);
         assert_eq!(repository.count_application_metadata()?, 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn scan_state_round_trips_per_platform() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+
+        repository.upsert_scan_state(&ScanStateRecord {
+            platform: "macos".to_string(),
+            last_successful_scan_at: "2026-08-08 10:00:00".to_string(),
+            scanner_version: 1,
+        })?;
+        repository.upsert_scan_state(&ScanStateRecord {
+            platform: "windows".to_string(),
+            last_successful_scan_at: "2026-08-08 11:00:00".to_string(),
+            scanner_version: 2,
+        })?;
+        repository.upsert_scan_state(&ScanStateRecord {
+            platform: "macos".to_string(),
+            last_successful_scan_at: "2026-08-08 12:00:00".to_string(),
+            scanner_version: 3,
+        })?;
+
+        let macos_state = repository
+            .get_scan_state("macos")?
+            .expect("macOS scan state should exist");
+        let windows_state = repository
+            .get_scan_state("windows")?
+            .expect("Windows scan state should exist");
+
+        assert_eq!(repository.count_scan_state()?, 2);
+        assert_eq!(macos_state.last_successful_scan_at, "2026-08-08 12:00:00");
+        assert_eq!(macos_state.scanner_version, 3);
+        assert_eq!(windows_state.last_successful_scan_at, "2026-08-08 11:00:00");
+        assert_eq!(repository.get_scan_state("linux")?, None);
 
         Ok(())
     }
