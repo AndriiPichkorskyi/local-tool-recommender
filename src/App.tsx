@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import "./App.css";
 import CommandPalette from "./features/command-palette/CommandPalette";
 import { runIpcSmokeCheck, type IpcSmokeCheckResult } from "./services/ipcSmokeCheck";
+import { formatTauriError } from "./services/tauri";
 
 type IpcDevStatus =
   | { state: "checking" }
@@ -31,7 +32,7 @@ function App() {
         console.error("[ipc smoke check] failed", error);
         setIpcDevStatus({
           state: "failed",
-          message: error instanceof Error ? error.message : "Unknown IPC error",
+          message: formatTauriError(error),
         });
       });
   }, []);

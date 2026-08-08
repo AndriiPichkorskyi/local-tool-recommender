@@ -3,11 +3,12 @@ use std::collections::HashSet;
 #[cfg(any(target_os = "windows", test))]
 use std::path::PathBuf;
 
-#[cfg(any(target_os = "windows", test))]
-use super::LaunchTarget;
 use super::{
-    DiscoveredApplication, OsInfo, PlatformAdapter, PlatformError, PlatformKind, PlatformResult,
+    ApplicationDiscoveryReport, OsInfo, PlatformAdapter, PlatformError, PlatformKind,
+    PlatformResult,
 };
+#[cfg(any(target_os = "windows", test))]
+use super::{DiscoveredApplication, LaunchTarget, ScanWarningSummary};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowsPlatformAdapter;
@@ -23,20 +24,20 @@ impl PlatformAdapter for WindowsPlatformAdapter {
         Ok(OsInfo::current(self.platform()))
     }
 
-    fn discover_applications(&self) -> PlatformResult<Vec<DiscoveredApplication>> {
+    fn discover_applications_with_warnings(&self) -> PlatformResult<ApplicationDiscoveryReport> {
         scan_installed_applications()
     }
 }
 
 #[cfg(target_os = "windows")]
-fn scan_installed_applications() -> PlatformResult<Vec<DiscoveredApplication>> {
-    Ok(applications_from_registry_records(
+fn scan_installed_applications() -> PlatformResult<ApplicationDiscoveryReport> {
+    Ok(applications_from_registry_records_with_warnings(
         windows_registry::scan_uninstall_registry_entries(),
     ))
 }
 
 #[cfg(not(target_os = "windows"))]
-fn scan_installed_applications() -> PlatformResult<Vec<DiscoveredApplication>> {
+fn scan_installed_applications() -> PlatformResult<ApplicationDiscoveryReport> {
     Err(PlatformError::not_implemented(
         PLATFORM_ID,
         "discover_applications",
@@ -59,14 +60,28 @@ struct WindowsRegistryApplication {
 fn applications_from_registry_records(
     records: Vec<WindowsRegistryApplication>,
 ) -> Vec<DiscoveredApplication> {
+    applications_from_registry_records_with_warnings(records).applications
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn applications_from_registry_records_with_warnings(
+    records: Vec<WindowsRegistryApplication>,
+) -> ApplicationDiscoveryReport {
     let mut applications = Vec::new();
     let mut seen_identifiers = HashSet::new();
+    let mut warnings = ScanWarningSummary::default();
 
     for record in records {
-        let Some(application) = registry_record_to_application(record) else {
-            continue;
+        let application = match registry_record_to_application_result(record) {
+            RegistryRecordConversion::Application(application) => application,
+            RegistryRecordConversion::SystemComponent => continue,
+            RegistryRecordConversion::Incomplete => {
+                warnings.skipped_entries += 1;
+                continue;
+            }
         };
         let Some(identifier) = application.identifier.as_ref() else {
+            warnings.malformed_entries += 1;
             continue;
         };
 
@@ -82,23 +97,43 @@ fn applications_from_registry_records(
             .then_with(|| left.path.cmp(&right.path))
     });
 
-    applications
+    ApplicationDiscoveryReport::new(applications, warnings)
 }
 
 #[cfg(any(target_os = "windows", test))]
 fn registry_record_to_application(
     record: WindowsRegistryApplication,
 ) -> Option<DiscoveredApplication> {
+    match registry_record_to_application_result(record) {
+        RegistryRecordConversion::Application(application) => Some(application),
+        RegistryRecordConversion::SystemComponent | RegistryRecordConversion::Incomplete => None,
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+enum RegistryRecordConversion {
+    Application(DiscoveredApplication),
+    SystemComponent,
+    Incomplete,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn registry_record_to_application_result(
+    record: WindowsRegistryApplication,
+) -> RegistryRecordConversion {
     if record.system_component {
-        return None;
+        return RegistryRecordConversion::SystemComponent;
     }
 
-    let name = record
+    let Some(name) = record
         .display_name
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())?
-        .to_string();
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return RegistryRecordConversion::Incomplete;
+    };
     let identifier = registry_entry_identifier(
         &record.registry_root,
         &record.registry_path,
@@ -112,7 +147,7 @@ fn registry_record_to_application(
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(registry_entry_reference(&record)));
 
-    Some(DiscoveredApplication {
+    RegistryRecordConversion::Application(DiscoveredApplication {
         catalog_application_id: None,
         identifier: Some(identifier),
         launch_target: LaunchTarget::Unsupported("windows_registry_entry".to_string()),
@@ -518,6 +553,20 @@ mod tests {
         assert_eq!(applications.len(), 2);
         assert_eq!(applications[0].name, "Alpha");
         assert_eq!(applications[1].name, "Beta");
+    }
+
+    #[test]
+    fn incomplete_registry_records_are_skipped_with_warning() {
+        let report = applications_from_registry_records_with_warnings(vec![
+            registry_record(Some("Valid"), Some("1.0"), None, "Valid", false),
+            registry_record(None, Some("1.0"), None, "MissingName", false),
+            registry_record(Some("System Component"), Some("1.0"), None, "System", true),
+        ]);
+
+        assert_eq!(report.applications.len(), 1);
+        assert_eq!(report.applications[0].name, "Valid");
+        assert_eq!(report.warnings.skipped_entries, 1);
+        assert_eq!(report.warnings.malformed_entries, 0);
     }
 
     fn registry_record(

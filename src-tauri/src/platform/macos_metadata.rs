@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use plist::{Dictionary, Value};
 
-use super::{LocalApplicationEvidence, LocalDocumentationSource, LocalMetadataItem};
+use super::{
+    LocalApplicationEvidence, LocalDocumentationSource, LocalMetadataItem, ScanWarningSummary,
+};
 
 const INFO_PLIST_SOURCE: &str = "info_plist";
 const HELP_BOOK_SOURCE: &str = "macos_help_book";
@@ -17,23 +19,33 @@ pub struct MacOsApplicationEvidenceCollector;
 
 impl MacOsApplicationEvidenceCollector {
     pub fn collect(&self, bundle_path: &Path) -> LocalApplicationEvidence {
-        if !is_application_bundle(bundle_path) {
-            return LocalApplicationEvidence::default();
+        let mut evidence = LocalApplicationEvidence::default();
+
+        if !bundle_path.exists() {
+            evidence.warnings.stale_paths += 1;
+            return evidence;
         }
 
-        let info_plist = read_info_plist(bundle_path);
+        if !is_application_bundle(bundle_path) {
+            evidence.warnings.malformed_entries += 1;
+            return evidence;
+        }
+
+        let info_plist = read_info_plist(bundle_path, &mut evidence.warnings);
         let dictionary = info_plist.as_ref().and_then(Value::as_dictionary);
-        let mut evidence = LocalApplicationEvidence {
-            metadata_readable: dictionary.is_some(),
-            ..LocalApplicationEvidence::default()
-        };
+
+        evidence.metadata_readable = dictionary.is_some();
 
         if let Some(dictionary) = dictionary {
             collect_info_plist_metadata(dictionary, &mut evidence.metadata);
             collect_help_book_documentation(bundle_path, dictionary, &mut evidence);
         }
 
-        collect_local_documentation(bundle_path, &mut evidence.documentation_sources);
+        collect_local_documentation(
+            bundle_path,
+            &mut evidence.documentation_sources,
+            &mut evidence.warnings,
+        );
         deduplicate_and_sort(&mut evidence);
 
         evidence
@@ -48,8 +60,14 @@ fn is_application_bundle(path: &Path) -> bool {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
 }
 
-fn read_info_plist(bundle_path: &Path) -> Option<Value> {
-    Value::from_file(bundle_path.join("Contents").join("Info.plist")).ok()
+fn read_info_plist(bundle_path: &Path, warnings: &mut ScanWarningSummary) -> Option<Value> {
+    match Value::from_file(bundle_path.join("Contents").join("Info.plist")) {
+        Ok(value) => Some(value),
+        Err(_) => {
+            warnings.unavailable_metadata += 1;
+            None
+        }
+    }
 }
 
 fn collect_info_plist_metadata(dictionary: &Dictionary, metadata: &mut Vec<LocalMetadataItem>) {
@@ -437,6 +455,7 @@ fn resolve_help_book_reference(bundle_path: &Path, help_book_folder: &str) -> Op
 fn collect_local_documentation(
     bundle_path: &Path,
     documentation_sources: &mut Vec<LocalDocumentationSource>,
+    warnings: &mut ScanWarningSummary,
 ) {
     let resources_path = resources_path(bundle_path);
 
@@ -445,6 +464,7 @@ fn collect_local_documentation(
         0,
         &mut HashSet::new(),
         documentation_sources,
+        warnings,
     );
 }
 
@@ -453,6 +473,7 @@ fn collect_documentation_candidates(
     depth: usize,
     seen_paths: &mut HashSet<PathBuf>,
     documentation_sources: &mut Vec<LocalDocumentationSource>,
+    warnings: &mut ScanWarningSummary,
 ) {
     if depth > MAX_DOCUMENTATION_DEPTH {
         return;
@@ -460,10 +481,23 @@ fn collect_documentation_candidates(
 
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(_) => return,
+        Err(_) => {
+            if directory.exists() {
+                warnings.inaccessible_locations += 1;
+            }
+
+            return;
+        }
     };
 
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => {
+                warnings.skipped_entries += 1;
+                continue;
+            }
+        };
         let path = entry.path();
 
         if path.is_dir() {
@@ -476,7 +510,13 @@ fn collect_documentation_candidates(
                 );
             }
 
-            collect_documentation_candidates(&path, depth + 1, seen_paths, documentation_sources);
+            collect_documentation_candidates(
+                &path,
+                depth + 1,
+                seen_paths,
+                documentation_sources,
+                warnings,
+            );
             continue;
         }
 
@@ -679,6 +719,7 @@ mod tests {
         let evidence = MacOsApplicationEvidenceCollector.collect(&app_path);
 
         assert!(evidence.metadata_readable);
+        assert_eq!(evidence.warnings.total(), 0);
         assert_metadata(&evidence, "CFBundleIdentifier", "com.example.fixture");
         assert_metadata(&evidence, "CFBundleShortVersionString", "1.2.3");
         assert_metadata(
@@ -730,6 +771,7 @@ mod tests {
         let evidence = MacOsApplicationEvidenceCollector.collect(&app_path);
 
         assert!(evidence.metadata_readable);
+        assert_eq!(evidence.warnings.total(), 0);
         assert_metadata(&evidence, "CFBundleName", "Sparse");
         assert!(evidence.documentation_sources.is_empty());
 
@@ -757,8 +799,28 @@ mod tests {
 
         assert!(!invalid_evidence.metadata_readable);
         assert!(invalid_evidence.metadata.is_empty());
+        assert_eq!(invalid_evidence.warnings.unavailable_metadata, 1);
         assert!(!missing_evidence.metadata_readable);
         assert!(missing_evidence.metadata.is_empty());
+        assert_eq!(missing_evidence.warnings.unavailable_metadata, 1);
+
+        remove_test_directory(&root);
+    }
+
+    #[test]
+    fn stale_application_path_does_not_crash_collection() {
+        let root = unique_test_directory("stale-app-path");
+        let stale_app_path = root.join("Deleted.app");
+
+        fs::create_dir_all(&stale_app_path).expect("stale fixture should be created");
+        fs::remove_dir_all(&stale_app_path).expect("stale fixture should be removed");
+
+        let evidence = MacOsApplicationEvidenceCollector.collect(&stale_app_path);
+
+        assert!(!evidence.metadata_readable);
+        assert!(evidence.metadata.is_empty());
+        assert!(evidence.documentation_sources.is_empty());
+        assert_eq!(evidence.warnings.stale_paths, 1);
 
         remove_test_directory(&root);
     }

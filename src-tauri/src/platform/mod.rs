@@ -75,6 +75,54 @@ pub struct DiscoveredApplication {
     pub version: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationDiscoveryReport {
+    pub applications: Vec<DiscoveredApplication>,
+    pub warnings: ScanWarningSummary,
+}
+
+impl ApplicationDiscoveryReport {
+    pub fn new(applications: Vec<DiscoveredApplication>, warnings: ScanWarningSummary) -> Self {
+        Self {
+            applications,
+            warnings,
+        }
+    }
+
+    pub fn without_warnings(applications: Vec<DiscoveredApplication>) -> Self {
+        Self::new(applications, ScanWarningSummary::default())
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanWarningSummary {
+    pub inaccessible_locations: usize,
+    pub skipped_entries: usize,
+    pub malformed_entries: usize,
+    pub unavailable_metadata: usize,
+    pub stale_paths: usize,
+}
+
+impl ScanWarningSummary {
+    pub fn total(&self) -> usize {
+        self.inaccessible_locations
+            + self.skipped_entries
+            + self.malformed_entries
+            + self.unavailable_metadata
+            + self.stale_paths
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        self.inaccessible_locations += other.inaccessible_locations;
+        self.skipped_entries += other.skipped_entries;
+        self.malformed_entries += other.malformed_entries;
+        self.unavailable_metadata += other.unavailable_metadata;
+        self.stale_paths += other.stale_paths;
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemTool {
@@ -98,6 +146,7 @@ pub struct LocalApplicationEvidence {
     pub metadata_readable: bool,
     pub metadata: Vec<LocalMetadataItem>,
     pub documentation_sources: Vec<LocalDocumentationSource>,
+    pub warnings: ScanWarningSummary,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -193,6 +242,11 @@ pub trait PlatformAdapter {
     }
 
     fn discover_applications(&self) -> PlatformResult<Vec<DiscoveredApplication>> {
+        self.discover_applications_with_warnings()
+            .map(|report| report.applications)
+    }
+
+    fn discover_applications_with_warnings(&self) -> PlatformResult<ApplicationDiscoveryReport> {
         Err(PlatformError::not_implemented(
             self.platform().as_str(),
             "discover_applications",
@@ -244,6 +298,13 @@ impl PlatformAdapter for UnsupportedPlatformAdapter {
     }
 
     fn discover_applications(&self) -> PlatformResult<Vec<DiscoveredApplication>> {
+        Err(PlatformError::unsupported(
+            self.platform.clone(),
+            "discover_applications",
+        ))
+    }
+
+    fn discover_applications_with_warnings(&self) -> PlatformResult<ApplicationDiscoveryReport> {
         Err(PlatformError::unsupported(
             self.platform.clone(),
             "discover_applications",
@@ -346,6 +407,18 @@ mod tests {
 
         assert_eq!(result.permission, PermissionKind::ScreenCapture);
         assert_eq!(result.status, PermissionStatus::NotImplemented);
+    }
+
+    #[test]
+    fn unsupported_platform_reports_structured_scan_error() {
+        let adapter = UnsupportedPlatformAdapter::new("dragonfly");
+        let error = adapter
+            .discover_applications_with_warnings()
+            .expect_err("unsupported platform should not scan");
+
+        assert_eq!(error.kind, PlatformErrorKind::UnsupportedOperation);
+        assert_eq!(error.operation, "discover_applications");
+        assert_eq!(error.platform, "dragonfly");
     }
 
     fn expected_platform_kind() -> PlatformKind {

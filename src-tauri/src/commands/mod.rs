@@ -1,12 +1,78 @@
+use std::error::Error;
+use std::fmt;
+
 use crate::database;
 use crate::database::models::PersistedDetectedApplicationRecord;
 use crate::database::Repository;
 use crate::device_analysis;
 #[cfg(test)]
 use crate::platform::DiscoveredApplication;
-use crate::platform::{self, OsInfo};
+use crate::platform::{self, OsInfo, PlatformError, PlatformErrorKind};
 use crate::scan_diagnostics::ScanDiagnostics;
+use serde::Serialize;
 use tauri::AppHandle;
+
+pub type CommandResult<T> = Result<T, CommandError>;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandError {
+    pub kind: CommandErrorKind,
+    pub message: String,
+    pub operation: Option<String>,
+    pub platform: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CommandErrorKind {
+    Backend,
+    UnsupportedOperation,
+    NotImplemented,
+    PermissionDenied,
+    DiscoveryFailed,
+    LaunchFailed,
+    InvalidTarget,
+}
+
+impl CommandError {
+    fn backend(error: impl fmt::Display) -> Self {
+        Self {
+            kind: CommandErrorKind::Backend,
+            message: error.to_string(),
+            operation: None,
+            platform: None,
+        }
+    }
+
+    fn from_backend_error(error: Box<dyn Error + Send + Sync>) -> Self {
+        if let Some(platform_error) = error.downcast_ref::<PlatformError>() {
+            return Self::from_platform_error(platform_error);
+        }
+
+        Self::backend(error)
+    }
+
+    fn from_platform_error(error: &PlatformError) -> Self {
+        Self {
+            kind: command_error_kind(error.kind),
+            message: error.message.clone(),
+            operation: Some(error.operation.to_string()),
+            platform: Some(error.platform.clone()),
+        }
+    }
+}
+
+fn command_error_kind(kind: PlatformErrorKind) -> CommandErrorKind {
+    match kind {
+        PlatformErrorKind::UnsupportedOperation => CommandErrorKind::UnsupportedOperation,
+        PlatformErrorKind::NotImplemented => CommandErrorKind::NotImplemented,
+        PlatformErrorKind::PermissionDenied => CommandErrorKind::PermissionDenied,
+        PlatformErrorKind::DiscoveryFailed => CommandErrorKind::DiscoveryFailed,
+        PlatformErrorKind::LaunchFailed => CommandErrorKind::LaunchFailed,
+        PlatformErrorKind::InvalidTarget => CommandErrorKind::InvalidTarget,
+    }
+}
 
 #[cfg(debug_assertions)]
 fn log_command(command_name: &str) {
@@ -16,19 +82,19 @@ fn log_command(command_name: &str) {
 #[cfg(not(debug_assertions))]
 fn log_command(_command_name: &str) {}
 
-fn open_repository(app_handle: &AppHandle) -> Result<Repository, String> {
-    let database_path = database::database_path(app_handle).map_err(|error| error.to_string())?;
+fn open_repository(app_handle: &AppHandle) -> CommandResult<Repository> {
+    let database_path = database::database_path(app_handle).map_err(CommandError::backend)?;
 
-    database::initialize_database(&database_path).map_err(|error| error.to_string())
+    database::initialize_database(&database_path).map_err(CommandError::from_backend_error)
 }
 
 #[tauri::command]
-pub fn get_os_info() -> Result<OsInfo, String> {
+pub fn get_os_info() -> CommandResult<OsInfo> {
     log_command("get_os_info");
 
     platform::current_platform_adapter()
         .os_info()
-        .map_err(|error| error.to_string())
+        .map_err(|error| CommandError::from_platform_error(&error))
 }
 
 #[cfg(test)]
@@ -51,7 +117,7 @@ pub fn scan_installed_applications_for_test() -> Result<Vec<DiscoveredApplicatio
 #[tauri::command]
 pub fn get_detected_applications(
     app_handle: AppHandle,
-) -> Result<Vec<PersistedDetectedApplicationRecord>, String> {
+) -> CommandResult<Vec<PersistedDetectedApplicationRecord>> {
     log_command("get_detected_applications");
 
     let repository = open_repository(&app_handle)?;
@@ -59,40 +125,40 @@ pub fn get_detected_applications(
 
     repository
         .list_persisted_detected_applications_for_platform(adapter.platform().as_str())
-        .map_err(|error| error.to_string())
+        .map_err(CommandError::backend)
 }
 
 #[tauri::command]
-pub fn get_scan_diagnostics(app_handle: AppHandle) -> Result<ScanDiagnostics, String> {
+pub fn get_scan_diagnostics(app_handle: AppHandle) -> CommandResult<ScanDiagnostics> {
     log_command("get_scan_diagnostics");
 
     let repository = open_repository(&app_handle)?;
     let adapter = platform::current_platform_adapter();
 
     device_analysis::load_cached_scan_diagnostics(&repository, adapter.as_ref())
-        .map_err(|error| error.to_string())
+        .map_err(CommandError::from_backend_error)
 }
 
 #[tauri::command]
-pub fn ensure_device_analysis(app_handle: AppHandle) -> Result<ScanDiagnostics, String> {
+pub fn ensure_device_analysis(app_handle: AppHandle) -> CommandResult<ScanDiagnostics> {
     log_command("ensure_device_analysis");
 
     let repository = open_repository(&app_handle)?;
     let adapter = platform::current_platform_adapter();
 
     device_analysis::ensure_device_analysis(&repository, adapter.as_ref())
-        .map_err(|error| error.to_string())
+        .map_err(CommandError::from_backend_error)
 }
 
 #[tauri::command]
-pub fn force_device_analysis_rescan(app_handle: AppHandle) -> Result<ScanDiagnostics, String> {
+pub fn force_device_analysis_rescan(app_handle: AppHandle) -> CommandResult<ScanDiagnostics> {
     log_command("force_device_analysis_rescan");
 
     let repository = open_repository(&app_handle)?;
     let adapter = platform::current_platform_adapter();
 
     device_analysis::force_refresh_device_analysis(&repository, adapter.as_ref())
-        .map_err(|error| error.to_string())
+        .map_err(CommandError::from_backend_error)
 }
 
 #[cfg(test)]

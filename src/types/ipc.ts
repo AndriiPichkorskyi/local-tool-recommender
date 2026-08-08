@@ -3,6 +3,22 @@ export type OsInfo = {
   platform: string;
 };
 
+export type IpcErrorKind =
+  | "backend"
+  | "unsupportedOperation"
+  | "notImplemented"
+  | "permissionDenied"
+  | "discoveryFailed"
+  | "launchFailed"
+  | "invalidTarget";
+
+export type IpcError = {
+  kind: IpcErrorKind;
+  message: string;
+  operation: string | null;
+  platform: string | null;
+};
+
 export type CatalogApplication = {
   id: string;
   identifier: string | null;
@@ -75,6 +91,14 @@ export type ScanCacheDiagnostic = {
   status: ScanCacheStatus;
 };
 
+export type ScanWarningSummary = {
+  inaccessibleLocations: number;
+  malformedEntries: number;
+  skippedEntries: number;
+  stalePaths: number;
+  unavailableMetadata: number;
+};
+
 export type ScanDiagnostics = {
   applications: DetectedApplicationDiagnostic[];
   applicationsWithCapabilitiesCount: number;
@@ -82,6 +106,7 @@ export type ScanDiagnostics = {
   lastScanAt: string | null;
   refreshError: string | null;
   scanCache: ScanCacheDiagnostic;
+  scanWarnings: ScanWarningSummary | null;
   systemToolCount: number;
   systemTools: SystemToolDiagnostic[];
 };

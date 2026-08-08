@@ -4,7 +4,11 @@ import ErrorState from "../../components/states/ErrorState";
 import LoadingState from "../../components/states/LoadingState";
 import Button from "../../components/ui/Button";
 import Input from "../../components/ui/Input";
-import { ensureDeviceAnalysis, forceDeviceAnalysisRescan } from "../../services/tauri";
+import {
+  ensureDeviceAnalysis,
+  forceDeviceAnalysisRescan,
+  formatTauriError,
+} from "../../services/tauri";
 import type {
   CapabilityEvidenceRecord,
   CatalogMatchStatus,
@@ -41,7 +45,7 @@ export default function ScanDiagnosticsPanel() {
       })
       .catch((error: unknown) => {
         if (!isCancelled) {
-          setErrorMessage(toErrorMessage(error));
+          setErrorMessage(formatTauriError(error));
           setStatus("failed");
         }
       });
@@ -76,7 +80,7 @@ export default function ScanDiagnosticsPanel() {
         setStatus("ready");
       }
     } catch (error: unknown) {
-      setErrorMessage(toErrorMessage(error));
+      setErrorMessage(formatTauriError(error));
       setStatus("failed");
     }
   }
@@ -111,7 +115,7 @@ export default function ScanDiagnosticsPanel() {
                 }
               })
               .catch((error: unknown) => {
-                setErrorMessage(toErrorMessage(error));
+                setErrorMessage(formatTauriError(error));
                 setStatus("failed");
               });
           }}
@@ -177,6 +181,7 @@ export default function ScanDiagnosticsPanel() {
           label="With capabilities"
           value={diagnostics.applicationsWithCapabilitiesCount.toString()}
         />
+        <DiagnosticStat label="Scan issues" value={formatScanWarnings(diagnostics.scanWarnings)} />
       </dl>
       <p className="scan-diagnostics__cache-note">
         Scanner v{diagnostics.scanCache.currentScannerVersion} · refresh every{" "}
@@ -374,6 +379,21 @@ function formatRefreshInterval(seconds: number): string {
   return `${seconds}s`;
 }
 
+function formatScanWarnings(warnings: ScanDiagnostics["scanWarnings"]): string {
+  if (!warnings) {
+    return "Cached";
+  }
+
+  const total =
+    warnings.inaccessibleLocations +
+    warnings.skippedEntries +
+    warnings.malformedEntries +
+    warnings.unavailableMetadata +
+    warnings.stalePaths;
+
+  return total === 0 ? "None" : total.toString();
+}
+
 function formatConfidence(confidence: number): string {
   return `${Math.round(confidence * 100)}%`;
 }
@@ -393,12 +413,4 @@ function formatScanTimestamp(value: string | null): string {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
-}
-
-function toErrorMessage(error: unknown): string {
-  if (typeof error === "string") {
-    return error;
-  }
-
-  return error instanceof Error ? error.message : "Unknown error";
 }

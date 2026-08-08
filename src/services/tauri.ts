@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { OsInfo, PersistedDetectedApplication, ScanDiagnostics } from "../types/ipc";
+import type { IpcError, OsInfo, PersistedDetectedApplication, ScanDiagnostics } from "../types/ipc";
 
 /**
  * Reads basic OS metadata from the Rust backend through Tauri IPC.
@@ -34,4 +34,31 @@ export function ensureDeviceAnalysis(): Promise<ScanDiagnostics> {
  */
 export function forceDeviceAnalysisRescan(): Promise<ScanDiagnostics> {
   return invoke<ScanDiagnostics>("force_device_analysis_rescan");
+}
+
+/**
+ * Formats structured Tauri IPC errors and ordinary JavaScript errors for UI states.
+ */
+export function formatTauriError(error: unknown): string {
+  if (isIpcError(error)) {
+    return error.message;
+  }
+
+  if (error instanceof Error) {
+    return error.message;
+  }
+
+  if (typeof error === "string") {
+    return error;
+  }
+
+  return "Unknown IPC error";
+}
+
+function isIpcError(error: unknown): error is IpcError {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+
+  return "message" in error && typeof error.message === "string";
 }

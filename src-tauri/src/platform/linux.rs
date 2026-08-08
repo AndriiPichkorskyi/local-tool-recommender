@@ -5,11 +5,12 @@ use std::fs;
 #[cfg(any(target_os = "linux", test))]
 use std::path::{Path, PathBuf};
 
-#[cfg(any(target_os = "linux", test))]
-use super::LaunchTarget;
 use super::{
-    DiscoveredApplication, OsInfo, PlatformAdapter, PlatformError, PlatformKind, PlatformResult,
+    ApplicationDiscoveryReport, OsInfo, PlatformAdapter, PlatformError, PlatformKind,
+    PlatformResult,
 };
+#[cfg(any(target_os = "linux", test))]
+use super::{DiscoveredApplication, LaunchTarget, ScanWarningSummary};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LinuxPlatformAdapter;
@@ -27,18 +28,20 @@ impl PlatformAdapter for LinuxPlatformAdapter {
         Ok(OsInfo::current(self.platform()))
     }
 
-    fn discover_applications(&self) -> PlatformResult<Vec<DiscoveredApplication>> {
+    fn discover_applications_with_warnings(&self) -> PlatformResult<ApplicationDiscoveryReport> {
         scan_installed_applications()
     }
 }
 
 #[cfg(target_os = "linux")]
-fn scan_installed_applications() -> PlatformResult<Vec<DiscoveredApplication>> {
-    Ok(scan_desktop_directories(&desktop_entry_locations()))
+fn scan_installed_applications() -> PlatformResult<ApplicationDiscoveryReport> {
+    Ok(scan_desktop_directories_with_warnings(
+        &desktop_entry_locations(),
+    ))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn scan_installed_applications() -> PlatformResult<Vec<DiscoveredApplication>> {
+fn scan_installed_applications() -> PlatformResult<ApplicationDiscoveryReport> {
     Err(PlatformError::not_implemented(
         PLATFORM_ID,
         "discover_applications",
@@ -66,8 +69,14 @@ fn desktop_entry_locations() -> Vec<PathBuf> {
 
 #[cfg(any(target_os = "linux", test))]
 fn scan_desktop_directories(directories: &[PathBuf]) -> Vec<DiscoveredApplication> {
+    scan_desktop_directories_with_warnings(directories).applications
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn scan_desktop_directories_with_warnings(directories: &[PathBuf]) -> ApplicationDiscoveryReport {
     let mut applications = Vec::new();
     let mut seen_identifiers = HashSet::new();
+    let mut warnings = ScanWarningSummary::default();
 
     for directory in directories {
         scan_desktop_directory(
@@ -76,6 +85,7 @@ fn scan_desktop_directories(directories: &[PathBuf]) -> Vec<DiscoveredApplicatio
             0,
             &mut seen_identifiers,
             &mut applications,
+            &mut warnings,
         );
     }
 
@@ -86,7 +96,7 @@ fn scan_desktop_directories(directories: &[PathBuf]) -> Vec<DiscoveredApplicatio
             .then_with(|| left.path.cmp(&right.path))
     });
 
-    applications
+    ApplicationDiscoveryReport::new(applications, warnings)
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -96,6 +106,7 @@ fn scan_desktop_directory(
     depth: usize,
     seen_identifiers: &mut HashSet<String>,
     applications: &mut Vec<DiscoveredApplication>,
+    warnings: &mut ScanWarningSummary,
 ) {
     if depth > MAX_DESKTOP_SCAN_DEPTH {
         return;
@@ -103,10 +114,20 @@ fn scan_desktop_directory(
 
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(_) => return,
+        Err(_) => {
+            warnings.inaccessible_locations += 1;
+            return;
+        }
     };
 
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => {
+                warnings.skipped_entries += 1;
+                continue;
+            }
+        };
         let path = entry.path();
 
         if path.is_dir() {
@@ -116,7 +137,18 @@ fn scan_desktop_directory(
                 depth + 1,
                 seen_identifiers,
                 applications,
+                warnings,
             );
+            continue;
+        }
+
+        if has_desktop_extension(&path) && !path.is_file() {
+            if path.exists() {
+                warnings.malformed_entries += 1;
+            } else {
+                warnings.stale_paths += 1;
+            }
+
             continue;
         }
 
@@ -124,25 +156,53 @@ fn scan_desktop_directory(
             continue;
         }
 
-        let Some(application) = read_desktop_application(base_directory, &path) else {
-            continue;
-        };
-        let Some(identifier) = application.identifier.as_ref() else {
-            continue;
-        };
+        match read_desktop_application(base_directory, &path) {
+            DesktopApplicationRead::Application(application) => {
+                let Some(identifier) = application.identifier.as_ref() else {
+                    warnings.malformed_entries += 1;
+                    continue;
+                };
 
-        if seen_identifiers.insert(identifier.clone()) {
-            applications.push(application);
-        }
+                if seen_identifiers.insert(identifier.clone()) {
+                    applications.push(application);
+                }
+            }
+            DesktopApplicationRead::Skipped => {
+                warnings.skipped_entries += 1;
+            }
+            DesktopApplicationRead::Malformed => {
+                warnings.malformed_entries += 1;
+            }
+            DesktopApplicationRead::Unavailable => {
+                warnings.stale_paths += 1;
+            }
+        };
     }
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn read_desktop_application(base_directory: &Path, path: &Path) -> Option<DiscoveredApplication> {
-    let contents = fs::read_to_string(path).ok()?;
-    let entry = parse_desktop_entry(&contents)?;
+enum DesktopApplicationRead {
+    Application(DiscoveredApplication),
+    Skipped,
+    Malformed,
+    Unavailable,
+}
 
-    desktop_entry_to_application(base_directory, path, entry, try_exec_is_available)
+#[cfg(any(target_os = "linux", test))]
+fn read_desktop_application(base_directory: &Path, path: &Path) -> DesktopApplicationRead {
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(_) if path.exists() => return DesktopApplicationRead::Malformed,
+        Err(_) => return DesktopApplicationRead::Unavailable,
+    };
+    let Some(entry) = parse_desktop_entry(&contents) else {
+        return DesktopApplicationRead::Malformed;
+    };
+
+    match desktop_entry_to_application(base_directory, path, entry, try_exec_is_available) {
+        Some(application) => DesktopApplicationRead::Application(application),
+        None => DesktopApplicationRead::Skipped,
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -274,11 +334,14 @@ fn desktop_entry_identifier(base_directory: &Path, path: &Path) -> Option<String
 
 #[cfg(any(target_os = "linux", test))]
 fn is_desktop_file(path: &Path) -> bool {
-    path.is_file()
-        && path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("desktop"))
+    path.is_file() && has_desktop_extension(path)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn has_desktop_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("desktop"))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -451,6 +514,47 @@ TryExec=missing-example-binary
 
         remove_test_directory(&root);
         remove_test_directory(&user_root);
+    }
+
+    #[test]
+    fn missing_desktop_scan_directory_does_not_abort_scan() {
+        let root = unique_test_directory("missing-desktop-directory");
+        let missing_directory = root.join("missing");
+
+        write_desktop_entry(
+            &root.join("valid.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Valid\n",
+        );
+
+        let report = scan_desktop_directories_with_warnings(&[missing_directory, root.clone()]);
+
+        assert_eq!(report.applications.len(), 1);
+        assert_eq!(report.applications[0].name, "Valid");
+        assert_eq!(report.warnings.inaccessible_locations, 1);
+
+        remove_test_directory(&root);
+    }
+
+    #[test]
+    fn malformed_desktop_entry_is_skipped_while_valid_entries_remain() {
+        let root = unique_test_directory("malformed-desktop-entry");
+
+        write_desktop_entry(
+            &root.join("valid.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Valid\n",
+        );
+        write_desktop_entry(
+            &root.join("malformed.desktop"),
+            "[Desktop Entry]\nType=Application\nExec=missing-name\n",
+        );
+
+        let report = scan_desktop_directories_with_warnings(&[root.clone()]);
+
+        assert_eq!(report.applications.len(), 1);
+        assert_eq!(report.applications[0].name, "Valid");
+        assert_eq!(report.warnings.malformed_entries, 1);
+
+        remove_test_directory(&root);
     }
 
     fn write_desktop_entry(path: &Path, contents: &str) {

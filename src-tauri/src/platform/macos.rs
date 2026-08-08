@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use plist::{Dictionary, Value};
 
 use super::{
-    DiscoveredApplication, LaunchTarget, OsInfo, PlatformAdapter, PlatformKind, PlatformResult,
+    ApplicationDiscoveryReport, DiscoveredApplication, LaunchTarget, OsInfo, PlatformAdapter,
+    PlatformKind, PlatformResult, ScanWarningSummary,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -23,8 +24,10 @@ impl PlatformAdapter for MacOsPlatformAdapter {
         Ok(OsInfo::current(self.platform()))
     }
 
-    fn discover_applications(&self) -> PlatformResult<Vec<DiscoveredApplication>> {
-        Ok(scan_application_directories(&application_locations()))
+    fn discover_applications_with_warnings(&self) -> PlatformResult<ApplicationDiscoveryReport> {
+        Ok(scan_application_directories_with_warnings(
+            &application_locations(),
+        ))
     }
 }
 
@@ -44,12 +47,26 @@ fn application_locations() -> Vec<PathBuf> {
     locations
 }
 
+#[cfg(test)]
 fn scan_application_directories(directories: &[PathBuf]) -> Vec<DiscoveredApplication> {
+    scan_application_directories_with_warnings(directories).applications
+}
+
+fn scan_application_directories_with_warnings(
+    directories: &[PathBuf],
+) -> ApplicationDiscoveryReport {
     let mut applications = Vec::new();
     let mut seen_paths = HashSet::new();
+    let mut warnings = ScanWarningSummary::default();
 
     for directory in directories {
-        scan_directory(directory, 0, &mut seen_paths, &mut applications);
+        scan_directory(
+            directory,
+            0,
+            &mut seen_paths,
+            &mut applications,
+            &mut warnings,
+        );
     }
 
     applications.sort_by(|left, right| {
@@ -59,7 +76,7 @@ fn scan_application_directories(directories: &[PathBuf]) -> Vec<DiscoveredApplic
             .then_with(|| left.path.cmp(&right.path))
     });
 
-    applications
+    ApplicationDiscoveryReport::new(applications, warnings)
 }
 
 fn scan_directory(
@@ -67,41 +84,67 @@ fn scan_directory(
     depth: usize,
     seen_paths: &mut HashSet<PathBuf>,
     applications: &mut Vec<DiscoveredApplication>,
+    warnings: &mut ScanWarningSummary,
 ) {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(_) => return,
+        Err(_) => {
+            warnings.inaccessible_locations += 1;
+            return;
+        }
     };
 
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => {
+                warnings.skipped_entries += 1;
+                continue;
+            }
+        };
         let path = entry.path();
+
+        if has_application_extension(&path) && !path.is_dir() {
+            if path.exists() {
+                warnings.malformed_entries += 1;
+            } else {
+                warnings.stale_paths += 1;
+            }
+
+            continue;
+        }
 
         if is_application_bundle(&path) {
             let stable_path = stable_path_key(&path);
 
             if seen_paths.insert(stable_path) {
-                applications.push(read_application_bundle(&path));
+                applications.push(read_application_bundle(&path, warnings));
             }
 
             continue;
         }
 
         if depth < MAX_SCAN_DEPTH && path.is_dir() {
-            scan_directory(&path, depth + 1, seen_paths, applications);
+            scan_directory(&path, depth + 1, seen_paths, applications, warnings);
         }
     }
 }
 
 fn is_application_bundle(path: &Path) -> bool {
-    path.is_dir()
-        && path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+    path.is_dir() && has_application_extension(path)
 }
 
-fn read_application_bundle(bundle_path: &Path) -> DiscoveredApplication {
-    let info_plist = read_info_plist(bundle_path);
+fn has_application_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+}
+
+fn read_application_bundle(
+    bundle_path: &Path,
+    warnings: &mut ScanWarningSummary,
+) -> DiscoveredApplication {
+    let info_plist = read_info_plist(bundle_path, warnings);
     let dictionary = info_plist.as_ref().and_then(Value::as_dictionary);
     let fallback_name = fallback_bundle_name(bundle_path);
     let name = dictionary
@@ -124,8 +167,14 @@ fn read_application_bundle(bundle_path: &Path) -> DiscoveredApplication {
     }
 }
 
-fn read_info_plist(bundle_path: &Path) -> Option<Value> {
-    Value::from_file(bundle_path.join("Contents").join("Info.plist")).ok()
+fn read_info_plist(bundle_path: &Path, warnings: &mut ScanWarningSummary) -> Option<Value> {
+    match Value::from_file(bundle_path.join("Contents").join("Info.plist")) {
+        Ok(value) => Some(value),
+        Err(_) => {
+            warnings.unavailable_metadata += 1;
+            None
+        }
+    }
 }
 
 fn application_name_from_dictionary(dictionary: &Dictionary) -> Option<String> {
@@ -197,7 +246,8 @@ mod tests {
 "#,
         );
 
-        let application = read_application_bundle(&app_path);
+        let mut warnings = ScanWarningSummary::default();
+        let application = read_application_bundle(&app_path, &mut warnings);
 
         assert_eq!(application.name, "Fixture App");
         assert_eq!(
@@ -211,6 +261,7 @@ mod tests {
             application.launch_target,
             LaunchTarget::ApplicationPath(application.path.clone())
         );
+        assert_eq!(warnings.total(), 0);
 
         remove_test_directory(&root);
     }
@@ -222,11 +273,13 @@ mod tests {
 
         fs::create_dir_all(app_path.join("Contents")).expect("fixture app should be created");
 
-        let application = read_application_bundle(&app_path);
+        let mut warnings = ScanWarningSummary::default();
+        let application = read_application_bundle(&app_path, &mut warnings);
 
         assert_eq!(application.name, "Fallback Name");
         assert_eq!(application.identifier, None);
         assert_eq!(application.version, None);
+        assert_eq!(warnings.unavailable_metadata, 1);
 
         remove_test_directory(&root);
     }
@@ -256,6 +309,52 @@ mod tests {
         assert_eq!(applications.len(), 2);
         assert_eq!(applications[0].name, "Alpha");
         assert_eq!(applications[1].name, "Beta");
+
+        remove_test_directory(&root);
+    }
+
+    #[test]
+    fn missing_optional_scan_directory_does_not_abort_macos_scan() {
+        let root = unique_test_directory("missing-scan-location");
+        let app_path = root.join("Valid.app");
+        let missing_path = root.join("Missing");
+
+        write_app_bundle(
+            &app_path,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleName</key><string>Valid</string></dict></plist>
+"#,
+        );
+
+        let report = scan_application_directories_with_warnings(&[missing_path, root.clone()]);
+
+        assert_eq!(report.applications.len(), 1);
+        assert_eq!(report.applications[0].name, "Valid");
+        assert_eq!(report.warnings.inaccessible_locations, 1);
+
+        remove_test_directory(&root);
+    }
+
+    #[test]
+    fn malformed_app_like_entry_is_skipped_while_valid_bundle_remains() {
+        let root = unique_test_directory("malformed-app-entry");
+        let valid_app = root.join("Valid.app");
+        let malformed_app_file = root.join("Broken.app");
+
+        write_app_bundle(
+            &valid_app,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleName</key><string>Valid</string></dict></plist>
+"#,
+        );
+        fs::write(&malformed_app_file, "not a bundle")
+            .expect("malformed app-like fixture should be written");
+
+        let report = scan_application_directories_with_warnings(&[root.clone()]);
+
+        assert_eq!(report.applications.len(), 1);
+        assert_eq!(report.applications[0].name, "Valid");
+        assert_eq!(report.warnings.malformed_entries, 1);
 
         remove_test_directory(&root);
     }

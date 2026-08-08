@@ -6,6 +6,7 @@ use crate::database::models::{
     ApplicationRecord, CapabilityEvidenceRecord, DetectedApplicationRecord,
 };
 use crate::database::{DatabaseResult, Repository};
+use crate::platform::ScanWarningSummary;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,6 +14,7 @@ pub struct ScanDiagnostics {
     pub last_scan_at: Option<String>,
     pub scan_cache: ScanCacheDiagnostic,
     pub refresh_error: Option<String>,
+    pub scan_warnings: Option<ScanWarningSummary>,
     pub detected_application_count: usize,
     pub applications_with_capabilities_count: usize,
     pub system_tool_count: usize,
@@ -75,6 +77,7 @@ pub fn load_scan_diagnostics(
     platform: &str,
     scan_cache: ScanCacheDiagnostic,
     refresh_error: Option<String>,
+    scan_warnings: Option<ScanWarningSummary>,
 ) -> DatabaseResult<ScanDiagnostics> {
     let persisted_applications =
         repository.list_persisted_detected_applications_for_platform(platform)?;
@@ -109,6 +112,7 @@ pub fn load_scan_diagnostics(
         last_scan_at,
         scan_cache,
         refresh_error,
+        scan_warnings,
         detected_application_count: applications.len(),
         applications_with_capabilities_count,
         system_tool_count: system_tools.len(),
@@ -179,11 +183,13 @@ mod tests {
     #[test]
     fn empty_database_returns_empty_diagnostics() -> DatabaseResult<()> {
         let repository = Repository::open_in_memory()?;
-        let diagnostics = load_scan_diagnostics(&repository, "macos", test_scan_cache(None), None)?;
+        let diagnostics =
+            load_scan_diagnostics(&repository, "macos", test_scan_cache(None), None, None)?;
 
         assert_eq!(diagnostics.last_scan_at, None);
         assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Missing);
         assert_eq!(diagnostics.refresh_error, None);
+        assert_eq!(diagnostics.scan_warnings, None);
         assert_eq!(diagnostics.detected_application_count, 0);
         assert_eq!(diagnostics.applications_with_capabilities_count, 0);
         assert_eq!(diagnostics.system_tool_count, 0);
@@ -238,6 +244,10 @@ mod tests {
             "macos",
             test_scan_cache(Some("2026-08-08 12:00:00")),
             None,
+            Some(ScanWarningSummary {
+                unavailable_metadata: 2,
+                ..ScanWarningSummary::default()
+            }),
         )?;
 
         assert_eq!(
@@ -245,6 +255,13 @@ mod tests {
             Some("2026-08-08 12:00:00")
         );
         assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
+        assert_eq!(
+            diagnostics
+                .scan_warnings
+                .as_ref()
+                .map(|warnings| warnings.unavailable_metadata),
+            Some(2)
+        );
         assert_eq!(diagnostics.detected_application_count, 3);
         assert_eq!(diagnostics.applications_with_capabilities_count, 1);
         assert_eq!(diagnostics.system_tool_count, 1);
@@ -308,6 +325,7 @@ mod tests {
             &repository,
             "macos",
             test_scan_cache(Some(&scan_completed_at)),
+            None,
             None,
         )?;
 

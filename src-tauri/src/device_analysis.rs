@@ -2,10 +2,10 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::application_capability_resolution;
 use crate::application_evidence_collection;
-use crate::database::models::{PersistedDetectedApplicationRecord, ScanStateRecord};
+use crate::database::models::ScanStateRecord;
 use crate::database::{DatabaseResult, Repository};
 use crate::detected_application_sync;
-use crate::platform::PlatformAdapter;
+use crate::platform::{ApplicationDiscoveryReport, PlatformAdapter, ScanWarningSummary};
 use crate::scan_diagnostics::{self, ScanCacheDiagnostic, ScanCacheStatus, ScanDiagnostics};
 
 pub const SCAN_CACHE_VERSION: i64 = 1;
@@ -20,7 +20,7 @@ pub fn load_cached_scan_diagnostics(
     let platform = adapter.platform().as_str();
     let scan_cache = scan_cache_diagnostic(repository, platform)?;
 
-    scan_diagnostics::load_scan_diagnostics(repository, platform, scan_cache, None)
+    scan_diagnostics::load_scan_diagnostics(repository, platform, scan_cache, None, None)
 }
 
 pub fn ensure_device_analysis(
@@ -32,13 +32,17 @@ pub fn ensure_device_analysis(
     let scan_cache = scan_cache_diagnostic(repository, platform)?;
 
     if scan_cache.status == ScanCacheStatus::Fresh {
-        return scan_diagnostics::load_scan_diagnostics(repository, platform, scan_cache, None);
+        return scan_diagnostics::load_scan_diagnostics(
+            repository, platform, scan_cache, None, None,
+        );
     }
 
     let previous_cache_exists = scan_cache.last_successful_scan_at.is_some();
 
     match run_full_device_analysis(repository, adapter) {
-        Ok(_) => load_cached_scan_diagnostics(repository, adapter),
+        Ok(run_result) => {
+            load_scan_diagnostics_with_warnings(repository, adapter, run_result.warnings)
+        }
         Err(error) if previous_cache_exists => {
             let preserved_cache = scan_cache_diagnostic(repository, platform)?;
 
@@ -47,6 +51,7 @@ pub fn ensure_device_analysis(
                 platform,
                 preserved_cache,
                 Some(error.to_string()),
+                None,
             )
         }
         Err(error) => Err(error),
@@ -59,8 +64,9 @@ pub fn force_refresh_device_analysis(
 ) -> DatabaseResult<ScanDiagnostics> {
     let _guard = acquire_scan_guard()?;
 
-    run_full_device_analysis(repository, adapter)?;
-    load_cached_scan_diagnostics(repository, adapter)
+    let run_result = run_full_device_analysis(repository, adapter)?;
+
+    load_scan_diagnostics_with_warnings(repository, adapter, run_result.warnings)
 }
 
 pub fn scan_cache_diagnostic(
@@ -82,19 +88,19 @@ pub fn scan_cache_diagnostic(
 fn run_full_device_analysis(
     repository: &Repository,
     adapter: &dyn PlatformAdapter,
-) -> DatabaseResult<Vec<PersistedDetectedApplicationRecord>> {
+) -> DatabaseResult<DeviceAnalysisRunResult> {
     let platform = adapter.platform().as_str().to_string();
-    let discovered_applications = adapter.discover_applications()?;
+    let discovery_report = adapter.discover_applications_with_warnings()?;
 
     repository.begin_immediate_transaction()?;
 
-    let result = run_device_analysis_pipeline(repository, &platform, discovered_applications);
+    let result = run_device_analysis_pipeline(repository, &platform, discovery_report);
 
     match result {
-        Ok(persisted_applications) => {
+        Ok(run_result) => {
             repository.commit_transaction()?;
 
-            Ok(persisted_applications)
+            Ok(run_result)
         }
         Err(error) => {
             if let Err(rollback_error) = repository.rollback_transaction() {
@@ -112,8 +118,12 @@ fn run_full_device_analysis(
 fn run_device_analysis_pipeline(
     repository: &Repository,
     platform: &str,
-    discovered_applications: Vec<crate::platform::DiscoveredApplication>,
-) -> DatabaseResult<Vec<PersistedDetectedApplicationRecord>> {
+    discovery_report: ApplicationDiscoveryReport,
+) -> DatabaseResult<DeviceAnalysisRunResult> {
+    let ApplicationDiscoveryReport {
+        applications: discovered_applications,
+        mut warnings,
+    } = discovery_report;
     let persisted_applications =
         detected_application_sync::sync_discovered_applications_for_platform(
             repository,
@@ -127,6 +137,7 @@ fn run_device_analysis_pipeline(
         repository,
         &persisted_applications,
     )?;
+    warnings.merge(&evidence_summary.warnings);
     let capability_resolution_summary =
         application_capability_resolution::resolve_detected_application_capabilities(
             repository,
@@ -167,9 +178,33 @@ fn run_device_analysis_pipeline(
             capability_resolution_summary.metadata_rule_records,
             capability_resolution_summary.documentation_rule_records
         );
+        eprintln!(
+            "[device-analysis] scan warnings: {} total ({} inaccessible locations, {} skipped entries, {} malformed entries, {} unavailable metadata, {} stale paths)",
+            warnings.total(),
+            warnings.inaccessible_locations,
+            warnings.skipped_entries,
+            warnings.malformed_entries,
+            warnings.unavailable_metadata,
+            warnings.stale_paths
+        );
     }
 
-    Ok(persisted_applications)
+    Ok(DeviceAnalysisRunResult { warnings })
+}
+
+fn load_scan_diagnostics_with_warnings(
+    repository: &Repository,
+    adapter: &dyn PlatformAdapter,
+    warnings: ScanWarningSummary,
+) -> DatabaseResult<ScanDiagnostics> {
+    let platform = adapter.platform().as_str();
+    let scan_cache = scan_cache_diagnostic(repository, platform)?;
+
+    scan_diagnostics::load_scan_diagnostics(repository, platform, scan_cache, None, Some(warnings))
+}
+
+struct DeviceAnalysisRunResult {
+    warnings: ScanWarningSummary,
 }
 
 fn scan_cache_diagnostic_for_state(
@@ -321,7 +356,8 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::path::PathBuf;
+    use std::fs;
+    use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
     use crate::database::models::{
@@ -337,6 +373,7 @@ mod tests {
     struct FakePlatformAdapter {
         platform: PlatformKind,
         discoveries: Vec<DiscoveredApplication>,
+        warnings: ScanWarningSummary,
         call_count: Rc<Cell<usize>>,
         should_fail: bool,
     }
@@ -346,6 +383,7 @@ mod tests {
             Self {
                 platform: PlatformKind::Macos,
                 discoveries,
+                warnings: ScanWarningSummary::default(),
                 call_count: Rc::new(Cell::new(0)),
                 should_fail: false,
             }
@@ -355,9 +393,15 @@ mod tests {
             Self {
                 platform,
                 discoveries: Vec::new(),
+                warnings: ScanWarningSummary::default(),
                 call_count: Rc::new(Cell::new(0)),
                 should_fail: true,
             }
+        }
+
+        fn with_warnings(mut self, warnings: ScanWarningSummary) -> Self {
+            self.warnings = warnings;
+            self
         }
 
         fn call_count(&self) -> usize {
@@ -370,7 +414,9 @@ mod tests {
             self.platform
         }
 
-        fn discover_applications(&self) -> PlatformResult<Vec<DiscoveredApplication>> {
+        fn discover_applications_with_warnings(
+            &self,
+        ) -> PlatformResult<ApplicationDiscoveryReport> {
             self.call_count.set(self.call_count.get() + 1);
 
             if self.should_fail {
@@ -380,7 +426,10 @@ mod tests {
                 ));
             }
 
-            Ok(self.discoveries.clone())
+            Ok(ApplicationDiscoveryReport::new(
+                self.discoveries.clone(),
+                self.warnings.clone(),
+            ))
         }
     }
 
@@ -539,6 +588,68 @@ mod tests {
         assert_eq!(repository.count_application_metadata()?, 1);
         assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Stale);
         assert!(diagnostics.refresh_error.is_some());
+
+        Ok(())
+    }
+
+    #[test]
+    fn failed_refresh_without_previous_cache_does_not_mark_cache_fresh() -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        let adapter = FakePlatformAdapter::failing(PlatformKind::Macos);
+
+        let result = ensure_device_analysis(&repository, &adapter);
+
+        assert!(result.is_err());
+        assert_eq!(adapter.call_count(), 1);
+        assert_eq!(repository.count_scan_state()?, 0);
+        assert_eq!(repository.count_detected_applications()?, 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn successful_scan_with_recoverable_warnings_completes() -> DatabaseResult<()> {
+        let root = unique_test_directory("recoverable-warning-scan");
+        let app_path = root.join("Preview.app");
+        let repository = seeded_repository()?;
+        write_app_bundle(
+            &app_path,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.apple.Preview</string>
+  <key>CFBundleName</key>
+  <string>Preview</string>
+</dict>
+</plist>
+"#,
+        );
+        let adapter = FakePlatformAdapter::new(vec![discovered_application(
+            "Preview",
+            Some("com.apple.Preview"),
+            &app_path.to_string_lossy(),
+        )])
+        .with_warnings(ScanWarningSummary {
+            skipped_entries: 1,
+            unavailable_metadata: 1,
+            ..ScanWarningSummary::default()
+        });
+
+        let diagnostics = force_refresh_device_analysis(&repository, &adapter)?;
+        let warnings = diagnostics
+            .scan_warnings
+            .as_ref()
+            .expect("fresh scan diagnostics should include warning summary");
+
+        assert_eq!(adapter.call_count(), 1);
+        assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
+        assert_eq!(diagnostics.detected_application_count, 1);
+        assert_eq!(warnings.skipped_entries, 1);
+        assert_eq!(warnings.unavailable_metadata, 1);
+        assert_eq!(warnings.total(), 2);
+
+        remove_test_directory(&root);
 
         Ok(())
     }
@@ -754,6 +865,29 @@ mod tests {
             path,
             platform: "macos".to_string(),
             version: Some("1.0".to_string()),
+        }
+    }
+
+    fn write_app_bundle(app_path: &Path, info_plist: &str) {
+        let contents_path = app_path.join("Contents");
+
+        fs::create_dir_all(&contents_path).expect("fixture app Contents should be created");
+        fs::write(contents_path.join("Info.plist"), info_plist)
+            .expect("fixture Info.plist should be written");
+    }
+
+    fn unique_test_directory(label: &str) -> PathBuf {
+        let unique_suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time should be after UNIX epoch")
+            .as_nanos();
+
+        std::env::temp_dir().join(format!("local-tool-recommender-{label}-{unique_suffix}"))
+    }
+
+    fn remove_test_directory(path: &Path) {
+        if path.exists() {
+            fs::remove_dir_all(path).expect("fixture root should be removed");
         }
     }
 }

@@ -255,6 +255,10 @@ Current implementation:
 - Linux application scanning reads standard `.desktop` files, respects
   `Type`, `Hidden`, `NoDisplay`, and `TryExec`, and returns a desktop-entry
   launch reference rather than a shell command.
+- Application discovery reports recoverable scan warning counts for inaccessible
+  optional locations, skipped entries, malformed entries, unavailable metadata,
+  and stale paths. These warnings are returned with fresh diagnostics for the
+  current run, not stored as scan history.
 - Deterministic matching compares discovered applications against curated
   catalog records loaded from SQLite. Matching prefers stable catalog
   identifiers when both sides provide one, then uses conservative exact
@@ -292,6 +296,10 @@ capability-evidence resolution all succeed. The pipeline runs inside a
 transaction after application discovery has completed. If an automatic refresh
 fails while an older cache exists, the previous SQLite cache is preserved and
 the diagnostics response includes the refresh error.
+
+Recoverable scanner issues do not make a full scan fail when usable
+applications remain available. Fatal platform errors, including unsupported
+platform discovery, stop the refresh and do not update `last_successful_scan_at`.
 
 A successful full rescan represents the current device snapshot for the
 platform: detected applications missing from the latest scanner output are
@@ -989,7 +997,8 @@ Implemented Tauri commands:
   for the current platform from SQLite without triggering a scan.
 - `get_scan_diagnostics`: returns a read-only aggregate of persisted detected
   applications, catalog match status, capability evidence, detected system-tool
-  summary, and scan cache state without triggering a scan.
+  summary, scan warning summary for a fresh run when available, and scan cache
+  state without triggering a scan.
 - `ensure_device_analysis`: returns fresh-enough SQLite-backed diagnostics or
   runs the full device-analysis pipeline when the cache is missing, stale, or
   produced by an older scanner version.

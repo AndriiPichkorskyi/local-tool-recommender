@@ -5,7 +5,9 @@ use crate::database::models::{
 };
 use crate::database::{DatabaseResult, Repository};
 use crate::platform::macos_metadata::MacOsApplicationEvidenceCollector;
-use crate::platform::{LocalApplicationEvidence, LocalDocumentationSource, LocalMetadataItem};
+use crate::platform::{
+    LocalApplicationEvidence, LocalDocumentationSource, LocalMetadataItem, ScanWarningSummary,
+};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ApplicationEvidenceCollectionSummary {
@@ -16,6 +18,7 @@ pub struct ApplicationEvidenceCollectionSummary {
     pub applications_with_documentation_sources: usize,
     pub metadata_records: usize,
     pub documentation_sources: usize,
+    pub warnings: ScanWarningSummary,
 }
 
 pub fn collect_detected_application_evidence(
@@ -135,6 +138,7 @@ fn update_summary(
         summary.applications_with_documentation_sources += 1;
     }
 
+    summary.warnings.merge(&evidence.warnings);
     summary.metadata_records += evidence.metadata.len();
     summary.documentation_sources += evidence.documentation_sources.len();
 }
@@ -304,6 +308,68 @@ mod tests {
         assert_eq!(summary.metadata_records, 0);
         assert_eq!(repository.count_application_metadata()?, 0);
         assert_eq!(repository.count_documentation_sources()?, 0);
+
+        remove_test_directory(&root);
+
+        Ok(())
+    }
+
+    #[test]
+    fn stale_macos_path_does_not_abort_evidence_collection_for_other_apps() -> DatabaseResult<()> {
+        let root = unique_test_directory("stale-path-collection");
+        let valid_app_path = root.join("Valid.app");
+        let stale_app_path = root.join("Deleted.app");
+        let repository = Repository::open_in_memory()?;
+
+        write_app_bundle(
+            &valid_app_path,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.example.valid</string>
+</dict>
+</plist>
+"#,
+        );
+        fs::create_dir_all(&stale_app_path).expect("stale fixture should be created");
+        fs::remove_dir_all(&stale_app_path).expect("stale fixture should be removed");
+
+        repository.upsert_detected_application(&DetectedApplicationRecord {
+            id: "detected-valid".to_string(),
+            application_id: None,
+            identifier: Some("com.example.valid".to_string()),
+            match_method: "unmatched".to_string(),
+            name: "Valid".to_string(),
+            path: valid_app_path.to_string_lossy().to_string(),
+            version: None,
+            platform: "macos".to_string(),
+            detected_at: "2026-08-08T12:00:00Z".to_string(),
+        })?;
+        repository.upsert_detected_application(&DetectedApplicationRecord {
+            id: "detected-stale".to_string(),
+            application_id: None,
+            identifier: Some("com.example.deleted".to_string()),
+            match_method: "unmatched".to_string(),
+            name: "Deleted".to_string(),
+            path: stale_app_path.to_string_lossy().to_string(),
+            version: None,
+            platform: "macos".to_string(),
+            detected_at: "2026-08-08T12:00:00Z".to_string(),
+        })?;
+
+        let applications = repository.list_persisted_detected_applications()?;
+        let summary = collect_detected_application_evidence(&repository, &applications)?;
+        let valid_metadata = repository.list_application_metadata("detected-valid")?;
+        let stale_metadata = repository.list_application_metadata("detected-stale")?;
+
+        assert_eq!(summary.inspected_applications, 2);
+        assert_eq!(summary.metadata_readable_applications, 1);
+        assert_eq!(summary.warnings.stale_paths, 1);
+        assert!(valid_metadata
+            .iter()
+            .any(|metadata| metadata.metadata_key == "CFBundleIdentifier"));
+        assert!(stale_metadata.is_empty());
 
         remove_test_directory(&root);
 
