@@ -1,6 +1,32 @@
-# Project Context and Development Instructions
+# Local Tool Recommender — Development Instructions
 
-## Project
+## 1. Purpose of This File
+
+`AGENTS.md` defines stable project-wide development constraints, architectural invariants, safety boundaries, and engineering conventions for the Local Tool Recommender project.
+
+This file is intentionally long-lived.
+
+Do not update `AGENTS.md` for ordinary feature implementation, weekly progress, or implementation-status changes.
+
+Update `AGENTS.md` only when a task explicitly changes a long-lived project rule, architectural invariant, engineering convention, or MVP boundary.
+
+Current implementation status, module details, data-flow status, schema details, and implemented-vs-planned components belong in:
+
+```text
+docs/architecture.md
+```
+
+For coding tasks:
+
+1. read `AGENTS.md`;
+2. read `docs/architecture.md`;
+3. inspect the current implementation relevant to the task;
+4. treat the repository as the source of truth;
+5. implement only the requested scope.
+
+---
+
+## 2. Project
 
 **Working name:** Local Tool Recommender
 
@@ -12,58 +38,28 @@ Example:
 
 > "How can I compress a video?"
 
-The application should:
-
-1. understand the user's task;
-2. map it to a platform-independent capability;
-3. inspect tools actually available on the device;
-4. collect available application metadata and documentation evidence;
-5. determine which detected tools support the required capability;
-6. rank suitable options;
-7. explain the recommendation;
-8. allow the user to open the selected tool or view a short instruction.
+The product should help the user move from a natural-language task to an explainable recommendation based on tools that are actually available on the current device.
 
 The project is primarily an engineering project.
 
-Prefer:
+Prioritize:
 
-- simple UI;
 - explicit architecture;
 - domain modelling;
 - platform abstraction;
 - local/private processing;
 - testable business logic;
 - evidence-based capability discovery;
-- explainable recommendation logic.
+- explainable deterministic recommendation logic;
+- a simple, focused user experience.
 
 Do not prioritize visual complexity over engineering value.
 
 ---
 
-## Main MVP Flow
+## 3. Stable Product Flow
 
-The main user flow is:
-
-1. User opens the application using a global keyboard shortcut.
-2. A compact command-palette window appears.
-3. User enters a task in Ukrainian or English.
-4. The query is normalized.
-5. The system determines the user's intent.
-6. The intent is mapped to one of the supported platform-independent capabilities.
-7. The system checks applications and system tools actually detected on the device.
-8. Available capability evidence is resolved from:
-
-   - curated mappings;
-   - application metadata;
-   - local documentation;
-   - discovered evidence.
-
-9. Suitable tools are ranked using deterministic criteria.
-10. Up to three recommendations are displayed.
-11. The application explains why each tool was recommended.
-12. The user can open the tool or view a short instruction.
-
-Conceptually:
+The target product flow is:
 
 ```text
 Natural-language query
@@ -72,100 +68,54 @@ Query normalization
         ↓
 Intent detection
         ↓
-Capability
-        ↓
-Detected applications
-        ↓
-Capability evidence
+Platform-independent capability
         ↓
 Candidate resolver
+        ↓
+Detected local applications / system tools
+        ↓
+Capability evidence
         ↓
 Deterministic ranking
         ↓
 Explainable recommendations
         ↓
-Open tool / show instruction
+Launch tool / show instruction
 ```
 
----
-
-## Intent Detection Strategy
-
-Intent detection is hybrid.
-
-The application must remain functional without cloud processing.
-
-MVP strategy:
+The device-analysis side is:
 
 ```text
-Normalized query
-      ↓
-Keyword / rule baseline
-      ↓
-Lightweight local LLM or semantic model
-      ↓
-Structured capability result
+Platform Adapter
+        ↓
+Application Scanner
+        ↓
+Detected Applications
+        ↓
+Metadata / Documentation Collectors
+        ↓
+Capability Evidence
+        ↓
+SQLite
 ```
 
-The keyword/rule engine must remain available as:
+These pipelines are related but must remain modular.
 
-- a deterministic baseline;
-- a fallback;
-- a comparison point for evaluation;
-- a recovery path if the local model fails or times out.
+Intent detection must not become application discovery.
 
-The local model may be used for:
+Application discovery must not become recommendation ranking.
 
-- intent classification;
-- query normalization assistance;
-- semantic comparison between a query and supported capabilities;
-- handling alternative phrasing in Ukrainian and English.
-
-The local model must NOT:
-
-- invent new capability IDs;
-- directly launch tools;
-- generate arbitrary shell commands;
-- be treated as the source of truth about installed applications;
-- assume that an application supports a capability without evidence;
-- perform autonomous actions.
-
-The model must classify only against the currently supported capability set.
-
-Preferred structured output:
-
-```json
-{
-  "capabilityId": "video.compress",
-  "confidence": 0.92,
-  "alternatives": ["video.convert"]
-}
-```
-
-The exact local model/runtime should be selected through a separate benchmark task.
-
-Selection criteria include:
-
-- Ukrainian query quality;
-- English query quality;
-- classification accuracy;
-- latency;
-- memory usage;
-- model size;
-- local/offline execution;
-- integration complexity.
-
-Do not introduce a large local LLM.
-
-Do not introduce a mandatory cloud AI dependency.
+Ranking must not be delegated to an LLM.
 
 ---
 
-## Capability Model
+## 4. Core Architectural Invariants
 
-Capabilities describe WHAT the user wants to achieve, independently of operating system or application.
+### 4.1 Capabilities are platform-independent
 
-Initial MVP capabilities:
+Capabilities describe **what the user wants to achieve**, not which application or operating system should be used.
+
+Examples:
 
 ```text
 screen.capture
@@ -182,238 +132,311 @@ files.archive
 system.info
 ```
 
-Do not let the local model dynamically create additional capability IDs.
+The actual supported capability catalog in the repository/database is the source of truth.
 
-Adding new capability groups requires an explicit task.
+Do not create arbitrary capability IDs at runtime.
 
----
+Adding or changing capability groups requires an explicit task.
 
-## Application Knowledge Model
+### 4.2 Installed tools and catalog knowledge are different concepts
 
-There are three different kinds of application knowledge and they must not be mixed.
-
-### 1. Curated application catalog
-
-Known applications stored in `applications`.
-
-Examples:
-
-- Preview
-- HandBrake
-- FFmpeg
-- Snipping Tool
-- Tesseract
-
-The catalog is reference knowledge.
-
-A catalog entry does NOT mean the application is installed on the current device.
-
-### 2. Detected applications
-
-Applications actually found on the current device are stored in `detected_applications`.
-
-Examples of detected properties:
-
-- name;
-- path;
-- version;
-- platform;
-- bundle/package identifier;
-- catalog application reference when known;
-- scan timestamp.
-
-`applications` and `detected_applications` are different concepts.
-
-### 3. Capability evidence
-
-Capabilities of detected applications may be supported by evidence from:
-
-- curated `application_capabilities`;
-- operating-system/application metadata;
-- local Help Books;
-- local HTML/PDF documentation;
-- man pages;
-- official documentation fallback;
-- deterministic inference rules;
-- lightweight local model inference where appropriate.
-
-The system should prefer stronger evidence over weaker inference.
-
----
-
-## Evidence-Driven Capability Discovery
-
-The MVP should not rely only on manually prepared application mappings.
-
-The target discovery pipeline is:
+Keep these concepts separate:
 
 ```text
-Platform Adapter
-      ↓
-Application Scanner
-      ↓
-Detected Applications
-      ↓
-Metadata Collectors
-      ↓
-Documentation Collectors
-      ↓
-Capability Evidence
-      ↓
-Capability Resolver
+Curated application catalog
+Detected applications
+Capability evidence
 ```
 
-The goal is to allow the system to discover useful capabilities for applications that are not fully represented in the curated catalog.
+A curated application entry does not mean that the application is installed.
 
-However, discovery must remain evidence-based.
+A detected application does not automatically have known capabilities.
 
-The local model must analyze collected evidence, not hallucinate application functionality from the application name alone.
+A capability relationship must be supported by evidence.
+
+### 4.3 Recommendation candidates must be local and real
+
+Candidate resolution may return only applications or system tools that are actually available on the current device.
+
+Do not recommend a non-installed application as if it were locally available.
+
+External software suggestions, installation recommendations, or web discovery require explicit product scope.
+
+### 4.4 Ranking is deterministic
+
+The MVP ranking engine must use explicit deterministic criteria.
+
+An LLM must not directly determine final ranking order or final scores.
+
+Ranking inputs may include, where the current architecture provides them:
+
+- capability relevance;
+- evidence strength/confidence;
+- inference method;
+- local availability;
+- system/native status;
+- privacy/offline characteristics;
+- cost/free status;
+- launch availability;
+- task simplicity;
+- other explicit repository-defined factors.
+
+The ranking formula may evolve, but it must remain explainable and testable.
+
+### 4.5 Recommendations must be explainable
+
+Do not return only a numeric score.
+
+A recommendation should be able to explain why the tool was selected using real data, for example:
+
+- installed on the current device;
+- confirmed capability evidence;
+- stronger evidence than alternatives;
+- system/native tool;
+- local/offline operation;
+- highest deterministic ranking among available candidates.
+
+Explanations must be derived from actual ranking/evidence factors, not invented by an LLM.
+
+---
+
+## 5. Intent Detection
+
+Intent detection maps a normalized user query to one of the supported capability IDs.
+
+The intent layer must remain independent from application ranking.
+
+Conceptually:
+
+```text
+Normalized query
+        ↓
+Intent detector
+        ↓
+Structured capability result
+```
+
+A structured result should use existing capability IDs only.
 
 Example:
 
+```json
+{
+  "capabilityId": "video.compress",
+  "confidence": 0.92,
+  "alternatives": ["video.convert"]
+}
+```
+
+Exact result types should follow the current repository design.
+
+---
+
+## 6. Keyword Baseline and Local Model
+
+The project may use a hybrid intent strategy.
+
+### Keyword / rule engine
+
+The keyword/rule engine should remain available as:
+
+- a deterministic baseline;
+- a fallback;
+- an evaluation baseline;
+- a recovery path when a local model fails, times out, or produces invalid output.
+
+### Lightweight local model
+
+A lightweight local model may be used for:
+
+- intent classification;
+- semantic comparison with supported capabilities;
+- alternative phrasing in Ukrainian and English;
+- structured classification against the known capability set.
+
+The model must not:
+
+- invent capability IDs;
+- invent installed applications;
+- assume an application supports a capability without evidence;
+- directly rank applications;
+- directly launch applications;
+- generate or execute arbitrary shell commands;
+- perform autonomous actions;
+- become a mandatory cloud dependency.
+
+All local-model output must be validated before it enters domain logic.
+
+The exact model/runtime must be selected through explicit benchmarking or a dedicated task.
+
+Do not introduce a large local LLM without an explicit project decision.
+
+---
+
+## 7. Query Normalization
+
+Query normalization should be deterministic and testable.
+
+Typical normalization may include:
+
+- trimming;
+- whitespace normalization;
+- safe case normalization;
+- Unicode-safe text handling;
+- other clearly justified preprocessing.
+
+Normalization must not silently invent user intent.
+
+Do not mix normalization with ranking or application discovery.
+
+---
+
+## 8. Unknown Intent and No-Candidate States
+
+The product must distinguish these two states.
+
+### Unknown intent
+
+The system cannot reliably map the query to a supported capability.
+
+Behavior:
+
+- do not invent a capability;
+- do not run ranking;
+- return an explicit low-confidence/unknown state;
+- the UI may ask the user to rephrase or show supported examples.
+
+### Known intent, no local candidates
+
+The system recognizes the capability but cannot find a suitable locally available tool with sufficient evidence.
+
+Behavior:
+
+- keep the recognized capability;
+- return an explicit no-candidate state;
+- do not substitute an uninstalled application;
+- do not fabricate a recommendation.
+
+These states are not interchangeable.
+
+---
+
+## 9. Application Knowledge Model
+
+### 9.1 Curated application catalog
+
+The curated catalog stores reference knowledge about known tools.
+
+Typical information may include:
+
+- canonical name;
+- platform;
+- stable identifier where available;
+- system-tool status;
+- known capability relationships;
+- known instructions.
+
+The curated catalog is not installation state.
+
+### 9.2 Detected applications
+
+Detected applications represent tools actually discovered on the current device.
+
+Typical properties may include:
+
+- name;
+- platform;
+- identifier;
+- version;
+- path/source reference;
+- structured launch target;
+- catalog match reference;
+- scan timestamp/state.
+
+Do not seed detected applications with fake installed applications.
+
+### 9.3 Capability evidence
+
+Capability evidence supports a relationship:
+
 ```text
-Detected application
-      ↓
-Local Help text:
-"Combine multiple documents into a single PDF"
-      ↓
-Capability inference
-      ↓
+detected application → capability
+```
+
+Evidence may come from:
+
+- curated application-capability mappings;
+- application metadata;
+- local documentation;
+- deterministic rules;
+- explicitly supported local-model inference when later justified;
+- other explicit evidence sources defined by the architecture.
+
+The system should prefer stronger evidence over weaker inference.
+
+Evidence must retain provenance.
+
+---
+
+## 10. Evidence-Driven Capability Discovery
+
+Capability discovery must remain evidence-based.
+
+Preferred pipeline:
+
+```text
+Detected Application
+        ↓
+Collected metadata / documentation
+        ↓
+Deterministic evidence interpretation
+        ↓
+Capability Evidence
+```
+
+Do not infer a capability from the application name alone.
+
+Do not assume that support for a file type proves a specific operation.
+
+For example:
+
+```text
+supports PDF
+```
+
+does **not** automatically imply:
+
+```text
 pdf.merge
-      ↓
-confidence + evidence source
+pdf.split
 ```
+
+Likewise:
+
+```text
+supports JPEG
+```
+
+does not automatically imply:
+
+```text
+image.resize
+image.convert
+```
+
+False positives are more harmful than conservative unmatched results.
+
+Prefer no inferred capability over weak unsupported inference.
 
 ---
 
-## SQLite Data Model
+## 11. Evidence Provenance
 
-Current tables:
+Every inferred capability should preserve enough information to explain its origin.
 
-```text
-applications
-capabilities
-application_capabilities
-capability_examples
-application_instructions
-detected_applications
-schema_migrations
-```
-
-Their roles:
-
-### `applications`
-
-Curated catalog of known system and third-party tools.
-
-### `capabilities`
-
-Supported platform-independent tasks.
-
-### `application_capabilities`
-
-Known curated application → capability mappings.
-
-These mappings are reference knowledge and should remain explainable.
-
-### `capability_examples`
-
-Example Ukrainian and English queries for capabilities.
-
-These are not user query history.
-
-### `application_instructions`
-
-Short known instructions for supported applications.
-
-### `detected_applications`
-
-Applications actually detected on the current device.
-
-Do not seed this table with fake installed applications.
-
-### `schema_migrations`
-
-Database schema migration tracking.
-
----
-
-## Planned Discovery Tables
-
-When metadata/documentation discovery is implemented, prefer adding explicit evidence tables instead of adding many unrelated columns to `applications`.
-
-### `application_metadata`
-
-Stores metadata collected for detected applications.
-
-Possible fields:
+Conceptually:
 
 ```text
-id
-detected_application_id
-source_type
-key
-value
-collected_at
-```
-
-Example sources:
-
-```text
-info_plist
-desktop_entry
-registry
-package_manifest
-```
-
-Example metadata:
-
-```text
-bundle_identifier
-version
-document_type
-export_type
-url_scheme
-mime_type
-category
-keyword
-```
-
-### `documentation_sources`
-
-Stores discovered documentation locations.
-
-Possible fields:
-
-```text
-id
-detected_application_id
-source_type
-location
-title
-last_checked_at
-```
-
-Possible source types:
-
-```text
-macos_help_book
-local_html
-local_pdf
-man_page
-official_url
-```
-
-Do not store large documentation bodies directly in `applications`.
-
-### `capability_evidence`
-
-Stores evidence supporting a detected application → capability relationship.
-
-Possible fields:
-
-```text
-id
 detected_application_id
 capability_id
 source_type
@@ -424,7 +447,9 @@ inference_method
 created_at
 ```
 
-Example `inference_method` values:
+Use the actual schema/models in the repository.
+
+Common inference methods may include:
 
 ```text
 curated
@@ -433,59 +458,48 @@ documentation_rule
 local_model
 ```
 
-This table is intended to support explainability and later evaluation.
+Do not invent alternate parallel evidence systems unless explicitly required.
 
-Do not add a large static `operating_system_capabilities` table unless a real requirement appears.
+Confidence must have documented deterministic semantics.
 
-System tools may continue to be represented as applications/tools with platform and system-tool metadata.
-
----
-
-## Technology Stack
-
-Frontend:
-
-- React
-- TypeScript
-- Vite
-
-Desktop/runtime:
-
-- Tauri 2
-
-Backend/system integration:
-
-- Rust
-- Tauri commands
-
-Data:
-
-- SQLite with `rusqlite`
-
-AI / semantic analysis:
-
-- lightweight local model selected through benchmarking;
-- keyword/rule baseline remains available;
-- no mandatory cloud inference.
-
-Primary development platform:
-
-- macOS
-
-Secondary platforms:
-
-- Windows
-- Ubuntu
-
-macOS receives the full MVP implementation.
-
-Windows and Ubuntu use the same domain logic but require only basic platform adapters during the MVP.
+Do not present deterministic confidence as a statistically calibrated probability unless it truly is one.
 
 ---
 
-## Platform Architecture
+## 12. Candidate Resolver
 
-Operating-system-specific behavior must be isolated behind platform interfaces.
+Candidate resolution is a separate domain stage.
+
+Input:
+
+```text
+capability_id
+```
+
+Output:
+
+```text
+locally available applications / system tools
+with supporting capability evidence
+```
+
+Rules:
+
+- candidates must be actually detected/available;
+- candidates must reference existing supported capabilities;
+- candidates should preserve evidence needed by ranking;
+- unknown/unmatched applications may still become candidates if strong evidence exists;
+- candidate resolution does not determine final ranking order;
+- candidate resolution must not use fuzzy name guessing;
+- candidate resolution must not use LLM-generated application facts.
+
+The resolver should return an empty set when there are no valid local candidates.
+
+---
+
+## 13. Platform Architecture
+
+Operating-system-specific behavior must stay behind platform boundaries.
 
 Conceptually:
 
@@ -494,136 +508,150 @@ Domain / Application Logic
         ↓
 Platform Interfaces
         ↓
-┌──────────────┬──────────────┬──────────────┐
-│ macOS Adapter│Windows Adapter│ Linux Adapter│
-└──────────────┴──────────────┴──────────────┘
+┌──────────────┬─────────────────┬───────────────┐
+│ macOS Adapter│ Windows Adapter │ Linux Adapter │
+└──────────────┴─────────────────┴───────────────┘
 ```
 
 Platform-dependent behavior includes:
 
 - operating-system information;
-- installed application scanning;
+- application scanning;
 - application metadata collection;
 - documentation discovery;
 - system-tool discovery;
-- application launching;
+- launching;
+- permissions;
 - screen capture;
-- permissions.
+- OS-specific identifiers and paths.
 
-Do not put platform detection or shell commands directly inside React components.
+Do not put platform detection directly inside React components.
 
-Do not put macOS-specific behavior inside generic domain modules.
+Do not put macOS/Windows/Linux-specific filesystem or registry logic inside generic domain modules.
 
-macOS is the primary implementation target.
+Platform differences should be represented through explicit adapters/types rather than scattered conditional logic.
 
-Windows and Ubuntu may initially return limited or explicitly unsupported results.
+macOS is the primary MVP implementation platform.
+
+Windows and Ubuntu/Linux may provide reduced data or explicitly unsupported operations where full parity is not required.
+
+Do not claim feature parity unless it is actually implemented and tested.
 
 ---
 
-## macOS Discovery Scope
+## 14. Application Discovery Safety
 
-For detected macOS applications, the MVP may collect:
+Application scanning must be bounded and predictable.
 
-- application name;
-- path;
-- bundle identifier;
-- version;
-- relevant `Info.plist` values;
-- supported document/content types;
-- export types where available;
-- URL schemes;
-- local Help Book availability;
-- other useful local documentation references.
+Do not scan the entire filesystem without an explicit requirement.
 
-Metadata does not automatically prove a capability.
+Do not execute arbitrary shell/PowerShell commands for application discovery when structured platform APIs/files are available.
 
-For example:
+External device data is untrusted.
+
+Runtime scanner paths must handle:
+
+- inaccessible directories;
+- missing directories;
+- malformed application entries;
+- invalid metadata;
+- stale paths;
+- applications removed during scanning;
+- partial optional data;
+- unsupported platforms.
+
+Expected external-data failures must not cause application panics.
+
+Recoverable item/location problems should generally:
 
 ```text
-supports PDF
+skip or partially process affected item
+→ report a bounded warning if useful
+→ continue scan
 ```
 
-does not automatically mean:
+Fatal platform/backend failures should return structured errors.
+
+---
+
+## 15. Scan Cache
+
+SQLite is the persistent source of device-analysis cache state.
+
+Do not add an unnecessary second in-memory scan cache unless there is a demonstrated need.
+
+The cache policy should remain owned by Rust/application logic, not React.
+
+Conceptually:
 
 ```text
-pdf.merge
+fresh valid cache
+→ reuse SQLite device-analysis results
+
+missing / stale / invalid cache
+→ full device-analysis refresh
+
+manual Rescan
+→ force full refresh
 ```
 
-Capability inference must preserve the evidence source and confidence.
+Cache freshness policy, refresh interval, and cache/scanner version must be centralized and testable.
+
+A failed refresh must not be recorded as a successful fresh scan.
+
+Where possible, preserve the previous valid cache after a failed refresh.
+
+Do not build scan history unless explicitly required.
 
 ---
 
-## Windows / Ubuntu Discovery Scope
+## 16. Error Handling
 
-Windows and Ubuntu receive basic discovery adapters during the MVP.
+Use structured errors across Rust/Tauri IPC.
 
-The architecture should allow collectors such as:
+Do not reduce domain/platform failures to opaque strings if the current architecture supports structured fields.
 
-Windows:
+Useful structured error information may include:
 
-- installed application information;
-- package/application identifiers;
-- known local metadata;
-- official help/documentation references where available.
+- kind;
+- message;
+- operation;
+- platform;
+- relevant safe context.
 
-Ubuntu/Linux:
+Do not expose sensitive/unnecessary filesystem details to the frontend.
 
-- `.desktop` entries;
-- executable information;
-- MIME types;
-- categories;
-- keywords;
-- actions;
-- man pages where available.
+Expected device-data problems should not crash the application.
 
-Full discovery parity with macOS is not required.
+Avoid runtime `unwrap()`, `expect()`, or `panic!()` when processing untrusted external filesystem, registry, metadata, documentation, or model data.
+
+Test-only assertions are acceptable.
 
 ---
 
-## Recommendation Principles
+## 17. SQLite and Persistence
 
-Recommendations should prefer tools that are:
+SQLite with `rusqlite` is the project persistence layer.
 
-1. relevant to the requested capability;
-2. actually detected/available;
-3. supported by stronger capability evidence;
-4. local;
-5. free;
-6. system/official tools where appropriate;
-7. privacy-friendly;
-8. simple for the requested task.
+The repository/database implementation is the source of truth for the current schema.
 
-Ranking should remain deterministic in the MVP.
+Do not duplicate the database schema in `AGENTS.md`.
 
-The local LLM should not directly calculate the final ranking.
+Stable persistence principles:
 
-Possible ranking inputs include:
-
-```text
-capability match
-evidence confidence
-installed/detected
-local
-system tool
-free
-requires internet
-ease of use
-supported format
-```
-
-The exact ranking formula may evolve.
-
-The recommendation system must be explainable.
-
-Do not return only a score.
-
-Example:
-
-> HandBrake is recommended because it is installed, works locally, is free, and has strong evidence for video compression.
+- curated catalog data and detected device state remain separate;
+- evidence remains explicit and provenance-aware;
+- frontend never accesses SQLite directly;
+- platform collectors should not bypass repository/service boundaries without a clear architectural reason;
+- repeated scans/resolution runs should not produce uncontrolled duplicates;
+- successful full scans should represent the current device snapshot;
+- stale detected applications should not remain indefinitely as currently installed;
+- schema changes use the project migration mechanism;
+- do not create redundant platform-specific tables when the shared model is sufficient.
 
 ---
 
-## Frontend / Backend Data Boundaries
+## 18. Frontend / Backend Boundary
 
 Frontend must not access SQLite directly.
 
@@ -634,36 +662,39 @@ React
   ↓
 Frontend service
   ↓
-Tauri IPC
+Typed Tauri IPC
   ↓
 Rust command
   ↓
-Service / repository
+Application/service layer
   ↓
-SQLite / platform API
+Repository / platform API
+  ↓
+SQLite / operating system
 ```
 
 System access and persistence belong to Rust.
 
-React is responsible for UI and user interaction.
+React is responsible for:
 
-The current CommandPalette may continue using UI-only mock data until the real query → intent → capability → recommendations pipeline is integrated.
+- UI;
+- user interaction;
+- presentation state;
+- lightweight view-only filtering/sorting where appropriate.
 
-Do not create a second hardcoded catalog in React.
+Do not put domain inference, capability mapping, ranking, platform scanning, or persistence logic inside React components.
 
-Backend catalog/application data must come from SQLite.
+Do not create a duplicate hardcoded application or capability catalog in the frontend.
 
 ---
 
-## UI Direction
+## 19. UI Direction
 
 The application should behave more like a Spotlight/Raycast command palette than a traditional desktop dashboard.
 
-Avoid unnecessary pages.
+Prefer one compact primary window with state transitions.
 
-The primary UI is one compact window with state transitions.
-
-Expected states:
+Typical states may include:
 
 ```text
 idle
@@ -676,63 +707,99 @@ noResults
 error
 ```
 
-Do not introduce React Router unless multiple independent pages become a real requirement.
+The exact frontend structure may evolve.
 
-A full user-facing installed-applications dashboard is not required for the MVP.
+Avoid unnecessary pages.
 
-A lightweight development/debug view for detected applications is acceptable.
+Do not introduce React Router unless multiple independent screens become a real requirement.
 
----
+A diagnostic/device-analysis surface is acceptable as a secondary feature.
 
-## Frontend Structure
-
-Use the general structure:
-
-```text
-src/
-├── components/
-│   ├── ui/
-│   └── states/
-├── features/
-│   ├── command-palette/
-│   ├── recommendations/
-│   ├── instructions/
-│   └── screen-analysis/
-├── services/
-├── stores/
-├── types/
-├── App.tsx
-├── main.tsx
-└── vite-env.d.ts
-```
-
-Guidelines:
-
-- `components/ui` contains small reusable UI primitives.
-- `components/states` contains reusable state UI.
-- `features` contains feature-specific logic and UI.
-- `services` contains frontend integration with Tauri.
-- `stores` is reserved for genuinely shared state.
-- `types` contains shared TypeScript types.
-
-Do not introduce a global state library without a demonstrated need.
+The diagnostic surface must not replace the primary natural-language recommendation flow.
 
 ---
 
-## Screen Analysis
+## 20. Diagnostic View
 
-Screen analysis is secondary to the main recommendation flow.
+A diagnostic view may expose real local device-analysis data such as:
 
-MVP requirements:
+- detected applications;
+- catalog match status;
+- capability evidence;
+- system tools;
+- last successful scan;
+- cache status;
+- scan warning summary;
+- manual Rescan.
 
-- initiated explicitly by the user;
-- captures one screenshot;
-- asks for required permission;
-- performs OCR locally;
-- uses OCR text only as additional intent context;
-- does not continuously monitor the screen;
-- does not automatically interact with visible UI;
-- deletes temporary screenshot data after processing where practical.
+The diagnostic application filter is a simple list filter.
+
+It is not intent detection.
+
+Do not reuse the main natural-language input as an application-name search field.
+
+Diagnostic data must come from real backend/SQLite state.
+
+Do not introduce fake frontend scan results.
+
+---
+
+## 21. Launching and Instructions
+
+The user may eventually:
+
+- launch a detected local application;
+- open a supported system function;
+- view a short instruction.
+
+Launching must:
+
+- happen only after explicit user action;
+- use validated known paths, identifiers, or platform APIs;
+- never execute arbitrary natural-language query text;
+- never execute arbitrary model output as a shell command;
+- preserve platform safety boundaries.
+
+Instructions may come from:
+
+- curated application instructions;
+- locally discovered documentation;
+- explicitly implemented official-documentation fallback.
+
+---
+
+## 22. Official Documentation Fallback
+
+Online documentation lookup is optional and must be implemented only through an explicit task.
+
+If implemented:
+
+- prefer official vendor/product documentation;
+- preserve source/provenance;
+- keep local evidence distinct from online evidence;
+- do not silently override stronger local/curated evidence;
+- handle offline/network failure explicitly;
+- do not turn web lookup into general web crawling;
+- do not send local private device data unnecessarily.
+
+The core MVP must not depend on network access to function.
+
+---
+
+## 23. Screen Analysis
+
+Screen analysis is secondary to the primary recommendation flow.
+
+If implemented in the MVP:
+
+- it is initiated explicitly by the user;
+- it captures one screenshot;
+- required permission is requested explicitly;
+- OCR runs locally;
+- OCR text is additional intent context only;
+- temporary screenshot data is removed where practical;
+- there is no continuous screen monitoring;
+- there is no autonomous UI interaction.
 
 Conceptually:
 
@@ -743,64 +810,45 @@ Local OCR
         ↓
 Additional query context
         ↓
-Intent detection
+Intent Detection
 ```
 
-Do not build a screenshot editor.
+Do not build:
 
-Do not add:
-
+- screenshot editor;
 - marker tools;
 - shapes;
 - screenshot annotations;
-- edited screenshot export;
-- interactive overlays;
+- edited screenshot export workflow;
+- continuous overlays;
 - click-through overlays.
 
 ---
 
-## Instructions and Launching
-
-The user may:
-
-- launch a detected local application;
-- open a supported system function;
-- view a short instruction.
-
-Launching must:
-
-- happen only after explicit user action;
-- use validated known paths or platform APIs;
-- never execute arbitrary user text as a shell command.
-
-Instructions may come from:
-
-1. curated `application_instructions`;
-2. locally discovered documentation;
-3. official documentation fallback where implemented.
-
----
-
-## Privacy
+## 24. Privacy
 
 Prefer local processing.
 
-MVP must not:
+The default MVP must not:
 
 - continuously capture the screen;
-- store screenshots permanently without an explicit feature requiring it;
+- permanently store screenshots without an explicit feature requirement;
 - collect hidden keyboard input;
 - automatically upload user files;
 - require cloud AI;
-- keep query history or feedback logs as part of the default MVP.
+- store query history by default;
+- store user feedback history by default;
+- send detected application lists or local paths to remote services without an explicit feature requirement.
 
-Screen analysis must require explicit user action.
+Screen analysis requires explicit user action.
+
+Local-model inference should remain local/offline.
 
 ---
 
-## Out of Scope for MVP
+## 25. Out of Scope Unless Explicitly Added
 
-Do not implement unless project scope is explicitly changed:
+Do not implement without an explicit scope change:
 
 - permanent background screen monitoring;
 - continuous live screen analysis;
@@ -818,14 +866,17 @@ Do not implement unless project scope is explicitly changed:
 - edited screenshot export workflow;
 - live interactive overlay;
 - click-through overlay;
-- query-history storage;
-- user-feedback history storage;
-- full feature parity between macOS, Windows and Ubuntu;
-- large dashboard-style UI.
+- persistent query-history system;
+- persistent user-feedback history;
+- large dashboard-style UI;
+- full feature parity between macOS, Windows, and Ubuntu;
+- broad filesystem crawling;
+- arbitrary shell execution;
+- automatic general-purpose web crawling.
 
 ---
 
-## Engineering Principles
+## 26. Engineering Principles
 
 Prefer:
 
@@ -833,12 +884,15 @@ Prefer:
 - clear module boundaries;
 - strong typing;
 - explicit interfaces;
-- small functions/components;
+- small functions and components;
 - testable business logic;
 - platform-independent domain logic;
 - evidence-based discovery;
+- deterministic behavior;
 - local/private processing;
-- incremental implementation.
+- incremental implementation;
+- bounded scope;
+- honest unsupported states.
 
 Avoid:
 
@@ -847,93 +901,134 @@ Avoid:
 - business logic inside React components;
 - OS-specific logic inside generic modules;
 - speculative features;
-- trusting LLM output without validation;
-- large hidden prompt-driven workflows;
-- over-engineering.
+- duplicate sources of truth;
+- trusting model output without validation;
+- hidden prompt-driven workflows;
+- over-engineering;
+- fake runtime data used as if real;
+- broad refactors unrelated to the active task.
 
 This is a student MVP, but the implementation should demonstrate good Software Engineering practices.
 
 ---
 
-## TypeScript Rules
+## 27. TypeScript Rules
 
 - Use TypeScript for frontend code.
 - React components use `.tsx`.
 - Non-React TypeScript modules use `.ts`.
-- Avoid `any` unless documented.
-- Reuse shared domain types.
-- Prefer explicit props types.
-- Do not duplicate domain concepts.
+- Avoid `any` unless documented and justified.
+- Reuse shared domain/IPC types.
+- Prefer explicit props and result types.
+- Do not duplicate backend domain concepts in ad-hoc frontend structures.
+- Keep backend invocation in dedicated frontend service modules.
+- Keep view-only helpers small and deterministic.
 
 ---
 
-## Rust / Tauri Rules
+## 28. Rust / Tauri Rules
 
-- Keep Tauri commands small.
-- Put non-trivial logic in dedicated modules/services.
-- Use Rust for:
+Keep Tauri commands small.
 
-  - system integration;
-  - filesystem access;
-  - application scanning;
-  - metadata collection;
-  - documentation collection;
-  - application launching;
-  - permissions;
-  - SQLite persistence;
-  - local-model runtime integration where appropriate.
+Put non-trivial logic into dedicated services/modules.
 
-- Return structured errors.
-- Do not expose unnecessary filesystem or shell capabilities to frontend.
-- Never execute arbitrary query/model text as shell commands.
+Use Rust for:
 
----
-
-## Testing
-
-Priority test areas:
-
-- scanner behavior;
-- application normalization;
+- system integration;
+- filesystem access;
+- application scanning;
 - metadata collection;
+- documentation collection;
+- application launching;
+- permissions;
+- SQLite persistence;
+- cache policy;
+- deterministic recommendation business logic where appropriate;
+- local-model runtime integration where appropriate.
+
+Return structured errors.
+
+Do not expose unnecessary filesystem or shell capabilities to the frontend.
+
+Never execute arbitrary natural-language query text or local-model output as shell commands.
+
+Prefer platform-neutral service interfaces with platform-specific adapters behind them.
+
+---
+
+## 29. Dependencies
+
+Do not add dependencies without clear value.
+
+Before adding a dependency:
+
+1. check whether the project already has an appropriate dependency or standard-library solution;
+2. prefer small, focused dependencies;
+3. use target-specific dependencies for platform-specific code where practical;
+4. avoid large frameworks for narrow tasks;
+5. document why the dependency is needed when non-obvious.
+
+Do not introduce network/cloud dependencies for functionality that is expected to remain local.
+
+---
+
+## 30. Testing Priorities
+
+Priority test areas include:
+
+- platform scanner behavior;
+- scan error handling;
+- application normalization/matching;
+- scan cache policy;
+- metadata/documentation collection;
 - capability evidence;
 - query normalization;
 - keyword intent baseline;
-- local model intent classification;
-- keyword vs local-model comparison;
-- intent → capability mapping;
+- local-model intent classification;
+- candidate resolution;
 - ranking;
-- explanation generation;
+- recommendation explanation;
+- unknown-intent handling;
+- no-candidate handling;
 - platform-independent logic;
 - SQLite repository behavior;
 - IPC integration;
-- error handling.
+- launching safety.
 
 Intent evaluation should include Ukrainian and English queries.
 
-Useful metrics:
+Where relevant, evaluate:
 
 ```text
 intent accuracy
 top-1 recommendation accuracy
 top-3 recommendation accuracy
 model latency
+model cold-start latency
 memory usage
 scanner detection rate
 recommendation latency
 ```
 
+Do not fabricate benchmark results.
+
+Use fixture/fake-based tests for deterministic failure cases instead of modifying real system permissions or installations where practical.
+
 ---
 
-## Quality Gate
+## 31. Quality Gate
 
-Before completing any coding task:
+Before completing a coding task, run the repository quality gate:
 
 ```bash
 npm run check
 ```
 
-The quality gate should cover the configured frontend and Rust checks.
+Run focused Rust tests as useful, for example:
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml --lib
+```
 
 If the task affects:
 
@@ -942,6 +1037,7 @@ If the task affects:
 - Tauri configuration;
 - dependencies;
 - packaging;
+- native integration;
 
 also run:
 
@@ -949,15 +1045,25 @@ also run:
 npm run build
 ```
 
-or the appropriate Tauri build command when required.
+or the appropriate Tauri build/check command.
 
-If runtime behavior changed, verify the application starts successfully.
+Use:
 
-Do not consider a task complete while the relevant quality checks fail.
+```bash
+git diff --check
+```
+
+for changed code/documentation.
+
+If runtime behavior changed, verify that the application starts or perform the closest practical runtime/smoke verification.
+
+Do not claim runtime verification on Windows/Linux unless it was actually performed in an appropriate environment.
+
+Do not consider a task complete while relevant checks fail.
 
 ---
 
-## Git Conventions
+## 32. Git Conventions
 
 One logical Trello coding card should normally use one branch from `main`.
 
@@ -970,13 +1076,10 @@ type/short-task-name
 Examples:
 
 ```text
-feature/platform-adapter
-feature/macos-app-scanner
-feature/application-metadata
-feature/capability-evidence
-feature/local-intent-model
+feature/candidate-resolver
 feature/recommendation-ranking
-fix/scanner-permission
+feature/local-intent-model
+fix/scan-error-handling
 test/intent-engine
 docs/update-architecture
 ```
@@ -999,109 +1102,165 @@ chore
 style
 ```
 
-Commits should contain a short title and short English description.
+Commits should contain:
 
-Keep commits focused.
+- a short title;
+- a short English description;
+- focused changes.
 
 Do not make commits unless explicitly requested.
 
 ---
 
-## How to Handle Tasks
+## 33. Documentation Ownership
 
-When receiving a coding task:
+Documentation responsibilities are intentionally separated.
 
-1. Read this file first.
-2. Inspect the current implementation before modifying files.
-3. Preserve the architecture unless the task explicitly changes it.
-4. Implement only the requested Trello-card scope.
-5. Avoid unrelated refactoring.
-6. Reuse existing types/components/modules.
-7. Do not add dependencies without clear value.
-8. Do not create duplicate application/capability catalogs.
-9. Preserve evidence/source information when inferring capabilities.
-10. Validate local-model output before using it.
-11. Run the relevant quality checks.
-12. Explain what changed and what was tested.
-13. Mention remaining limitations relevant to the task.
-14. Do not commit unless explicitly requested.
+### `AGENTS.md`
 
-When requirements are ambiguous, prefer the interpretation that keeps the MVP smaller and consistent with this document.
+Contains stable project-wide rules:
 
----
+- development constraints;
+- architectural invariants;
+- MVP boundaries;
+- safety/privacy rules;
+- testing/quality expectations;
+- coding conventions.
 
-## Architecture Documentation
+Do not update `AGENTS.md` for ordinary feature work.
 
-Detailed architecture belongs in:
+Do not update `AGENTS.md` merely because a planned component became implemented.
 
-```text
-docs/architecture.md
-```
+Do not let Codex rewrite its own project rules unless the user explicitly asks for that change.
 
-`AGENTS.md` contains development constraints and the high-level pipeline.
+### `docs/architecture.md`
 
-`docs/architecture.md` should contain:
+This is the source of truth for the current architecture and implementation status.
 
-- current architecture diagram;
+It should document, where relevant:
+
+- current architecture diagrams;
+- current module/service boundaries;
 - frontend/backend boundaries;
 - platform adapter architecture;
-- discovery pipeline;
+- device-analysis pipeline;
+- cache behavior;
 - intent pipeline;
+- candidate resolver;
 - local-model boundary;
 - ranking pipeline;
 - SQLite data model;
 - evidence model;
 - privacy boundaries;
-- current vs planned modules.
+- current vs planned components;
+- known platform limitations.
 
 When architecture changes materially, update `docs/architecture.md` in the same task or in a dedicated documentation task.
 
-The final thesis architecture section should be derived from the implemented architecture, not from an outdated initial plan.
+### Trello cards / task prompts
+
+Contain task-specific requirements, acceptance criteria, and temporary implementation scope.
+
+Do not copy weekly status into `AGENTS.md`.
 
 ---
 
-## Current Project Direction
+## 34. How to Handle Coding Tasks
 
-The target MVP architecture is:
+When receiving a coding task:
+
+1. Read `AGENTS.md`.
+2. Read `docs/architecture.md`.
+3. Inspect the current implementation relevant to the task.
+4. Treat existing repository code/schema/tests as the implementation source of truth.
+5. Preserve architecture unless the task explicitly changes it.
+6. Implement only the requested Trello-card scope.
+7. Avoid unrelated refactoring.
+8. Reuse existing types/components/modules.
+9. Do not create duplicate application/capability catalogs.
+10. Preserve evidence/source information.
+11. Validate local-model output before using it.
+12. Keep platform-specific behavior behind platform boundaries.
+13. Keep React free of persistence and recommendation-domain logic.
+14. Add focused tests for the task.
+15. Run relevant quality checks.
+16. Explain what changed and what was tested.
+17. Mention important remaining limitations.
+18. Do not commit unless explicitly requested.
+
+If requirements are ambiguous, prefer the interpretation that:
+
+- keeps the MVP smaller;
+- preserves current architectural boundaries;
+- minimizes false positives;
+- avoids speculative behavior;
+- keeps processing local/private;
+- does not invent unsupported functionality.
+
+---
+
+## 35. Reporting Task Completion
+
+At the end of a coding task, report concisely:
+
+- files changed;
+- architectural/module changes;
+- behavior implemented;
+- important scope decisions;
+- tests/checks run;
+- runtime/smoke verification performed;
+- important limitations;
+- intentionally deferred work;
+- schema/architecture discrepancies found.
+
+Do not claim:
+
+- runtime testing that was not performed;
+- cross-platform compatibility that was not verified;
+- AI/model accuracy without measurement;
+- successful recommendation behavior without a real end-to-end path;
+- installed application support without actual detection/evidence.
+
+---
+
+## 36. Stable Architecture Summary
+
+The long-term MVP architecture should remain conceptually aligned with:
 
 ```text
                          LOCAL DEVICE
                               │
-                  ┌───────────┴───────────┐
-                  │                       │
-           Platform Adapter       Application Scanner
-                  │                       │
-                  └──────────┬────────────┘
-                             ↓
-                   Detected Applications
-                             ↓
-                    Metadata Collectors
-                             ↓
-                Documentation Collectors
-                             ↓
-                    Capability Evidence
-                             ↓
-                          SQLite
-                             │
-                             │
-User Query → Normalization   │
-                ↓            │
-         Keyword Baseline    │
-                ↓            │
-    Lightweight Local Model  │
-                ↓            │
-            Capability ──────┘
+                   ┌──────────┴──────────┐
+                   │                     │
+            Platform Adapter      Application Scanner
+                   │                     │
+                   └──────────┬──────────┘
+                              ↓
+                    Detected Applications
+                              ↓
+                  Metadata / Documentation
+                              ↓
+                     Capability Evidence
+                              ↓
+                            SQLite
+                              │
+                              │
+User Query → Normalization    │
+                ↓             │
+        Intent Detection      │
+                ↓             │
+            Capability ───────┘
                 ↓
         Candidate Resolver
                 ↓
-     Deterministic Ranking
+      Deterministic Ranking
                 ↓
- Explainable Recommendations
+    Explainable Recommendations
                 ↓
        Launch / Instruction
 ```
 
-Optional context:
+Optional explicit screen context may feed additional local OCR text into intent detection:
 
 ```text
 Explicit Screen Capture
@@ -1113,15 +1272,15 @@ Additional Query Context
 Intent Detection
 ```
 
-The main engineering value is the combination of:
+The main engineering value of the project is the combination of:
 
 - natural-language intent recognition;
-- lightweight local semantic processing;
 - platform-independent capability modelling;
 - discovery of tools actually available on the device;
 - metadata/documentation-based capability evidence;
-- explainable deterministic ranking;
+- deterministic candidate resolution and ranking;
+- explainable recommendations;
 - cross-platform adapter architecture;
 - privacy-focused local processing.
 
-Keep new implementation decisions aligned with this direction.
+Keep new implementation decisions aligned with these principles.
