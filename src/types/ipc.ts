@@ -3,6 +3,8 @@ export type OsInfo = {
   platform: string;
 };
 
+export type QueryLanguage = "en" | "uk" | "unknown";
+
 export type IpcErrorKind =
   | "backend"
   | "unsupportedOperation"
@@ -152,4 +154,42 @@ export type RankedRecommendation = {
   candidate: RecommendationCandidate;
   factors: RankingFactor[];
   rankingScore: number;
+};
+
+export type IntentClassificationStatus = "matched" | "unknown";
+
+export type IntentMatchKind = "exactExample" | "phrase" | "tokenSet" | "exampleOverlap";
+
+export type IntentAlternative = {
+  capabilityId: string;
+  confidence: number;
+};
+
+export type IntentMatch = {
+  capabilityId: string;
+  kind: IntentMatchKind;
+  score: number;
+  value: string;
+};
+
+export type IntentClassification = {
+  alternatives: IntentAlternative[];
+  capabilityId: string | null;
+  confidence: number;
+  matches: IntentMatch[];
+  method: string;
+  status: IntentClassificationStatus;
+};
+
+export type RecommendationPipelineStatus = "recommendations" | "unknownIntent" | "noCandidates";
+
+export type RecommendationPipelineResult = {
+  candidateCount: number;
+  intent: IntentClassification;
+  language: QueryLanguage;
+  normalizedQuery: string;
+  originalQuery: string;
+  recommendations: RankedRecommendation[];
+  status: RecommendationPipelineStatus;
+  tokens: string[];
 };

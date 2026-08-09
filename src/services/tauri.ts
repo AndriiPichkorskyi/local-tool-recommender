@@ -5,6 +5,7 @@ import type {
   PersistedDetectedApplication,
   RankedRecommendation,
   RecommendationCandidate,
+  RecommendationPipelineResult,
   ScanDiagnostics,
 } from "../types/ipc";
 
@@ -59,6 +60,13 @@ export function rankRecommendationsForCapability(
   capabilityId: string,
 ): Promise<RankedRecommendation[]> {
   return invoke<RankedRecommendation[]>("rank_recommendations_for_capability", { capabilityId });
+}
+
+/**
+ * Runs the complete backend recommendation pipeline for a raw natural-language query.
+ */
+export function getRecommendationsForQuery(query: string): Promise<RecommendationPipelineResult> {
+  return invoke<RecommendationPipelineResult>("get_recommendations_for_query", { query });
 }
 
 /**

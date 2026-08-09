@@ -11,6 +11,7 @@ mod intent_evaluation_dataset;
 pub mod keyword_intent_engine;
 pub mod platform;
 pub mod query_normalization;
+mod recommendation_pipeline;
 mod recommendation_ranking;
 mod scan_diagnostics;
 
@@ -60,7 +61,8 @@ pub fn run() {
             commands::ensure_device_analysis,
             commands::force_device_analysis_rescan,
             commands::resolve_recommendation_candidates,
-            commands::rank_recommendations_for_capability
+            commands::rank_recommendations_for_capability,
+            commands::get_recommendations_for_query
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

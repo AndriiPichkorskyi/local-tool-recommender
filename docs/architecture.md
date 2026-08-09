@@ -153,10 +153,10 @@ Boundary rules:
 
 Important current limitation:
 
-The main visible `CommandPalette` does not yet turn a user query into ranked
-recommendations. Backend candidate resolution and ranking are available for an
-already-known capability ID, but the natural-language intent-to-recommendation
-flow is not wired into the UI yet.
+The main visible `CommandPalette` does not yet call the backend recommendation
+pipeline. Backend query normalization, keyword intent detection, candidate
+resolution, and ranking are connected behind a typed IPC command, but the final
+recommendation-result UI is deferred to a dedicated UI task.
 
 ## 3. Platform Adapter Architecture
 
@@ -530,8 +530,10 @@ Current implementation:
 - A future lightweight local model may be layered after or alongside the
   keyword baseline, but its output must still be validated against the fixed
   capability catalog and must not rank applications.
-- The main `CommandPalette` does not yet translate a user query into a real
-  capability lookup.
+- A backend application-level recommendation pipeline now translates a raw user
+  query into either ranked recommendations, an unknown-intent result, or a
+  known-intent/no-local-candidates result. The visible `CommandPalette` is not
+  wired to this endpoint yet.
 
 ## 9. Candidate Resolution and Deterministic Ranking
 
@@ -653,7 +655,75 @@ Current implementation:
 - Repository tests still verify the seeded application-capability mappings using
   deterministic in-memory data.
 
-## 10. Explainable Recommendations
+## 10. End-to-End Recommendation Pipeline
+
+Current implemented backend flow:
+
+```text
+Natural Query
+      |
+      v
+Query Normalization
+      |
+      v
+Keyword Intent Engine
+      |
+      v
+Candidate Resolver
+      |
+      v
+Ranking Engine
+      |
+      v
+RecommendationPipelineResult
+```
+
+Current implementation:
+
+- `src-tauri/src/recommendation_pipeline.rs` is the application-level
+  orchestration boundary. It coordinates existing modules and does not
+  reimplement normalization, keyword rules, candidate eligibility, or ranking.
+- Input is the raw natural-language query plus the current platform selected by
+  the platform adapter at the Tauri command boundary. The frontend does not
+  normalize or classify queries before calling the pipeline.
+- The active intent provider is the deterministic Keyword Intent Engine. The
+  pipeline builds it from the SQLite `capabilities` table and seeded
+  `capability_examples`, then classifies the normalized query.
+- The production pipeline does not load
+  `evaluation/intent-dataset/queries.json`; that dataset remains test/evaluation
+  data only.
+- The pipeline boundary is intentionally independent from `method = keyword` so
+  a future local-model or hybrid intent provider can replace or wrap the intent
+  stage without changing the Candidate Resolver or Ranking Engine.
+- Output is `RecommendationPipelineResult`, containing the original query,
+  normalized query text, detected query language, normalized tokens, full
+  `IntentClassification`, status, candidate count, and ranked recommendations.
+- Result status values are explicit:
+  `recommendations`, `unknownIntent`, and `noCandidates`.
+- `recommendations` means intent matched a supported capability, local
+  candidates were resolved from persisted detected-app evidence, and ranking
+  returned one to three `RankedRecommendation` values.
+- `unknownIntent` is a normal non-error outcome. The Candidate Resolver and
+  Ranking Engine are not called, no capability is invented, and normalization
+  plus keyword intent metadata are still returned.
+- `noCandidates` is a normal non-error outcome. The capability is preserved, but
+  the Candidate Resolver found no detected local applications with persisted
+  supporting evidence. The pipeline does not return curated-only applications,
+  search the web, or fabricate recommendations.
+- Infrastructure/domain failures still use structured IPC errors through the
+  existing command error model. Unknown intent and no candidates are not thrown
+  as application exceptions.
+- `get_recommendations_for_query` is the typed read-only Tauri command for the
+  complete flow. It does not expose internal database operations, launch tools,
+  call an LLM, use fuzzy matching, search the web, install software, store query
+  history, or learn user preferences.
+- `src/services/tauri.ts` exposes a typed `getRecommendationsForQuery` wrapper,
+  and `src/types/ipc.ts` contains the corresponding TypeScript result models.
+- The visible `CommandPalette` is intentionally not wired in this backend/IPC
+  task. Final recommendation presentation, explanation prose, and interaction
+  states remain deferred to the dedicated recommendation UI task.
+
+## 11. Explainable Recommendations
 
 Every recommendation should contain more than a numeric score.
 
@@ -688,7 +758,7 @@ Current implementation:
   recommendation flow.
 - Backend catalog records are not treated as installed applications.
 
-## 11. Screen Capture / OCR Optional Context
+## 12. Screen Capture / OCR Optional Context
 
 Screen context is separate from the main recommendation pipeline.
 
@@ -727,7 +797,7 @@ Current implementation:
 - The reusable `PermissionDialog` component exists.
 - Real screen capture and OCR are not implemented.
 
-## 12. Privacy Boundaries
+## 13. Privacy Boundaries
 
 MVP privacy principles:
 
@@ -748,7 +818,7 @@ Current implementation:
 - No application launcher exists.
 - No screen capture/OCR pipeline exists.
 
-## 13. Current SQLite Tables
+## 14. Current SQLite Tables
 
 The current schema is defined in `src-tauri/src/database/schema.rs` with schema
 version `6`.
@@ -1000,14 +1070,14 @@ Current runtime database location:
 - The current macOS development path is
   `/Users/andriipichkorskiy/Library/Application Support/com.andriipichkorskyi.tauri-app/local-tool-recommender.sqlite3`.
 
-## 14. Future SQLite Notes
+## 15. Future SQLite Notes
 
 The metadata/documentation/evidence persistence tables are now implemented.
 Future schema work may still add richer application aliases if matcher
 requirements need them. Query history and feedback storage remain intentionally
 out of scope for the current MVP foundation.
 
-## 15. Current vs Planned Implementation Status
+## 16. Current vs Planned Implementation Status
 
 | Component                                | Status                                   |
 | ---------------------------------------- | ---------------------------------------- |
@@ -1041,6 +1111,7 @@ out of scope for the current MVP foundation.
 | Lightweight local model                  | Planned                                  |
 | Candidate resolver                       | Implemented                              |
 | Deterministic ranking                    | Implemented                              |
+| End-to-end recommendation pipeline       | Implemented in backend/IPC               |
 | Application launcher                     | Planned                                  |
 | Screen capture/OCR                       | Planned                                  |
 
@@ -1093,6 +1164,10 @@ Rust/Tauri:
   consumes resolved candidates, computes a non-probabilistic 0-100 ranking score
   from persisted candidate facts, preserves structured score factors, and
   returns at most three recommendations.
+- `src-tauri/src/recommendation_pipeline.rs`: application-level orchestration
+  service that accepts a raw query, normalizes it, runs the Keyword Intent
+  Engine, resolves detected local candidates, ranks them, and returns an
+  explicit structured pipeline status.
 - `src-tauri/src/device_analysis.rs`: cache-aware orchestration for scanning,
   matching, metadata/documentation collection, capability resolution, scan-state
   updates, and manual force refresh.
@@ -1145,6 +1220,11 @@ Implemented Tauri commands:
   to three `RankedRecommendation` records with numeric scores and structured
   factors. The command is read-only and does not launch, infer, fuzzy-match, use
   an LLM, or fabricate candidates.
+- `get_recommendations_for_query`: accepts one raw natural-language query,
+  normalizes it, classifies it with the Keyword Intent Engine, resolves detected
+  local candidates, ranks them, and returns a structured
+  `RecommendationPipelineResult`. Unknown intent and known intent with no local
+  candidates are explicit non-error result statuses.
 
 There are no runtime Tauri commands reserved for fixture data.
 
@@ -1172,6 +1252,9 @@ Current SQLite-backed data available to frontend through IPC:
   existing candidate/catalog/evidence facts. Scores are deterministic ranking
   utilities with structured factor contributions, not calibrated probabilities
   and not natural-language explanations.
+- End-to-end recommendation pipeline results for raw natural-language queries:
+  original query, normalized query, language, tokens, intent metadata, result
+  status, candidate count, and ranked recommendations where available.
 
 There is no second hardcoded backend catalog or recommendation fixture in the
 runtime React UI.

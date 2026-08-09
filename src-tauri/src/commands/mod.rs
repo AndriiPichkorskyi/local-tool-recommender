@@ -9,6 +9,9 @@ use crate::device_analysis;
 #[cfg(test)]
 use crate::platform::DiscoveredApplication;
 use crate::platform::{self, OsInfo, PlatformError, PlatformErrorKind};
+use crate::recommendation_pipeline::{
+    self, RecommendationPipelineError, RecommendationPipelineResult,
+};
 use crate::recommendation_ranking::{self, RankedRecommendation};
 use crate::scan_diagnostics::ScanDiagnostics;
 use serde::Serialize;
@@ -74,6 +77,24 @@ impl CommandError {
                 platform: None,
             },
             CandidateResolutionError::Repository { message } => Self {
+                kind: CommandErrorKind::Backend,
+                message,
+                operation: Some(operation.to_string()),
+                platform: None,
+            },
+        }
+    }
+
+    fn from_recommendation_pipeline_error(
+        error: RecommendationPipelineError,
+        operation: &str,
+    ) -> Self {
+        match error {
+            RecommendationPipelineError::CandidateResolution(error) => {
+                Self::from_candidate_resolution_error(error, operation)
+            }
+            RecommendationPipelineError::Repository { message }
+            | RecommendationPipelineError::IntentEngine { message } => Self {
                 kind: CommandErrorKind::Backend,
                 message,
                 operation: Some(operation.to_string()),
@@ -221,9 +242,30 @@ pub fn rank_recommendations_for_capability(
     })
 }
 
+#[tauri::command]
+pub fn get_recommendations_for_query(
+    app_handle: AppHandle,
+    query: String,
+) -> CommandResult<RecommendationPipelineResult> {
+    log_command("get_recommendations_for_query");
+
+    let repository = open_repository(&app_handle)?;
+    let adapter = platform::current_platform_adapter();
+
+    recommendation_pipeline::get_recommendations_for_query(
+        &repository,
+        adapter.platform().as_str(),
+        &query,
+    )
+    .map_err(|error| {
+        CommandError::from_recommendation_pipeline_error(error, "get_recommendations_for_query")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use crate::application_matching;
+    use crate::recommendation_pipeline::RecommendationPipelineError;
 
     use super::*;
 
@@ -274,5 +316,22 @@ mod tests {
 
         assert!(!matches.is_empty());
         assert!(matched_count > 0);
+    }
+
+    #[test]
+    fn recommendation_pipeline_failures_use_structured_ipc_error_model() {
+        let error = CommandError::from_recommendation_pipeline_error(
+            RecommendationPipelineError::IntentEngine {
+                message: "keyword intent engine requires a capability catalog".to_string(),
+            },
+            "get_recommendations_for_query",
+        );
+
+        assert!(matches!(error.kind, CommandErrorKind::Backend));
+        assert_eq!(
+            error.operation.as_deref(),
+            Some("get_recommendations_for_query")
+        );
+        assert_eq!(error.platform, None);
     }
 }
