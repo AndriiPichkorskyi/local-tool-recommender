@@ -9,12 +9,12 @@ The most important distinction in this document is:
 - Current / implemented: present in the repository today.
 - Planned for MVP: architectural direction, not implemented yet.
 
-The current visible `CommandPalette` keeps the main natural-language
-recommendation input separate from a compact diagnostic device-analysis panel.
-The diagnostic panel uses real persisted detected application data for
-scanner/sync/evidence verification. The recommendation search area shows an
-honest placeholder until the natural-language recommendation pipeline is wired
-into the UI.
+The current visible `CommandPalette` connects the main natural-language
+recommendation input to the real backend recommendation pipeline while keeping a
+separate compact diagnostic device-analysis panel. The diagnostic panel uses
+real persisted detected application data for scanner/sync/evidence
+verification, and its filter remains a detected-application filter rather than
+an intent search box.
 
 ## 1. Architecture Overview
 
@@ -138,8 +138,8 @@ SQLite or platform APIs
 Current implementation:
 
 - React calls Tauri through `src/services/tauri.ts`.
-- Frontend IPC response types live in `src/types/ipc.ts`.
-- Shared UI recommendation types live in `src/types/recommendations.ts`.
+- Frontend IPC response types live in `src/types/ipc.ts`, and the visible
+  recommendation results UI consumes the backend pipeline result types directly.
 - Tauri commands live in `src-tauri/src/commands/mod.rs`.
 - Database access is encapsulated in `src-tauri/src/database`.
 - Device-analysis scan/cache orchestration lives in
@@ -155,12 +155,30 @@ Boundary rules:
 - Non-trivial backend logic belongs in Rust modules, services, or repositories.
 - Structured data should cross the IPC boundary.
 
-Important current limitation:
+Current visible recommendation flow:
 
-The main visible `CommandPalette` does not yet call the backend recommendation
-pipeline. Backend query normalization, keyword intent detection, candidate
-resolution, and ranking are connected behind a typed IPC command, but the final
-recommendation-result UI is deferred to a dedicated UI task.
+```text
+CommandPalette task input
+  |
+  v
+src/services/tauri.ts getRecommendationsForQuery
+  |
+  v
+Tauri IPC get_recommendations_for_query
+  |
+  v
+Recommendation Pipeline
+  |
+  v
+Explained ranked recommendations
+  |
+  v
+CommandPalette results UI
+```
+
+The Device Analysis panel remains a secondary diagnostic surface below the
+primary recommendation results. It does not submit natural-language intent
+queries and does not rank applications.
 
 ## 3. Platform Adapter Architecture
 
@@ -534,10 +552,11 @@ Current implementation:
 - A future lightweight local model may be layered after or alongside the
   keyword baseline, but its output must still be validated against the fixed
   capability catalog and must not rank applications.
-- A backend application-level recommendation pipeline now translates a raw user
-  query into either ranked recommendations, an unknown-intent result, or a
-  known-intent/no-local-candidates result. The visible `CommandPalette` is not
-  wired to this endpoint yet.
+- A backend application-level recommendation pipeline translates a raw user
+  query into either explained ranked recommendations, an unknown-intent result,
+  or a known-intent/no-local-candidates result. The visible `CommandPalette`
+  submits its primary natural-language input to this pipeline through the typed
+  frontend service layer.
 
 ## 9. Candidate Resolution, Deterministic Ranking, and Explanations
 
@@ -749,10 +768,10 @@ Current implementation:
   history, or learn user preferences.
 - `src/services/tauri.ts` exposes a typed `getRecommendationsForQuery` wrapper,
   and `src/types/ipc.ts` contains the corresponding TypeScript result models.
-- The visible `CommandPalette` is intentionally not wired to display the full
-  pipeline result yet. Final recommendation presentation of backend-generated
-  explanation reasons and interaction states remain deferred to the dedicated
-  recommendation UI task.
+- The visible `CommandPalette` displays the full pipeline result states:
+  loading, recommendations, unknown intent, no candidates, and infrastructure
+  errors. Backend-generated explanation reasons are rendered directly; React
+  does not generate recommendation prose.
 
 ## 11. Explainable Recommendations
 
@@ -1121,50 +1140,51 @@ out of scope for the current MVP foundation.
 
 ## 16. Current vs Planned Implementation Status
 
-| Component                                | Status                                   |
-| ---------------------------------------- | ---------------------------------------- |
-| React command-palette UI                 | Implemented with diagnostic scan panel   |
-| Reusable MVP UI components/states        | Implemented                              |
-| Frontend Tauri service layer             | Implemented                              |
-| Tauri IPC                                | Implemented                              |
-| Rust backend structure                   | Implemented                              |
-| SQLite initialization                    | Implemented                              |
-| SQLite migrations                        | Implemented                              |
-| Repository layer                         | Implemented                              |
-| Curated capability/application seed      | Implemented                              |
-| Database-backed catalog/test access      | Implemented                              |
-| Database-backed main CommandPalette flow | Partial: detected apps visible in UI     |
-| Diagnostic scan-results view             | Implemented                              |
-| SQLite scan cache                        | Implemented with 24h TTL and versioning  |
-| Platform adapter abstraction             | Implemented                              |
-| macOS adapter module                     | Implemented with application scanning    |
-| Windows adapter module                   | Implemented with registry scanning       |
-| Linux adapter module                     | Implemented with `.desktop` scanning     |
-| Real Windows/Linux discovery behavior    | Basic implementation                     |
-| Real macOS application scanner           | Implemented                              |
-| System-tool scanner                      | Planned                                  |
-| Application normalization/catalog match  | Implemented deterministic matching       |
-| Metadata collection                      | Implemented for macOS local bundles      |
-| Documentation discovery                  | Implemented for bounded macOS local docs |
-| Capability evidence table/model          | Implemented schema and repository API    |
-| Deterministic capability resolver        | Implemented                              |
-| Query normalization                      | Implemented                              |
-| Keyword intent baseline                  | Implemented                              |
-| Lightweight local model                  | Planned                                  |
-| Candidate resolver                       | Implemented                              |
-| Deterministic ranking                    | Implemented                              |
-| Recommendation explanation generation    | Implemented in backend/IPC pipeline      |
-| End-to-end recommendation pipeline       | Implemented in backend/IPC               |
-| Application launcher                     | Planned                                  |
-| Screen capture/OCR                       | Planned                                  |
+| Component                                | Status                                        |
+| ---------------------------------------- | --------------------------------------------- |
+| React command-palette UI                 | Implemented with diagnostic scan panel        |
+| Reusable MVP UI components/states        | Implemented                                   |
+| Frontend Tauri service layer             | Implemented                                   |
+| Tauri IPC                                | Implemented                                   |
+| Rust backend structure                   | Implemented                                   |
+| SQLite initialization                    | Implemented                                   |
+| SQLite migrations                        | Implemented                                   |
+| Repository layer                         | Implemented                                   |
+| Curated capability/application seed      | Implemented                                   |
+| Database-backed catalog/test access      | Implemented                                   |
+| Database-backed main CommandPalette flow | Implemented for recommendations + diagnostics |
+| Diagnostic scan-results view             | Implemented                                   |
+| SQLite scan cache                        | Implemented with 24h TTL and versioning       |
+| Platform adapter abstraction             | Implemented                                   |
+| macOS adapter module                     | Implemented with application scanning         |
+| Windows adapter module                   | Implemented with registry scanning            |
+| Linux adapter module                     | Implemented with `.desktop` scanning          |
+| Real Windows/Linux discovery behavior    | Basic implementation                          |
+| Real macOS application scanner           | Implemented                                   |
+| System-tool scanner                      | Planned                                       |
+| Application normalization/catalog match  | Implemented deterministic matching            |
+| Metadata collection                      | Implemented for macOS local bundles           |
+| Documentation discovery                  | Implemented for bounded macOS local docs      |
+| Capability evidence table/model          | Implemented schema and repository API         |
+| Deterministic capability resolver        | Implemented                                   |
+| Query normalization                      | Implemented                                   |
+| Keyword intent baseline                  | Implemented                                   |
+| Lightweight local model                  | Planned                                       |
+| Candidate resolver                       | Implemented                                   |
+| Deterministic ranking                    | Implemented                                   |
+| Recommendation explanation generation    | Implemented in backend/IPC pipeline           |
+| End-to-end recommendation pipeline       | Implemented in backend/IPC                    |
+| Application launcher                     | Planned                                       |
+| Screen capture/OCR                       | Planned                                       |
 
 ## Current Repository Modules
 
 Frontend:
 
 - `src/App.tsx`: root shell and development-only IPC status badge.
-- `src/features/command-palette/CommandPalette.tsx`: compact UI shell with a
-  search placeholder and an embedded diagnostic scan-results panel.
+- `src/features/command-palette/CommandPalette.tsx`: compact UI shell whose
+  primary task input calls the real recommendation pipeline and whose secondary
+  diagnostic section remains separate.
 - `src/features/diagnostics/ScanDiagnosticsPanel.tsx`: compact diagnostic view
   for real persisted device-analysis results.
 - `src/features/diagnostics/diagnosticFilter.ts`: simple client-side filter for
@@ -1172,7 +1192,9 @@ Frontend:
 - `src/components/ui`: reusable `Button`, `Input`, and `Spinner`.
 - `src/components/states`: reusable loading, empty/no-results, and error
   states.
-- `src/features/recommendations`: recommendation item/list UI.
+- `src/features/recommendations`: real pipeline recommendation item/list UI and
+  display-only presentation helpers for capability labels, match-strength text,
+  backend reason display, availability badges, and disabled action state.
 - `src/features/instructions`: instruction panel UI.
 - `src/features/screen-analysis`: permission dialog UI state.
 - `src/services/tauri.ts`: typed Tauri IPC wrappers.

@@ -617,6 +617,21 @@ kbd {
   font-weight: 700;
 }
 
+.recommendation-list__header p {
+  margin-top: 4px;
+  font-size: 0.86rem;
+}
+
+.recommendation-list__alternatives {
+  display: grid;
+  gap: 8px;
+}
+
+.recommendation-list__alternatives h3 {
+  color: #4d5751;
+  font-size: 0.88rem;
+}
+
 .recommendation-list__items {
   display: grid;
   gap: 10px;
@@ -656,6 +671,13 @@ kbd {
   gap: 9px;
 }
 
+.recommendation-item__label {
+  color: #247f6d;
+  font-size: 0.75rem;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
 .recommendation-item__header p {
   margin-top: 2px;
   font-size: 0.84rem;
@@ -668,8 +690,41 @@ kbd {
   gap: 6px;
 }
 
-.recommendation-item__explanation {
-  font-size: 0.92rem;
+.recommendation-item__score {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(110px, auto) minmax(0, 1fr);
+  gap: 8px 14px;
+  font-size: 0.78rem;
+}
+
+.recommendation-item__score div {
+  min-width: 0;
+}
+
+.recommendation-item__score dt {
+  color: #778076;
+  font-weight: 800;
+}
+
+.recommendation-item__score dd {
+  margin: 0;
+  color: #424d48;
+  overflow-wrap: anywhere;
+}
+
+.recommendation-item__reasons {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  color: #38433e;
+  font-size: 0.9rem;
+}
+
+.recommendation-item__reasons li::marker {
+  color: #247f6d;
+  font-weight: 800;
 }
 
 .recommendation-item__badges {
@@ -688,6 +743,12 @@ kbd {
   border: 1px solid #dde4da;
   border-radius: 999px;
   font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.recommendation-result__meta {
+  margin-top: 8px;
+  font-size: 0.82rem;
   font-weight: 700;
 }
 
@@ -752,7 +813,8 @@ kbd {
 
   .scan-diagnostics__stats,
   .scan-diagnostics__filter,
-  .scan-diagnostics__meta {
+  .scan-diagnostics__meta,
+  .recommendation-item__score {
     grid-template-columns: 1fr;
   }
 

@@ -1,41 +1,58 @@
-import type { Recommendation } from "../../types/recommendations";
+import type { RecommendationPipelineResult } from "../../types/ipc";
+import {
+  capabilityLabel,
+  formatMatchStrength,
+  splitRecommendations,
+} from "./recommendationPresentation";
 import RecommendationItem from "./RecommendationItem";
 
 type RecommendationListProps = {
-  onOpen: (recommendation: Recommendation) => void;
-  onShowInstructions: (recommendation: Recommendation) => void;
-  recommendations: Recommendation[];
-  selectedRecommendationId?: string;
+  result: RecommendationPipelineResult;
 };
 
 /**
- * Renders the top recommendations that match the command palette query.
+ * Renders backend-ordered recommendation results from the end-to-end pipeline.
  */
-export default function RecommendationList({
-  onOpen,
-  onShowInstructions,
-  recommendations,
-  selectedRecommendationId,
-}: RecommendationListProps) {
-  const visibleRecommendations = recommendations.slice(0, 3);
+export default function RecommendationList({ result }: RecommendationListProps) {
+  const { primary, alternatives } = splitRecommendations(result.recommendations);
+  const capabilityId = result.intent.capabilityId ?? primary?.candidate.capabilityId ?? null;
+
+  if (!primary) {
+    return null;
+  }
 
   return (
-    <section aria-label="Recommendations" className="recommendation-list">
+    <section aria-label="Recommendation results" className="recommendation-list">
       <div className="recommendation-list__header">
-        <h2>Recommended tools</h2>
-        <span>{visibleRecommendations.length} results</span>
+        <div>
+          <p className="command-palette__eyebrow">Recommendation results</p>
+          <h2>{capabilityLabel(capabilityId, result.language)}</h2>
+          <p>
+            {result.language === "uk" ? "Сила збігу" : "Match strength"}:{" "}
+            {formatMatchStrength(result.intent.confidence, result.language)}
+            {capabilityId ? <span> · {capabilityId}</span> : null}
+          </p>
+        </div>
+        <span>{result.recommendations.length} local result(s)</span>
       </div>
-      <div className="recommendation-list__items">
-        {visibleRecommendations.map((recommendation) => (
-          <RecommendationItem
-            isSelected={recommendation.id === selectedRecommendationId}
-            key={recommendation.id}
-            onOpen={onOpen}
-            onShowInstructions={onShowInstructions}
-            recommendation={recommendation}
-          />
-        ))}
-      </div>
+
+      <RecommendationItem index={0} isPrimary language={result.language} recommendation={primary} />
+
+      {alternatives.length > 0 ? (
+        <div className="recommendation-list__alternatives">
+          <h3>Alternatives</h3>
+          <div className="recommendation-list__items">
+            {alternatives.map((recommendation, index) => (
+              <RecommendationItem
+                index={index + 1}
+                key={recommendation.candidate.detectedApplication.id}
+                language={result.language}
+                recommendation={recommendation}
+              />
+            ))}
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }
