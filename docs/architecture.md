@@ -86,6 +86,9 @@ User Query -> Normalization   |
      Deterministic Ranking
                 |
                 v
+      Explanation Generator
+                |
+                v
  Explainable Recommendations
                 |
                 v
@@ -102,8 +105,9 @@ Current status of that target:
   application sync into SQLite, SQLite initialization, migrations, repository
   layer, metadata/documentation/evidence persistence schema, macOS local
   metadata/documentation collection, deterministic capability evidence
-  resolution, candidate resolution, deterministic ranking, SQLite-backed scan
-  caching, and seed catalog data.
+  resolution, candidate resolution, deterministic ranking, deterministic
+  recommendation explanation generation, SQLite-backed scan caching, and seed
+  catalog data.
 - Planned: system-tool discovery, richer alias data if needed, Windows/Linux
   metadata collectors, local-model evidence inference, intent detection,
   application launching, and optional screen OCR.
@@ -535,7 +539,7 @@ Current implementation:
   known-intent/no-local-candidates result. The visible `CommandPalette` is not
   wired to this endpoint yet.
 
-## 9. Candidate Resolution and Deterministic Ranking
+## 9. Candidate Resolution, Deterministic Ranking, and Explanations
 
 Planned recommendation flow:
 
@@ -649,6 +653,27 @@ Current implementation:
   alter confidence, change detected/catalog status, infer capabilities,
   fuzzy-match names, call an LLM, use embeddings, search the web, launch tools,
   or install software.
+- Recommendation explanation generation is implemented as a separate
+  deterministic backend/domain module after ranking. It consumes the
+  `RankedRecommendation`, its structured ranking factors, and the candidate's
+  strongest persisted evidence.
+- Pipeline recommendation output is `ExplainedRecommendation`: the preserved
+  candidate, ranking score, ranking factors, and a `RecommendationExplanation`
+  with generated language plus ordered structured reason rows.
+- Explanation reason kinds currently cover capability evidence, evidence
+  source/provenance, corroborating evidence, system-tool status, catalog free
+  status, and catalog local status.
+- Capability and evidence-source reasons are derived from the candidate's
+  strongest `capability_evidence` row. Secondary reasons are emitted only when
+  the Ranking Engine produced a positive corresponding factor contribution.
+- Explanation text is produced from deterministic English/Ukrainian templates.
+  Ukrainian is used for detected Ukrainian queries. English is used for
+  detected English queries and for `unknown` language queries.
+- The explanation layer does not change intent detection, candidate
+  eligibility, ranking score, or ranking order. It does not call an LLM, use
+  randomness, translate externally, search the web, infer offline status,
+  infer ease of use, infer format support, or describe the ranking score as a
+  probability.
 - Runtime UI does not display recommendation fixtures.
 - Runtime UI exposes a separate diagnostic filter for already-loaded persisted
   detected applications; that filter is not an intent or recommendation flow.
@@ -675,6 +700,9 @@ Candidate Resolver
 Ranking Engine
       |
       v
+Explanation Generator
+      |
+      v
 RecommendationPipelineResult
 ```
 
@@ -697,12 +725,14 @@ Current implementation:
   stage without changing the Candidate Resolver or Ranking Engine.
 - Output is `RecommendationPipelineResult`, containing the original query,
   normalized query text, detected query language, normalized tokens, full
-  `IntentClassification`, status, candidate count, and ranked recommendations.
+  `IntentClassification`, status, candidate count, and explained ranked
+  recommendations.
 - Result status values are explicit:
   `recommendations`, `unknownIntent`, and `noCandidates`.
 - `recommendations` means intent matched a supported capability, local
   candidates were resolved from persisted detected-app evidence, and ranking
-  returned one to three `RankedRecommendation` values.
+  returned one to three `ExplainedRecommendation` values with structured
+  explanation reasons.
 - `unknownIntent` is a normal non-error outcome. The Candidate Resolver and
   Ranking Engine are not called, no capability is invented, and normalization
   plus keyword intent metadata are still returned.
@@ -719,9 +749,10 @@ Current implementation:
   history, or learn user preferences.
 - `src/services/tauri.ts` exposes a typed `getRecommendationsForQuery` wrapper,
   and `src/types/ipc.ts` contains the corresponding TypeScript result models.
-- The visible `CommandPalette` is intentionally not wired in this backend/IPC
-  task. Final recommendation presentation, explanation prose, and interaction
-  states remain deferred to the dedicated recommendation UI task.
+- The visible `CommandPalette` is intentionally not wired to display the full
+  pipeline result yet. Final recommendation presentation of backend-generated
+  explanation reasons and interaction states remain deferred to the dedicated
+  recommendation UI task.
 
 ## 11. Explainable Recommendations
 
@@ -738,22 +769,33 @@ Recommendation
 - availability/status information
 ```
 
-Example target explanation:
+Example current structured reasons:
 
 ```text
-HandBrake is recommended because it is installed, works locally,
-is free, and has strong evidence for video compression.
+- Confirmed support for screen recording
+- Confirmed by the application capability catalog
+- Built-in system application
 ```
-
-In the planned MVP, evidence and ranking factors should be used to generate the
-explanation.
 
 Current implementation:
 
 - Runtime frontend does not display generated recommendation explanations yet.
-- Ranked backend results preserve structured factor contributions for future
-  explanation generation, but they do not generate natural-language explanation
-  prose.
+- Ranked backend results preserve structured factor contributions for
+  explanation generation.
+- `src-tauri/src/recommendation_explanation.rs` turns ranked recommendation
+  facts into deterministic `RecommendationExplanation` records. Each reason has
+  a reason kind, short user-facing text, and a source field pointing to the
+  ranking factor or strongest evidence field it came from.
+- The generator explains capability relevance from persisted strongest evidence
+  and explains evidence provenance based on `curated`, `documentation_rule`, or
+  `metadata_rule` inference methods.
+- System, free, local, and corroborating-evidence reasons are emitted only when
+  the corresponding ranking factor has a positive contribution. Zero-weight or
+  unknown factors such as launch availability, ease of use, required format
+  support, installed eligibility, and offline/Internet behavior do not produce
+  user-facing reasons.
+- Explanations use deterministic English and Ukrainian templates. Unknown
+  query language defaults to English output.
 - Seeded `application_instructions` remain available for the future
   recommendation flow.
 - Backend catalog records are not treated as installed applications.
@@ -1111,6 +1153,7 @@ out of scope for the current MVP foundation.
 | Lightweight local model                  | Planned                                  |
 | Candidate resolver                       | Implemented                              |
 | Deterministic ranking                    | Implemented                              |
+| Recommendation explanation generation    | Implemented in backend/IPC pipeline      |
 | End-to-end recommendation pipeline       | Implemented in backend/IPC               |
 | Application launcher                     | Planned                                  |
 | Screen capture/OCR                       | Planned                                  |
@@ -1164,10 +1207,14 @@ Rust/Tauri:
   consumes resolved candidates, computes a non-probabilistic 0-100 ranking score
   from persisted candidate facts, preserves structured score factors, and
   returns at most three recommendations.
+- `src-tauri/src/recommendation_explanation.rs`: deterministic explanation
+  generator that translates ranked recommendation factors and strongest
+  persisted evidence into structured English/Ukrainian reason rows without
+  changing ranking semantics.
 - `src-tauri/src/recommendation_pipeline.rs`: application-level orchestration
   service that accepts a raw query, normalizes it, runs the Keyword Intent
-  Engine, resolves detected local candidates, ranks them, and returns an
-  explicit structured pipeline status.
+  Engine, resolves detected local candidates, ranks them, generates structured
+  explanations, and returns an explicit structured pipeline status.
 - `src-tauri/src/device_analysis.rs`: cache-aware orchestration for scanning,
   matching, metadata/documentation collection, capability resolution, scan-state
   updates, and manual force refresh.
@@ -1222,9 +1269,10 @@ Implemented Tauri commands:
   an LLM, or fabricate candidates.
 - `get_recommendations_for_query`: accepts one raw natural-language query,
   normalizes it, classifies it with the Keyword Intent Engine, resolves detected
-  local candidates, ranks them, and returns a structured
-  `RecommendationPipelineResult`. Unknown intent and known intent with no local
-  candidates are explicit non-error result statuses.
+  local candidates, ranks them, generates deterministic structured explanation
+  reasons, and returns a structured `RecommendationPipelineResult`. Unknown
+  intent and known intent with no local candidates are explicit non-error result
+  statuses and do not fabricate recommendation explanations.
 
 There are no runtime Tauri commands reserved for fixture data.
 
@@ -1250,11 +1298,12 @@ Current SQLite-backed data available to frontend through IPC:
   capability evidence for a requested existing capability.
 - Ranked recommendation results derived from candidate-resolution output and
   existing candidate/catalog/evidence facts. Scores are deterministic ranking
-  utilities with structured factor contributions, not calibrated probabilities
-  and not natural-language explanations.
+  utilities with structured factor contributions, not calibrated probabilities.
 - End-to-end recommendation pipeline results for raw natural-language queries:
   original query, normalized query, language, tokens, intent metadata, result
-  status, candidate count, and ranked recommendations where available.
+  status, candidate count, and explained ranked recommendations where
+  available. Explanation reasons are generated in Rust from persisted evidence
+  and positive ranking factors, not duplicated in React.
 
 There is no second hardcoded backend catalog or recommendation fixture in the
 runtime React UI.

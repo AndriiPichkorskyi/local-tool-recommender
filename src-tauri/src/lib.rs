@@ -11,6 +11,7 @@ mod intent_evaluation_dataset;
 pub mod keyword_intent_engine;
 pub mod platform;
 pub mod query_normalization;
+mod recommendation_explanation;
 mod recommendation_pipeline;
 mod recommendation_ranking;
 mod scan_diagnostics;

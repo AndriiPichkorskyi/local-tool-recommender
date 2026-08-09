@@ -11,7 +11,8 @@ use crate::keyword_intent_engine::{
     KeywordIntentEngineError,
 };
 use crate::query_normalization::{normalize_query, QueryLanguage};
-use crate::recommendation_ranking::{self, RankedRecommendation};
+use crate::recommendation_explanation::{self, ExplainedRecommendation};
+use crate::recommendation_ranking;
 
 pub type RecommendationPipelineResultValue<T> = Result<T, RecommendationPipelineError>;
 
@@ -25,7 +26,7 @@ pub struct RecommendationPipelineResult {
     pub intent: IntentClassification,
     pub status: RecommendationPipelineStatus,
     pub candidate_count: usize,
-    pub recommendations: Vec<RankedRecommendation>,
+    pub recommendations: Vec<ExplainedRecommendation>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -119,7 +120,11 @@ pub(crate) fn get_recommendations_for_query(
         });
     }
 
-    let recommendations = recommendation_ranking::rank_candidates(capability_id, candidates);
+    let ranked_recommendations = recommendation_ranking::rank_candidates(capability_id, candidates);
+    let recommendations = recommendation_explanation::explain_ranked_recommendations(
+        ranked_recommendations,
+        normalized_query.language,
+    );
     let status = if recommendations.is_empty() {
         RecommendationPipelineStatus::NoCandidates
     } else {
@@ -174,6 +179,7 @@ mod tests {
     };
     use crate::database::{seed_initial_data, DatabaseResult, Repository};
     use crate::keyword_intent_engine::KEYWORD_INTENT_METHOD;
+    use crate::recommendation_explanation::{ExplainedRecommendation, ExplanationReasonKind};
 
     use super::*;
 
@@ -237,6 +243,10 @@ mod tests {
         assert_eq!(result.language, QueryLanguage::Ukrainian);
         assert_eq!(result.intent.capability_id.as_deref(), Some("pdf.merge"));
         assert_eq!(result.recommendations.len(), 1);
+        assert_eq!(
+            result.recommendations[0].explanation.language,
+            QueryLanguage::Ukrainian
+        );
 
         Ok(())
     }
@@ -264,6 +274,10 @@ mod tests {
             Some("screen.capture")
         );
         assert_eq!(result.recommendations.len(), 1);
+        assert_eq!(
+            result.recommendations[0].explanation.language,
+            QueryLanguage::English
+        );
 
         Ok(())
     }
@@ -373,6 +387,54 @@ mod tests {
 
         assert!(recommendation.ranking_score > 0.0);
         assert!(!recommendation.factors.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn successful_pipeline_recommendations_include_explanations() -> DatabaseResult<()> {
+        let repository = seeded_repository_with_candidate(
+            "detected-screenshot",
+            "Screenshot",
+            Some("macos-screenshot"),
+            "screen.capture",
+            0.95,
+        )?;
+
+        let result = get_recommendations_for_query(&repository, PLATFORM, "take a screenshot")?;
+
+        let recommendation = result
+            .recommendations
+            .first()
+            .expect("pipeline should return an explained recommendation");
+
+        assert!(!recommendation.explanation.reasons.is_empty());
+        assert_eq!(recommendation.explanation.language, QueryLanguage::English);
+        assert!(recommendation
+            .explanation
+            .reasons
+            .iter()
+            .any(|reason| reason.kind == ExplanationReasonKind::CapabilityEvidence));
+
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_and_no_candidate_pipeline_states_do_not_fabricate_explanations() -> DatabaseResult<()>
+    {
+        let repository = seeded_repository()?;
+
+        let unknown =
+            get_recommendations_for_query(&repository, PLATFORM, "What should I cook tonight?")?;
+        let no_candidates = get_recommendations_for_query(&repository, PLATFORM, "compress video")?;
+
+        assert_eq!(unknown.status, RecommendationPipelineStatus::UnknownIntent);
+        assert!(unknown.recommendations.is_empty());
+        assert_eq!(
+            no_candidates.status,
+            RecommendationPipelineStatus::NoCandidates
+        );
+        assert!(no_candidates.recommendations.is_empty());
 
         Ok(())
     }
@@ -566,7 +628,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn pipeline_smoke_summary(query: &str, result: &RecommendationPipelineResult) -> String {
         format!(
-            "pipeline smoke query='{query}' normalized='{}' status={:?} intent={:?} score={:.2} candidates={} ranked={}",
+            "pipeline smoke query='{query}' normalized='{}' status={:?} intent={:?} intentConfidence={:.2} candidates={} ranked={}",
             result.normalized_query,
             result.status,
             result.intent.capability_id,
@@ -577,7 +639,7 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    fn ranked_summary(recommendations: &[RankedRecommendation]) -> String {
+    fn ranked_summary(recommendations: &[ExplainedRecommendation]) -> String {
         if recommendations.is_empty() {
             return "none".to_string();
         }
@@ -586,9 +648,17 @@ mod tests {
             .iter()
             .map(|recommendation| {
                 format!(
-                    "{} {:.2}",
+                    "{} {:.2} lang={:?} reasons=[{}]",
                     recommendation.candidate.detected_application.name,
-                    recommendation.ranking_score
+                    recommendation.ranking_score,
+                    recommendation.explanation.language,
+                    recommendation
+                        .explanation
+                        .reasons
+                        .iter()
+                        .map(|reason| format!("{:?}:{}", reason.kind, reason.text))
+                        .collect::<Vec<_>>()
+                        .join(" | ")
                 )
             })
             .collect::<Vec<_>>()

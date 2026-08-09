@@ -156,6 +156,29 @@ export type RankedRecommendation = {
   rankingScore: number;
 };
 
+export type ExplanationReasonKind =
+  | "capabilityEvidence"
+  | "evidenceSource"
+  | "corroboratingEvidence"
+  | "systemTool"
+  | "freeStatus"
+  | "localStatus";
+
+export type ExplanationReason = {
+  kind: ExplanationReasonKind;
+  source: string;
+  text: string;
+};
+
+export type RecommendationExplanation = {
+  language: Exclude<QueryLanguage, "unknown">;
+  reasons: ExplanationReason[];
+};
+
+export type ExplainedRecommendation = RankedRecommendation & {
+  explanation: RecommendationExplanation;
+};
+
 export type IntentClassificationStatus = "matched" | "unknown";
 
 export type IntentMatchKind = "exactExample" | "phrase" | "tokenSet" | "exampleOverlap";
@@ -189,7 +212,7 @@ export type RecommendationPipelineResult = {
   language: QueryLanguage;
   normalizedQuery: string;
   originalQuery: string;
-  recommendations: RankedRecommendation[];
+  recommendations: ExplainedRecommendation[];
   status: RecommendationPipelineStatus;
   tokens: string[];
 };
