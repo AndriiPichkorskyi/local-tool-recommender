@@ -442,11 +442,8 @@ mod tests {
             "/Applications/Preview.app",
         )]);
         repository.upsert_detected_application(&detected_application("detected-preview"))?;
-        repository.upsert_scan_state(&scan_state(
-            "macos",
-            "2026-08-08 09:00:00",
-            SCAN_CACHE_VERSION,
-        ))?;
+        let fresh_timestamp = repository.current_timestamp()?;
+        repository.upsert_scan_state(&scan_state("macos", &fresh_timestamp, SCAN_CACHE_VERSION))?;
 
         let diagnostics = ensure_device_analysis(&repository, &adapter)?;
 
@@ -544,11 +541,8 @@ mod tests {
         let repository = seeded_repository()?;
         let adapter = FakePlatformAdapter::new(vec![]);
         repository.upsert_detected_application(&detected_application("detected-preview"))?;
-        repository.upsert_scan_state(&scan_state(
-            "macos",
-            "2026-08-08 09:00:00",
-            SCAN_CACHE_VERSION,
-        ))?;
+        let fresh_timestamp = repository.current_timestamp()?;
+        repository.upsert_scan_state(&scan_state("macos", &fresh_timestamp, SCAN_CACHE_VERSION))?;
 
         ensure_device_analysis(&repository, &adapter)?;
 

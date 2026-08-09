@@ -605,6 +605,12 @@ const PHRASE_RULE_SPECS: &[PhraseRuleSpec] = &[
     },
     PhraseRuleSpec {
         capability_id: "screen.capture",
+        phrase: "скріншот",
+        score: 0.85,
+        label: "скріншот",
+    },
+    PhraseRuleSpec {
+        capability_id: "screen.capture",
         phrase: "скрін",
         score: 0.78,
         label: "скрін",
@@ -1190,6 +1196,12 @@ const TOKEN_RULE_SPECS: &[TokenRuleSpec] = &[
     },
     TokenRuleSpec {
         capability_id: "image.resize",
+        required: &["зменш*", "розмір*", "зображен*"],
+        score: 0.78,
+        label: "зменшити розмір зображення",
+    },
+    TokenRuleSpec {
+        capability_id: "image.resize",
         required: &["піксел*", "картин*"],
         score: 0.76,
         label: "картинка у пікселях",
@@ -1349,6 +1361,12 @@ const TOKEN_RULE_SPECS: &[TokenRuleSpec] = &[
         required: &["перетвор*", "mov", "mp4"],
         score: 0.82,
         label: "перетворити mov mp4",
+    },
+    TokenRuleSpec {
+        capability_id: "video.convert",
+        required: &["перетвор*", "відео", "формат"],
+        score: 0.82,
+        label: "перетворити відео формат",
     },
     TokenRuleSpec {
         capability_id: "video.convert",
@@ -1532,6 +1550,12 @@ const TOKEN_RULE_SPECS: &[TokenRuleSpec] = &[
     },
     TokenRuleSpec {
         capability_id: "files.batch_rename",
+        required: &["переймен*", "багато", "файл*"],
+        score: 0.80,
+        label: "перейменувати багато файлів",
+    },
+    TokenRuleSpec {
+        capability_id: "files.batch_rename",
         required: &["пронумер*", "файл*"],
         score: 0.76,
         label: "пронумерувати файли",
@@ -1589,6 +1613,12 @@ const TOKEN_RULE_SPECS: &[TokenRuleSpec] = &[
         required: &["архів", "файл*"],
         score: 0.72,
         label: "архів файлів",
+    },
+    TokenRuleSpec {
+        capability_id: "files.archive",
+        required: &["створ*", "архів*"],
+        score: 0.80,
+        label: "створити архів",
     },
     TokenRuleSpec {
         capability_id: "files.archive",
@@ -1759,6 +1789,32 @@ mod tests {
     }
 
     #[test]
+    fn classifies_common_ukrainian_mvp_phrasing() -> DatabaseResult<()> {
+        let engine = seeded_engine()?;
+        let cases = [
+            ("зробити скріншот", "screen.capture"),
+            ("зняти скріншот", "screen.capture"),
+            ("записати екран", "screen.record"),
+            ("витягнути текст із фото", "image.ocr"),
+            ("зменшити розмір зображення", "image.resize"),
+            ("перетворити png у jpg", "image.convert"),
+            ("стиснути відео", "video.compress"),
+            ("перетворити відео в інший формат", "video.convert"),
+            ("об'єднати pdf", "pdf.merge"),
+            ("розділити pdf", "pdf.split"),
+            ("перейменувати багато файлів", "files.batch_rename"),
+            ("створити архів", "files.archive"),
+            ("показати інформацію про систему", "system.info"),
+        ];
+
+        for (query, expected_capability_id) in cases {
+            assert_classifies(&engine, query, expected_capability_id);
+        }
+
+        Ok(())
+    }
+
+    #[test]
     fn returns_unknown_for_unrelated_query() -> DatabaseResult<()> {
         let engine = seeded_engine()?;
         let result = classify_raw(&engine, "What should I cook tonight?");
@@ -1774,12 +1830,37 @@ mod tests {
     fn weak_generic_tokens_do_not_classify() -> DatabaseResult<()> {
         let engine = seeded_engine()?;
 
-        for query in ["video", "pdf file", "екран", "файл"] {
+        for query in [
+            "video",
+            "pdf file",
+            "екран",
+            "архів",
+            "відео",
+            "pdf",
+            "файли",
+            "файл",
+        ] {
             let result = classify_raw(&engine, query);
 
             assert_eq!(result.status, IntentClassificationStatus::Unknown);
             assert_eq!(result.capability_id, None);
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn ukrainian_conflict_cases_remain_specific() -> DatabaseResult<()> {
+        let engine = seeded_engine()?;
+
+        assert_classifies(&engine, "зняти скріншот", "screen.capture");
+        assert_classifies(&engine, "записати екран", "screen.record");
+        assert_classifies(&engine, "зменшити розмір зображення", "image.resize");
+        assert_classifies(&engine, "перетворити png у jpg", "image.convert");
+        assert_classifies(&engine, "стиснути відео", "video.compress");
+        assert_classifies(&engine, "перетворити відео в інший формат", "video.convert");
+        assert_classifies(&engine, "об'єднати pdf", "pdf.merge");
+        assert_classifies(&engine, "розділити pdf", "pdf.split");
 
         Ok(())
     }
