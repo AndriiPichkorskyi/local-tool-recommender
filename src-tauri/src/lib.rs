@@ -1,6 +1,7 @@
 mod application_capability_resolution;
 mod application_evidence_collection;
 mod application_matching;
+mod candidate_resolution;
 mod commands;
 mod database;
 mod detected_application_sync;
@@ -56,7 +57,8 @@ pub fn run() {
             commands::get_detected_applications,
             commands::get_scan_diagnostics,
             commands::ensure_device_analysis,
-            commands::force_device_analysis_rescan
+            commands::force_device_analysis_rescan,
+            commands::resolve_recommendation_candidates
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

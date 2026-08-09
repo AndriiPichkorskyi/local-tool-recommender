@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::fmt;
 
+use crate::candidate_resolution::{self, CandidateResolutionError, RecommendationCandidate};
 use crate::database;
 use crate::database::models::PersistedDetectedApplicationRecord;
 use crate::database::Repository;
@@ -33,6 +34,7 @@ pub enum CommandErrorKind {
     DiscoveryFailed,
     LaunchFailed,
     InvalidTarget,
+    UnknownCapability,
 }
 
 impl CommandError {
@@ -59,6 +61,23 @@ impl CommandError {
             message: error.message.clone(),
             operation: Some(error.operation.to_string()),
             platform: Some(error.platform.clone()),
+        }
+    }
+
+    fn from_candidate_resolution_error(error: CandidateResolutionError) -> Self {
+        match error {
+            CandidateResolutionError::UnknownCapability { capability_id } => Self {
+                kind: CommandErrorKind::UnknownCapability,
+                message: format!("Unknown capability '{capability_id}'."),
+                operation: Some("resolve_recommendation_candidates".to_string()),
+                platform: None,
+            },
+            CandidateResolutionError::Repository { message } => Self {
+                kind: CommandErrorKind::Backend,
+                message,
+                operation: Some("resolve_recommendation_candidates".to_string()),
+                platform: None,
+            },
         }
     }
 }
@@ -159,6 +178,24 @@ pub fn force_device_analysis_rescan(app_handle: AppHandle) -> CommandResult<Scan
 
     device_analysis::force_refresh_device_analysis(&repository, adapter.as_ref())
         .map_err(CommandError::from_backend_error)
+}
+
+#[tauri::command]
+pub fn resolve_recommendation_candidates(
+    app_handle: AppHandle,
+    capability_id: String,
+) -> CommandResult<Vec<RecommendationCandidate>> {
+    log_command("resolve_recommendation_candidates");
+
+    let repository = open_repository(&app_handle)?;
+    let adapter = platform::current_platform_adapter();
+
+    candidate_resolution::resolve_candidates(
+        &repository,
+        adapter.platform().as_str(),
+        &capability_id,
+    )
+    .map_err(CommandError::from_candidate_resolution_error)
 }
 
 #[cfg(test)]

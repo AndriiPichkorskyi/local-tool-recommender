@@ -6,9 +6,9 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use super::models::TestRecommendationRecord;
 use super::models::{
     ApplicationCapabilityRecord, ApplicationInstructionRecord, ApplicationMetadataRecord,
-    ApplicationRecord, CapabilityEvidenceRecord, CapabilityExampleRecord, CapabilityRecord,
-    DetectedApplicationRecord, DocumentationSourceRecord, PersistedDetectedApplicationRecord,
-    ScanStateRecord,
+    ApplicationRecord, CandidateEvidenceJoinRecord, CapabilityEvidenceRecord,
+    CapabilityExampleRecord, CapabilityRecord, DetectedApplicationRecord,
+    DocumentationSourceRecord, PersistedDetectedApplicationRecord, ScanStateRecord,
 };
 use super::schema;
 use super::DatabaseResult;
@@ -29,6 +29,14 @@ impl Repository {
     pub(crate) fn open_in_memory() -> DatabaseResult<Self> {
         let connection = Connection::open_in_memory()?;
         schema::run_migrations(&connection)?;
+
+        Ok(Self { connection })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_existing_read_only(database_path: &Path) -> DatabaseResult<Self> {
+        let connection =
+            Connection::open_with_flags(database_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
 
         Ok(Self { connection })
     }
@@ -68,6 +76,14 @@ impl Repository {
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         Ok(records)
+    }
+
+    pub fn capability_exists(&self, capability_id: &str) -> rusqlite::Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM capabilities WHERE id = ?1)",
+            params![capability_id],
+            |row| row.get(0),
+        )
     }
 
     pub fn upsert_application(&self, application: &ApplicationRecord) -> rusqlite::Result<()> {
@@ -749,6 +765,105 @@ impl Repository {
                     confidence: row.get(6)?,
                     inference_method: row.get(7)?,
                     collected_at: row.get(8)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
+    pub fn list_candidate_evidence_for_capability(
+        &self,
+        capability_id: &str,
+        platform: &str,
+    ) -> rusqlite::Result<Vec<CandidateEvidenceJoinRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                da.id,
+                da.application_id,
+                da.identifier,
+                da.match_method,
+                da.name,
+                da.path,
+                da.version,
+                da.platform,
+                da.detected_at,
+                a.id,
+                a.identifier,
+                a.name,
+                a.platform,
+                a.is_system,
+                a.is_free,
+                a.is_local,
+                ce.id,
+                ce.detected_application_id,
+                ce.capability_id,
+                ce.source_type,
+                ce.source_reference,
+                ce.evidence_text,
+                ce.confidence,
+                ce.inference_method,
+                ce.collected_at
+            FROM capability_evidence ce
+            INNER JOIN detected_applications da
+                ON da.id = ce.detected_application_id
+            LEFT JOIN applications a
+                ON a.id = da.application_id
+            WHERE ce.capability_id = ?1
+                AND da.platform = ?2
+            ORDER BY
+                da.id ASC,
+                ce.confidence DESC,
+                ce.inference_method ASC,
+                ce.source_type ASC,
+                ce.source_reference ASC,
+                ce.id ASC
+            "#,
+        )?;
+
+        let records = statement
+            .query_map(params![capability_id, platform], |row| {
+                let catalog_application_id = row.get::<_, Option<String>>(9)?;
+
+                let catalog_application = if let Some(id) = catalog_application_id {
+                    Some(ApplicationRecord {
+                        id,
+                        identifier: row.get(10)?,
+                        name: row.get(11)?,
+                        platform: row.get(12)?,
+                        is_system: i64_to_bool(row.get(13)?),
+                        is_free: i64_to_bool(row.get(14)?),
+                        is_local: i64_to_bool(row.get(15)?),
+                    })
+                } else {
+                    None
+                };
+
+                Ok(CandidateEvidenceJoinRecord {
+                    detected_application: DetectedApplicationRecord {
+                        id: row.get(0)?,
+                        application_id: row.get(1)?,
+                        identifier: row.get(2)?,
+                        match_method: row.get(3)?,
+                        name: row.get(4)?,
+                        path: row.get(5)?,
+                        version: row.get(6)?,
+                        platform: row.get(7)?,
+                        detected_at: row.get(8)?,
+                    },
+                    catalog_application,
+                    evidence: CapabilityEvidenceRecord {
+                        id: row.get(16)?,
+                        detected_application_id: row.get(17)?,
+                        capability_id: row.get(18)?,
+                        source_type: row.get(19)?,
+                        source_reference: row.get(20)?,
+                        evidence_text: row.get(21)?,
+                        confidence: row.get(22)?,
+                        inference_method: row.get(23)?,
+                        collected_at: row.get(24)?,
+                    },
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

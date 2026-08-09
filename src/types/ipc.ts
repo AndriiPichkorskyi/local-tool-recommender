@@ -10,7 +10,8 @@ export type IpcErrorKind =
   | "permissionDenied"
   | "discoveryFailed"
   | "launchFailed"
-  | "invalidTarget";
+  | "invalidTarget"
+  | "unknownCapability";
 
 export type IpcError = {
   kind: IpcErrorKind;
@@ -109,4 +110,21 @@ export type ScanDiagnostics = {
   scanWarnings: ScanWarningSummary | null;
   systemToolCount: number;
   systemTools: SystemToolDiagnostic[];
+};
+
+export type CandidateLaunchAvailabilityStatus = "unknown";
+
+export type CandidateLaunchAvailability = {
+  reason: string;
+  status: CandidateLaunchAvailabilityStatus;
+};
+
+export type RecommendationCandidate = {
+  capabilityId: string;
+  catalogApplication: CatalogApplication | null;
+  detectedApplication: DetectedApplicationRecord;
+  evidence: CapabilityEvidenceRecord[];
+  launchAvailability: CandidateLaunchAvailability;
+  strongestEvidence: CapabilityEvidenceRecord;
+  systemTool: boolean;
 };

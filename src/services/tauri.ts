@@ -1,5 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { IpcError, OsInfo, PersistedDetectedApplication, ScanDiagnostics } from "../types/ipc";
+import type {
+  IpcError,
+  OsInfo,
+  PersistedDetectedApplication,
+  RecommendationCandidate,
+  ScanDiagnostics,
+} from "../types/ipc";
 
 /**
  * Reads basic OS metadata from the Rust backend through Tauri IPC.
@@ -34,6 +40,15 @@ export function ensureDeviceAnalysis(): Promise<ScanDiagnostics> {
  */
 export function forceDeviceAnalysisRescan(): Promise<ScanDiagnostics> {
   return invoke<ScanDiagnostics>("force_device_analysis_rescan");
+}
+
+/**
+ * Resolves detected local candidate tools for an already-known capability ID.
+ */
+export function resolveRecommendationCandidates(
+  capabilityId: string,
+): Promise<RecommendationCandidate[]> {
+  return invoke<RecommendationCandidate[]>("resolve_recommendation_candidates", { capabilityId });
 }
 
 /**

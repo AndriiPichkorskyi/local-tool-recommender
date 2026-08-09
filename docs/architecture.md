@@ -567,6 +567,39 @@ not directly determine the final recommendation order.
 
 Current implementation:
 
+- Candidate resolution is implemented in Rust as a deterministic domain module.
+- Input is an already-known capability ID plus the current platform. The
+  resolver does not depend on a specific intent source, so the keyword baseline
+  and a future local model can feed it the same capability ID.
+- Capability IDs are validated against the SQLite `capabilities` table. Unknown
+  IDs return an explicit unknown-capability error and do not create dynamic
+  capabilities.
+- Eligibility is based on persisted `capability_evidence` joined to real
+  `detected_applications` for the current platform. Curated
+  `application_capabilities` are not joined directly during candidate
+  resolution; they matter only after the capability resolver has materialized
+  them into evidence for detected applications.
+- A candidate may be catalog-matched or unmatched. Catalog data enriches a
+  candidate when present, but a detected unmatched application with persisted
+  evidence for the requested capability is still eligible.
+- Multiple evidence rows for the same detected application and capability are
+  grouped into one logical candidate. Evidence is preserved, and
+  `strongest_evidence` is selected deterministically by highest evidence
+  confidence, then stable evidence metadata ties.
+- Candidate output carries detected application identity, optional catalog
+  application data, the requested capability, supporting evidence,
+  strongest evidence, system-tool status, and launch availability.
+- System-tool status is derived only from the matched catalog application's
+  `is_system` field. Unmatched applications are not guessed to be system tools.
+- Launch target kind is not currently persisted, so candidates expose launch
+  availability as `unknown` with reason `launch_target_not_persisted`.
+- If the capability exists but no detected application has persisted evidence
+  for it, the resolver returns an empty list. This is the future no-candidate
+  state, not an error.
+- Candidate ordering is stable by detected application ID and is not
+  recommendation ranking.
+- The resolver does not infer capabilities, fuzzy-match application names, call
+  an LLM, use embeddings, search the web, launch tools, or install software.
 - There is no full ranking engine.
 - Runtime UI does not display recommendation fixtures.
 - Runtime UI exposes a separate diagnostic filter for already-loaded persisted
@@ -957,7 +990,7 @@ out of scope for the current MVP foundation.
 | Query normalization                      | Implemented                              |
 | Keyword intent baseline                  | Implemented                              |
 | Lightweight local model                  | Planned                                  |
-| Candidate resolver                       | Planned                                  |
+| Candidate resolver                       | Implemented                              |
 | Deterministic ranking                    | Planned                                  |
 | Application launcher                     | Planned                                  |
 | Screen capture/OCR                       | Planned                                  |
@@ -1003,6 +1036,10 @@ Rust/Tauri:
 - `src-tauri/src/application_capability_resolution.rs`: deterministic resolver
   that converts curated mappings and strong local evidence into
   `capability_evidence` for detected applications.
+- `src-tauri/src/candidate_resolution.rs`: deterministic candidate resolver
+  that validates capability IDs, reads persisted evidence for detected
+  applications, deduplicates evidence rows into one candidate per detected
+  application, preserves provenance for ranking, and does not rank candidates.
 - `src-tauri/src/device_analysis.rs`: cache-aware orchestration for scanning,
   matching, metadata/documentation collection, capability resolution, scan-state
   updates, and manual force refresh.
@@ -1046,6 +1083,10 @@ Implemented Tauri commands:
   produced by an older scanner version.
 - `force_device_analysis_rescan`: always runs the full device-analysis pipeline
   and returns updated diagnostics. This is the manual Rescan path.
+- `resolve_recommendation_candidates`: validates a capability ID and returns
+  detected current-platform candidate tools with persisted supporting evidence.
+  The command is read-only and does not rank, launch, infer, or fabricate
+  recommendations.
 
 There are no runtime Tauri commands reserved for fixture data.
 
@@ -1066,7 +1107,10 @@ Current SQLite-backed data available to frontend through IPC:
   detected macOS applications; these are backend data for future capability
   inference and are not wired into recommendations yet.
 - Persisted deterministic capability evidence from curated mappings and
-  conservative local evidence rules; this is not connected to ranking yet.
+  conservative local evidence rules.
+- Candidate-resolution results derived from persisted detected applications and
+  capability evidence for a requested existing capability; these are prepared
+  for future ranking but do not contain a recommendation score.
 
 There is no second hardcoded backend catalog or recommendation fixture in the
 runtime React UI.

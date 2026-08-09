@@ -106,6 +106,14 @@ pub struct CapabilityEvidenceRecord {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CandidateEvidenceJoinRecord {
+    pub detected_application: DetectedApplicationRecord,
+    pub catalog_application: Option<ApplicationRecord>,
+    pub evidence: CapabilityEvidenceRecord,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ScanStateRecord {
     pub platform: String,
     pub last_successful_scan_at: String,
