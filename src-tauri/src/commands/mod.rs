@@ -9,6 +9,7 @@ use crate::device_analysis;
 #[cfg(test)]
 use crate::platform::DiscoveredApplication;
 use crate::platform::{self, OsInfo, PlatformError, PlatformErrorKind};
+use crate::recommendation_ranking::{self, RankedRecommendation};
 use crate::scan_diagnostics::ScanDiagnostics;
 use serde::Serialize;
 use tauri::AppHandle;
@@ -64,18 +65,18 @@ impl CommandError {
         }
     }
 
-    fn from_candidate_resolution_error(error: CandidateResolutionError) -> Self {
+    fn from_candidate_resolution_error(error: CandidateResolutionError, operation: &str) -> Self {
         match error {
             CandidateResolutionError::UnknownCapability { capability_id } => Self {
                 kind: CommandErrorKind::UnknownCapability,
                 message: format!("Unknown capability '{capability_id}'."),
-                operation: Some("resolve_recommendation_candidates".to_string()),
+                operation: Some(operation.to_string()),
                 platform: None,
             },
             CandidateResolutionError::Repository { message } => Self {
                 kind: CommandErrorKind::Backend,
                 message,
-                operation: Some("resolve_recommendation_candidates".to_string()),
+                operation: Some(operation.to_string()),
                 platform: None,
             },
         }
@@ -195,7 +196,29 @@ pub fn resolve_recommendation_candidates(
         adapter.platform().as_str(),
         &capability_id,
     )
-    .map_err(CommandError::from_candidate_resolution_error)
+    .map_err(|error| {
+        CommandError::from_candidate_resolution_error(error, "resolve_recommendation_candidates")
+    })
+}
+
+#[tauri::command]
+pub fn rank_recommendations_for_capability(
+    app_handle: AppHandle,
+    capability_id: String,
+) -> CommandResult<Vec<RankedRecommendation>> {
+    log_command("rank_recommendations_for_capability");
+
+    let repository = open_repository(&app_handle)?;
+    let adapter = platform::current_platform_adapter();
+
+    recommendation_ranking::resolve_and_rank_candidates(
+        &repository,
+        adapter.platform().as_str(),
+        &capability_id,
+    )
+    .map_err(|error| {
+        CommandError::from_candidate_resolution_error(error, "rank_recommendations_for_capability")
+    })
 }
 
 #[cfg(test)]

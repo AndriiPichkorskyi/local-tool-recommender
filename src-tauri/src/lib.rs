@@ -11,6 +11,7 @@ mod intent_evaluation_dataset;
 pub mod keyword_intent_engine;
 pub mod platform;
 pub mod query_normalization;
+mod recommendation_ranking;
 mod scan_diagnostics;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -58,7 +59,8 @@ pub fn run() {
             commands::get_scan_diagnostics,
             commands::ensure_device_analysis,
             commands::force_device_analysis_rescan,
-            commands::resolve_recommendation_candidates
+            commands::resolve_recommendation_candidates,
+            commands::rank_recommendations_for_capability
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

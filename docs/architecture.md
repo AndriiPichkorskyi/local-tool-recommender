@@ -13,8 +13,8 @@ The current visible `CommandPalette` keeps the main natural-language
 recommendation input separate from a compact diagnostic device-analysis panel.
 The diagnostic panel uses real persisted detected application data for
 scanner/sync/evidence verification. The recommendation search area shows an
-honest placeholder until intent detection, candidate resolution, and ranking are
-connected.
+honest placeholder until the natural-language recommendation pipeline is wired
+into the UI.
 
 ## 1. Architecture Overview
 
@@ -102,10 +102,11 @@ Current status of that target:
   application sync into SQLite, SQLite initialization, migrations, repository
   layer, metadata/documentation/evidence persistence schema, macOS local
   metadata/documentation collection, deterministic capability evidence
-  resolution, SQLite-backed scan caching, and seed catalog data.
+  resolution, candidate resolution, deterministic ranking, SQLite-backed scan
+  caching, and seed catalog data.
 - Planned: system-tool discovery, richer alias data if needed, Windows/Linux
   metadata collectors, local-model evidence inference, intent detection,
-  deterministic ranking, application launching, and optional screen OCR.
+  application launching, and optional screen OCR.
 
 ## 2. Frontend / Backend Boundary
 
@@ -152,11 +153,10 @@ Boundary rules:
 
 Important current limitation:
 
-The main visible `CommandPalette` does not yet turn a query into a capability or
-ranked recommendation. It shows persisted detected applications from SQLite and
-capability evidence in a secondary diagnostic panel and keeps the search result
-area in a placeholder state until the real recommendation pipeline is
-implemented.
+The main visible `CommandPalette` does not yet turn a user query into ranked
+recommendations. Backend candidate resolution and ranking are available for an
+already-known capability ID, but the natural-language intent-to-recommendation
+flow is not wired into the UI yet.
 
 ## 3. Platform Adapter Architecture
 
@@ -600,7 +600,53 @@ Current implementation:
   recommendation ranking.
 - The resolver does not infer capabilities, fuzzy-match application names, call
   an LLM, use embeddings, search the web, launch tools, or install software.
-- There is no full ranking engine.
+- Deterministic ranking is implemented in Rust as a separate domain module that
+  consumes `RecommendationCandidate` values from the Candidate Resolver. It does
+  not query arbitrary applications again and is independent from keyword or
+  future local-model intent detection.
+- Ranked output is `RankedRecommendation`: the preserved candidate, a
+  deterministic `ranking_score`, and structured `RankingFactor` rows with
+  factor kind, value, contribution, and source for later explanation.
+- Ranking returns at most three recommendations. It returns `[]` for zero
+  candidates, one row for one candidate, two rows for two candidates, and the top
+  three for larger candidate sets. It never pads with fabricated alternatives.
+- The score is a deterministic 0-100 ranking utility, not a probability. Current
+  weights are centralized as:
+  `strongest_evidence = 70`, `evidence_method_quality = 10`,
+  `corroborating_evidence = 5`, `system_tool = 8`, `catalog_free = 4`, and
+  `catalog_local = 3`.
+- Scoring formula:
+  `score = strongest_evidence.confidence * 70 + method_quality * 10 + bounded_corroboration + system_bonus + catalog_free_bonus + catalog_local_bonus`.
+  Method quality is currently `curated = 1.0`, `documentation_rule = 0.85`,
+  `metadata_rule = 0.80`, and unknown/future methods are neutral until their
+  semantics are documented.
+- Evidence aggregation uses the candidate's strongest evidence as the primary
+  relevance signal. Additional independent evidence records add a bounded
+  corroboration bonus of `2.5` points each, capped at two independent records
+  and five points total. Independence is based on
+  `(inference_method, source_type, source_reference)`, so duplicate evidence
+  cannot inflate ranking without bound.
+- Supported ranking criteria from current data: task/capability relevance from
+  `capability_evidence.confidence`, evidence method quality from implemented
+  inference methods, system/native status from matched catalog `is_system`,
+  free status from matched catalog `is_free`, and local application status from
+  matched catalog `is_local`.
+- Eligibility-only or unavailable criteria: installed/detected status is an
+  eligibility condition guaranteed by the Candidate Resolver and contributes
+  `0`; launch availability is currently unknown because launch target kind is
+  not persisted; ease of use has no persisted field; required-format support has
+  no structured ranking input; requires-Internet/offline operation is not
+  inferred from application names or local installation.
+- Unmatched candidates with evidence remain eligible but receive neutral
+  catalog-backed free/local/system factors because the catalog fields are
+  unknown for them.
+- Tie-breaking is deterministic after score comparison: strongest evidence
+  confidence, strongest evidence method quality, normalized detected application
+  name, then detected application ID.
+- Ranking preserves candidate/evidence facts. It does not invent evidence,
+  alter confidence, change detected/catalog status, infer capabilities,
+  fuzzy-match names, call an LLM, use embeddings, search the web, launch tools,
+  or install software.
 - Runtime UI does not display recommendation fixtures.
 - Runtime UI exposes a separate diagnostic filter for already-loaded persisted
   detected applications; that filter is not an intent or recommendation flow.
@@ -635,6 +681,9 @@ explanation.
 Current implementation:
 
 - Runtime frontend does not display generated recommendation explanations yet.
+- Ranked backend results preserve structured factor contributions for future
+  explanation generation, but they do not generate natural-language explanation
+  prose.
 - Seeded `application_instructions` remain available for the future
   recommendation flow.
 - Backend catalog records are not treated as installed applications.
@@ -991,7 +1040,7 @@ out of scope for the current MVP foundation.
 | Keyword intent baseline                  | Implemented                              |
 | Lightweight local model                  | Planned                                  |
 | Candidate resolver                       | Implemented                              |
-| Deterministic ranking                    | Planned                                  |
+| Deterministic ranking                    | Implemented                              |
 | Application launcher                     | Planned                                  |
 | Screen capture/OCR                       | Planned                                  |
 
@@ -1040,6 +1089,10 @@ Rust/Tauri:
   that validates capability IDs, reads persisted evidence for detected
   applications, deduplicates evidence rows into one candidate per detected
   application, preserves provenance for ranking, and does not rank candidates.
+- `src-tauri/src/recommendation_ranking.rs`: deterministic ranking engine that
+  consumes resolved candidates, computes a non-probabilistic 0-100 ranking score
+  from persisted candidate facts, preserves structured score factors, and
+  returns at most three recommendations.
 - `src-tauri/src/device_analysis.rs`: cache-aware orchestration for scanning,
   matching, metadata/documentation collection, capability resolution, scan-state
   updates, and manual force refresh.
@@ -1087,6 +1140,11 @@ Implemented Tauri commands:
   detected current-platform candidate tools with persisted supporting evidence.
   The command is read-only and does not rank, launch, infer, or fabricate
   recommendations.
+- `rank_recommendations_for_capability`: validates a capability ID through the
+  Candidate Resolver, ranks detected current-platform candidates, and returns up
+  to three `RankedRecommendation` records with numeric scores and structured
+  factors. The command is read-only and does not launch, infer, fuzzy-match, use
+  an LLM, or fabricate candidates.
 
 There are no runtime Tauri commands reserved for fixture data.
 
@@ -1109,8 +1167,11 @@ Current SQLite-backed data available to frontend through IPC:
 - Persisted deterministic capability evidence from curated mappings and
   conservative local evidence rules.
 - Candidate-resolution results derived from persisted detected applications and
-  capability evidence for a requested existing capability; these are prepared
-  for future ranking but do not contain a recommendation score.
+  capability evidence for a requested existing capability.
+- Ranked recommendation results derived from candidate-resolution output and
+  existing candidate/catalog/evidence facts. Scores are deterministic ranking
+  utilities with structured factor contributions, not calibrated probabilities
+  and not natural-language explanations.
 
 There is no second hardcoded backend catalog or recommendation fixture in the
 runtime React UI.

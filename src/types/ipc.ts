@@ -128,3 +128,28 @@ export type RecommendationCandidate = {
   strongestEvidence: CapabilityEvidenceRecord;
   systemTool: boolean;
 };
+
+export type RankingFactorKind =
+  | "capabilityEvidence"
+  | "evidenceMethodQuality"
+  | "corroboratingEvidence"
+  | "systemTool"
+  | "freeStatus"
+  | "localStatus"
+  | "installedEligibility"
+  | "easeOfUse"
+  | "requiredFormat"
+  | "launchAvailability";
+
+export type RankingFactor = {
+  contribution: number;
+  kind: RankingFactorKind;
+  source: string;
+  value: string;
+};
+
+export type RankedRecommendation = {
+  candidate: RecommendationCandidate;
+  factors: RankingFactor[];
+  rankingScore: number;
+};

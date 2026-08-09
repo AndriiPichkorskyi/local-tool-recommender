@@ -3,6 +3,7 @@ import type {
   IpcError,
   OsInfo,
   PersistedDetectedApplication,
+  RankedRecommendation,
   RecommendationCandidate,
   ScanDiagnostics,
 } from "../types/ipc";
@@ -49,6 +50,15 @@ export function resolveRecommendationCandidates(
   capabilityId: string,
 ): Promise<RecommendationCandidate[]> {
   return invoke<RecommendationCandidate[]>("resolve_recommendation_candidates", { capabilityId });
+}
+
+/**
+ * Resolves and ranks up to three detected local recommendations for a known capability ID.
+ */
+export function rankRecommendationsForCapability(
+  capabilityId: string,
+): Promise<RankedRecommendation[]> {
+  return invoke<RankedRecommendation[]>("rank_recommendations_for_capability", { capabilityId });
 }
 
 /**
