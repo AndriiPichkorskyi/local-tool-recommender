@@ -437,6 +437,30 @@ impl Repository {
         Ok(())
     }
 
+    #[allow(dead_code)]
+    pub fn list_capability_examples(&self) -> rusqlite::Result<Vec<CapabilityExampleRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT id, capability_id, text, language
+            FROM capability_examples
+            ORDER BY capability_id, language, id
+            "#,
+        )?;
+
+        let records = statement
+            .query_map([], |row| {
+                Ok(CapabilityExampleRecord {
+                    id: row.get(0)?,
+                    capability_id: row.get(1)?,
+                    text: row.get(2)?,
+                    language: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
     pub fn upsert_application_instruction(
         &self,
         instruction: &ApplicationInstructionRecord,

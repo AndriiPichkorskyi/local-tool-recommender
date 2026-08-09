@@ -505,11 +505,33 @@ Current implementation:
   normalized token output.
 - Ukrainian token forms are preserved after Unicode/text normalization because
   no lightweight mature Rust Ukrainian morphology dependency is currently used.
-- Intent classification is not implemented.
+- Keyword intent classification is implemented in Rust as a deterministic
+  baseline module.
+- The keyword engine consumes `NormalizedQuery`; raw user strings should pass
+  through query normalization before classification.
+- Engine construction validates the supported capability catalog and refuses
+  rules or examples that reference capability IDs outside the seeded
+  `capabilities` table.
+- Runtime/reference knowledge comes from explicit English/Ukrainian keyword
+  rules and seeded SQLite `capability_examples`, which the repository can list
+  for engine assembly.
+- Scoring is deterministic rule strength, not a calibrated probability. Exact
+  seeded-example matches, phrase rules, token-set rules, and conservative
+  seeded-example overlap add fixed weights, capped at `0.99`.
+- The classifier returns method `keyword`, primary capability ID when the score
+  reaches the current `0.55` threshold, up to three alternatives above `0.40`,
+  and match details for debugging/explanation. Below threshold it returns an
+  explicit unknown state.
+- The keyword engine does not use a local model, embeddings, vector search,
+  fuzzy matching, cloud APIs, or runtime evaluation data.
+- The intent evaluation dataset in `evaluation/intent-dataset/queries.json` is
+  test-only coverage data. It is loaded only by Rust tests and is not a runtime
+  knowledge source.
+- A future lightweight local model may be layered after or alongside the
+  keyword baseline, but its output must still be validated against the fixed
+  capability catalog and must not rank applications.
 - The main `CommandPalette` does not yet translate a user query into a real
   capability lookup.
-- `capability_examples` already stores English and Ukrainian examples that can
-  support later intent work.
 
 ## 9. Candidate Resolution and Deterministic Ranking
 
@@ -933,7 +955,7 @@ out of scope for the current MVP foundation.
 | Capability evidence table/model          | Implemented schema and repository API    |
 | Deterministic capability resolver        | Implemented                              |
 | Query normalization                      | Implemented                              |
-| Keyword intent baseline                  | Planned                                  |
+| Keyword intent baseline                  | Implemented                              |
 | Lightweight local model                  | Planned                                  |
 | Candidate resolver                       | Planned                                  |
 | Deterministic ranking                    | Planned                                  |
@@ -971,6 +993,10 @@ Rust/Tauri:
   normalization for future intent detection, including Unicode normalization,
   conservative punctuation cleanup, language detection, and English token
   stemming.
+- `src-tauri/src/keyword_intent_engine.rs`: deterministic keyword/rule baseline
+  that consumes `NormalizedQuery`, validates rule/example capability IDs against
+  the catalog, scores seeded examples plus explicit English/Ukrainian rules, and
+  returns matched or unknown intent results with alternatives and match details.
 - `src-tauri/src/application_evidence_collection.rs`: service that collects
   metadata and local documentation for persisted detected applications and
   stores it through the repository layer.

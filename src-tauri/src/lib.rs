@@ -7,6 +7,7 @@ mod detected_application_sync;
 mod device_analysis;
 #[cfg(test)]
 mod intent_evaluation_dataset;
+pub mod keyword_intent_engine;
 pub mod platform;
 pub mod query_normalization;
 mod scan_diagnostics;
