@@ -2,6 +2,7 @@ mod application_capability_resolution;
 mod application_evidence_collection;
 mod application_matching;
 mod candidate_resolution;
+mod capability_discovery;
 mod commands;
 mod database;
 mod detected_application_sync;
@@ -67,7 +68,9 @@ pub fn run() {
             commands::get_recommendations_for_query,
             commands::get_local_model_runtime_status,
             commands::select_local_intent_model,
-            commands::pull_local_intent_model
+            commands::pull_local_intent_model,
+            commands::pull_local_embedding_model,
+            commands::analyze_dynamic_capabilities
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -2,8 +2,12 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
+use crate::capability_discovery::{
+    CAPABILITY_EMBEDDING_MODEL_ID, DISCOVERED_CAPABILITY_ORIGIN, SEEDED_CAPABILITY_ORIGIN,
+};
 use crate::database::models::{
     ApplicationRecord, CapabilityEvidenceRecord, DetectedApplicationRecord,
+    DocumentationAnalysisRecord,
 };
 use crate::database::{DatabaseResult, Repository};
 use crate::platform::ScanWarningSummary;
@@ -18,6 +22,9 @@ pub struct ScanDiagnostics {
     pub detected_application_count: usize,
     pub applications_with_capabilities_count: usize,
     pub system_tool_count: usize,
+    pub capability_catalog: CapabilityCatalogDiagnostic,
+    pub capability_analysis: CapabilityAnalysisDiagnostic,
+    pub embedding_index: EmbeddingIndexDiagnostic,
     pub applications: Vec<DetectedApplicationDiagnostic>,
     pub system_tools: Vec<SystemToolDiagnostic>,
 }
@@ -72,6 +79,43 @@ pub struct SystemToolDiagnostic {
     pub platform: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityCatalogDiagnostic {
+    pub total: usize,
+    pub seeded: usize,
+    pub discovered: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityAnalysisDiagnostic {
+    pub sources_tracked: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub latest_analyzed_at: Option<String>,
+    pub latest_extraction_model: Option<String>,
+    pub latest_embedding_model: Option<String>,
+    pub errors: Vec<CapabilityAnalysisErrorDiagnostic>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityAnalysisErrorDiagnostic {
+    pub documentation_source_id: String,
+    pub error: String,
+    pub analyzed_at: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingIndexDiagnostic {
+    pub embedding_model: String,
+    pub embedded_capabilities: usize,
+    pub missing_capabilities: usize,
+}
+
 pub fn load_scan_diagnostics(
     repository: &Repository,
     platform: &str,
@@ -107,6 +151,9 @@ pub fn load_scan_diagnostics(
         .iter()
         .filter(|application| !application.capability_evidence.is_empty())
         .count();
+    let capability_catalog = capability_catalog_diagnostic(repository)?;
+    let capability_analysis = capability_analysis_diagnostic(repository)?;
+    let embedding_index = embedding_index_diagnostic(repository, &capability_catalog)?;
 
     Ok(ScanDiagnostics {
         last_scan_at,
@@ -116,6 +163,9 @@ pub fn load_scan_diagnostics(
         detected_application_count: applications.len(),
         applications_with_capabilities_count,
         system_tool_count: system_tools.len(),
+        capability_catalog,
+        capability_analysis,
+        embedding_index,
         applications,
         system_tools,
     })
@@ -170,6 +220,76 @@ fn system_tool_from_application(
         path: application.detected_application.path.clone(),
         platform: application.detected_application.platform.clone(),
     })
+}
+
+fn capability_catalog_diagnostic(
+    repository: &Repository,
+) -> DatabaseResult<CapabilityCatalogDiagnostic> {
+    let capabilities = repository.list_capability_details()?;
+    let seeded = capabilities
+        .iter()
+        .filter(|capability| capability.origin == SEEDED_CAPABILITY_ORIGIN)
+        .count();
+    let discovered = capabilities
+        .iter()
+        .filter(|capability| capability.origin == DISCOVERED_CAPABILITY_ORIGIN)
+        .count();
+
+    Ok(CapabilityCatalogDiagnostic {
+        total: capabilities.len(),
+        seeded,
+        discovered,
+    })
+}
+
+fn capability_analysis_diagnostic(
+    repository: &Repository,
+) -> DatabaseResult<CapabilityAnalysisDiagnostic> {
+    let states = repository.list_documentation_analysis_states()?;
+    let latest = states.first();
+    let errors = states
+        .iter()
+        .filter(|state| state.status == "failed")
+        .filter_map(|state| {
+            Some(CapabilityAnalysisErrorDiagnostic {
+                documentation_source_id: state.documentation_source_id.clone(),
+                error: state.error.clone()?,
+                analyzed_at: state.analyzed_at.clone(),
+            })
+        })
+        .take(5)
+        .collect::<Vec<_>>();
+
+    Ok(CapabilityAnalysisDiagnostic {
+        sources_tracked: states.len(),
+        succeeded: count_analysis_status(&states, "succeeded"),
+        failed: count_analysis_status(&states, "failed"),
+        skipped: count_analysis_status(&states, "skipped"),
+        latest_analyzed_at: latest.map(|state| state.analyzed_at.clone()),
+        latest_extraction_model: latest.map(|state| state.extraction_model.clone()),
+        latest_embedding_model: latest.map(|state| state.embedding_model.clone()),
+        errors,
+    })
+}
+
+fn embedding_index_diagnostic(
+    repository: &Repository,
+    catalog: &CapabilityCatalogDiagnostic,
+) -> DatabaseResult<EmbeddingIndexDiagnostic> {
+    let embedded_capabilities = repository.count_capability_embeddings_for_model(
+        CAPABILITY_EMBEDDING_MODEL_ID,
+        CAPABILITY_EMBEDDING_MODEL_ID,
+    )? as usize;
+
+    Ok(EmbeddingIndexDiagnostic {
+        embedding_model: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+        embedded_capabilities,
+        missing_capabilities: catalog.total.saturating_sub(embedded_capabilities),
+    })
+}
+
+fn count_analysis_status(states: &[DocumentationAnalysisRecord], status: &str) -> usize {
+    states.iter().filter(|state| state.status == status).count()
 }
 
 #[cfg(test)]

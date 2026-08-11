@@ -4,6 +4,7 @@ import Button from "../../components/ui/Button";
 import {
   formatTauriError,
   getLocalModelRuntimeStatus,
+  pullLocalEmbeddingModel,
   pullLocalIntentModel,
   selectLocalIntentModel,
 } from "../../services/tauri";
@@ -22,7 +23,9 @@ type LocalModelPanelState =
 export default function LocalModelStatusPanel() {
   const [state, setState] = useState<LocalModelPanelState>({ status: "loading" });
   const [selectedModelId, setSelectedModelId] = useState("");
-  const [actionState, setActionState] = useState<"idle" | "selecting" | "downloading">("idle");
+  const [actionState, setActionState] = useState<
+    "idle" | "selecting" | "downloading" | "downloadingEmbedding"
+  >("idle");
   const [actionMessage, setActionMessage] = useState("");
 
   useEffect(() => {
@@ -75,6 +78,22 @@ export default function LocalModelStatusPanel() {
     }
   }
 
+  async function downloadEmbeddingModel() {
+    setActionState("downloadingEmbedding");
+    setActionMessage("Downloading semantic search model through Ollama.");
+
+    try {
+      const runtime = await pullLocalEmbeddingModel();
+      setState({ runtime, status: "ready" });
+      setSelectedModelId(defaultSelectedModelId(runtime));
+      setActionMessage("Semantic search model downloaded.");
+    } catch (error: unknown) {
+      setActionMessage(formatTauriError(error));
+    } finally {
+      setActionState("idle");
+    }
+  }
+
   async function openOllamaSetup() {
     try {
       await openUrl(OLLAMA_DOWNLOAD_URL);
@@ -104,6 +123,7 @@ export default function LocalModelStatusPanel() {
     <LocalModelRuntimeView
       actionMessage={actionMessage}
       actionState={actionState}
+      onDownloadEmbeddingModel={downloadEmbeddingModel}
       onDownloadRecommendedModel={downloadRecommendedModel}
       onOpenOllamaSetup={openOllamaSetup}
       onRefresh={refreshStatus}
@@ -117,7 +137,8 @@ export default function LocalModelStatusPanel() {
 
 type LocalModelRuntimeViewProps = {
   actionMessage: string;
-  actionState: "idle" | "selecting" | "downloading";
+  actionState: "idle" | "selecting" | "downloading" | "downloadingEmbedding";
+  onDownloadEmbeddingModel: () => Promise<void>;
   onDownloadRecommendedModel: (modelId: string) => Promise<void>;
   onOpenOllamaSetup: () => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -130,6 +151,7 @@ type LocalModelRuntimeViewProps = {
 function LocalModelRuntimeView({
   actionMessage,
   actionState,
+  onDownloadEmbeddingModel,
   onDownloadRecommendedModel,
   onOpenOllamaSetup,
   onRefresh,
@@ -162,6 +184,10 @@ function LocalModelRuntimeView({
         </p>
         <p>
           Recommended: {runtime.recommendedModel.displayName} · {runtime.recommendedModel.sizeLabel}
+        </p>
+        <p>
+          Semantic search: {runtime.recommendedEmbeddingModel.displayName} ·{" "}
+          {runtime.embeddingReady ? "ready" : "not installed"}
         </p>
         {runtime.error ? <p className="local-model__error">{runtime.error}</p> : null}
         {otherLocalModelCount > 0 ? (
@@ -220,6 +246,20 @@ function LocalModelRuntimeView({
             variant="ghost"
           >
             Download recommended
+          </Button>
+        ) : null}
+
+        {runtime.available && !runtime.embeddingReady ? (
+          <Button
+            disabled={actionState !== "idle"}
+            isLoading={actionState === "downloadingEmbedding"}
+            onClick={() => {
+              void onDownloadEmbeddingModel();
+            }}
+            size="small"
+            variant="ghost"
+          >
+            Download search model
           </Button>
         ) : null}
 

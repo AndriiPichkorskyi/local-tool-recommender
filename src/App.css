@@ -258,6 +258,13 @@ kbd {
   gap: 12px;
 }
 
+.scan-diagnostics__header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .scan-diagnostics__header p,
 .scan-diagnostics__empty-filter,
 .scan-diagnostics__error,

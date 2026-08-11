@@ -1,5 +1,11 @@
 # Local Intent Model Evaluation
 
+> Status note: this document records the historical closed-set intent
+> evaluation that selected `qwen3:1.7b` as the MVP generative model. The current
+> production recommendation path has evolved to semantic capability retrieval
+> with optional Qwen shortlist resolution; see
+> `docs/research/dynamic-capability-discovery.md`.
+
 ## Goal
 
 Evaluate a lightweight, fully local model path for intent detection in the

@@ -2,6 +2,7 @@ use std::error::Error;
 use std::fmt;
 
 use crate::candidate_resolution::{self, CandidateResolutionError, RecommendationCandidate};
+use crate::capability_discovery::{self, CapabilityAnalysisSummary, CapabilityDiscoveryError};
 use crate::database;
 use crate::database::models::PersistedDetectedApplicationRecord;
 use crate::database::Repository;
@@ -107,6 +108,15 @@ impl CommandError {
     }
 
     fn from_local_model_selection_error(error: LocalModelSelectionError, operation: &str) -> Self {
+        Self {
+            kind: CommandErrorKind::Backend,
+            message: error.to_string(),
+            operation: Some(operation.to_string()),
+            platform: None,
+        }
+    }
+
+    fn from_capability_discovery_error(error: CapabilityDiscoveryError, operation: &str) -> Self {
         Self {
             kind: CommandErrorKind::Backend,
             message: error.to_string(),
@@ -316,6 +326,41 @@ pub fn pull_local_intent_model(
         .map_err(|error| {
             CommandError::from_local_model_selection_error(error, "pull_local_intent_model")
         })
+}
+
+#[tauri::command]
+pub fn pull_local_embedding_model(app_handle: AppHandle) -> CommandResult<LocalModelRuntimeStatus> {
+    log_command("pull_local_embedding_model");
+
+    let repository = open_repository(&app_handle)?;
+    let provider = OllamaProvider::default();
+
+    local_model_intent::pull_recommended_local_embedding_model(&repository, &provider).map_err(
+        |error| CommandError::from_local_model_selection_error(error, "pull_local_embedding_model"),
+    )
+}
+
+#[tauri::command]
+pub fn analyze_dynamic_capabilities(
+    app_handle: AppHandle,
+    max_sources: Option<usize>,
+) -> CommandResult<CapabilityAnalysisSummary> {
+    log_command("analyze_dynamic_capabilities");
+
+    let repository = open_repository(&app_handle)?;
+    let adapter = platform::current_platform_adapter();
+    let provider = OllamaProvider::default();
+
+    capability_discovery::analyze_dynamic_capabilities_for_platform(
+        &repository,
+        adapter.platform().as_str(),
+        &provider,
+        &provider,
+        max_sources,
+    )
+    .map_err(|error| {
+        CommandError::from_capability_discovery_error(error, "analyze_dynamic_capabilities")
+    })
 }
 
 #[cfg(test)]

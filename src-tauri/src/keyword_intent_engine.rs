@@ -356,6 +356,8 @@ pub enum IntentMatchKind {
     TokenSet,
     ExampleOverlap,
     LocalModel,
+    SemanticSimilarity,
+    SemanticShortlistResolver,
 }
 
 #[derive(Debug, Clone)]

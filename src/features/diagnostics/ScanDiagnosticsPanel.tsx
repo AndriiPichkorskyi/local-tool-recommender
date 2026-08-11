@@ -5,6 +5,7 @@ import LoadingState from "../../components/states/LoadingState";
 import Button from "../../components/ui/Button";
 import Input from "../../components/ui/Input";
 import {
+  analyzeDynamicCapabilities,
   ensureDeviceAnalysis,
   forceDeviceAnalysisRescan,
   formatTauriError,
@@ -17,7 +18,7 @@ import type {
 } from "../../types/ipc";
 import { filterDiagnosticApplications } from "./diagnosticFilter";
 
-type DiagnosticsStatus = "loading" | "ready" | "rescanning" | "failed";
+type DiagnosticsStatus = "loading" | "ready" | "rescanning" | "analyzing" | "failed";
 
 /**
  * Compact diagnostic view for real persisted device-analysis results.
@@ -27,6 +28,7 @@ export default function ScanDiagnosticsPanel() {
   const [filterQuery, setFilterQuery] = useState("");
   const [status, setStatus] = useState<DiagnosticsStatus>("loading");
   const [errorMessage, setErrorMessage] = useState("");
+  const [analysisMessage, setAnalysisMessage] = useState("");
 
   useEffect(() => {
     let isCancelled = false;
@@ -60,9 +62,10 @@ export default function ScanDiagnosticsPanel() {
     [diagnostics, filterQuery],
   );
   const isRescanning = status === "rescanning";
+  const isAnalyzing = status === "analyzing";
 
   async function handleRescan() {
-    if (isRescanning) {
+    if (isRescanning || isAnalyzing) {
       return;
     }
 
@@ -78,6 +81,33 @@ export default function ScanDiagnosticsPanel() {
         setStatus("failed");
       } else {
         setStatus("ready");
+      }
+    } catch (error: unknown) {
+      setErrorMessage(formatTauriError(error));
+      setStatus("failed");
+    }
+  }
+
+  async function handleCapabilityAnalysis() {
+    if (isRescanning || isAnalyzing) {
+      return;
+    }
+
+    setStatus("analyzing");
+    setErrorMessage("");
+    setAnalysisMessage("");
+
+    try {
+      const summary = await analyzeDynamicCapabilities(8);
+      const nextDiagnostics = await loadDiagnostics();
+
+      setDiagnostics(nextDiagnostics);
+      setAnalysisMessage(
+        `Analyzed ${summary.sourcesAnalyzed} source(s), reused ${summary.capabilitiesReused}, created ${summary.capabilitiesCreated}, evidence ${summary.evidenceRecords}.`,
+      );
+      setStatus(nextDiagnostics.refreshError ? "failed" : "ready");
+      if (nextDiagnostics.refreshError) {
+        setErrorMessage(nextDiagnostics.refreshError);
       }
     } catch (error: unknown) {
       setErrorMessage(formatTauriError(error));
@@ -158,14 +188,36 @@ export default function ScanDiagnosticsPanel() {
           <h2>Device analysis</h2>
           <p>Real persisted scan results from SQLite.</p>
         </div>
-        <Button isLoading={isRescanning} onClick={handleRescan} size="small" variant="primary">
-          Rescan
-        </Button>
+        <div className="scan-diagnostics__header-actions">
+          <Button
+            disabled={isAnalyzing}
+            isLoading={isRescanning}
+            onClick={handleRescan}
+            size="small"
+            variant="primary"
+          >
+            Rescan
+          </Button>
+          <Button
+            disabled={isRescanning}
+            isLoading={isAnalyzing}
+            onClick={handleCapabilityAnalysis}
+            size="small"
+            variant="secondary"
+          >
+            Analyze docs
+          </Button>
+        </div>
       </header>
 
       {status === "failed" ? (
         <p className="scan-diagnostics__error" role="alert">
           {errorMessage || "Rescan failed. Showing the last loaded diagnostics."}
+        </p>
+      ) : null}
+      {analysisMessage ? (
+        <p className="scan-diagnostics__cache-note" aria-live="polite">
+          {analysisMessage}
         </p>
       ) : null}
 
@@ -181,11 +233,24 @@ export default function ScanDiagnosticsPanel() {
           label="With capabilities"
           value={diagnostics.applicationsWithCapabilitiesCount.toString()}
         />
+        <DiagnosticStat
+          label="Capabilities"
+          value={`${diagnostics.capabilityCatalog.total} (${diagnostics.capabilityCatalog.discovered} discovered)`}
+        />
+        <DiagnosticStat
+          label="Embeddings"
+          value={`${diagnostics.embeddingIndex.embeddedCapabilities}/${diagnostics.capabilityCatalog.total}`}
+        />
+        <DiagnosticStat
+          label="AI analysis"
+          value={`${diagnostics.capabilityAnalysis.succeeded} ok, ${diagnostics.capabilityAnalysis.failed} failed`}
+        />
         <DiagnosticStat label="Scan issues" value={formatScanWarnings(diagnostics.scanWarnings)} />
       </dl>
       <p className="scan-diagnostics__cache-note">
         Scanner v{diagnostics.scanCache.currentScannerVersion} · refresh every{" "}
-        {formatRefreshInterval(diagnostics.scanCache.refreshIntervalSeconds)}
+        {formatRefreshInterval(diagnostics.scanCache.refreshIntervalSeconds)} · embedding{" "}
+        {diagnostics.embeddingIndex.embeddingModel}
       </p>
 
       <SystemToolsSummary systemTools={diagnostics.systemTools} />

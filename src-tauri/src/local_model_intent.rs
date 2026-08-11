@@ -1,3 +1,9 @@
+#![allow(dead_code)]
+
+// The closed-set classifier in this module is retained for compatibility and
+// historical benchmark tests. Production recommendations now use semantic
+// retrieval in `capability_discovery`.
+
 use std::collections::{BTreeSet, HashSet};
 use std::error::Error;
 use std::fmt;
@@ -19,10 +25,12 @@ pub const KEYWORD_FALLBACK_INTENT_METHOD: &str = "keywordFallback";
 pub const LOCAL_MODEL_SELECTED_SETTING_KEY: &str = "local_model.selected_model";
 pub const OLLAMA_PROVIDER_NAME: &str = "ollama";
 pub const RECOMMENDED_LOCAL_INTENT_MODEL_ID: &str = "qwen3:1.7b";
+pub const RECOMMENDED_LOCAL_EMBEDDING_MODEL_ID: &str = "qwen3-embedding:0.6b";
 
 const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const CLASSIFICATION_TIMEOUT: Duration = Duration::from_secs(12);
+const EMBEDDING_TIMEOUT: Duration = Duration::from_secs(60);
 const PULL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const MAX_MODEL_ALTERNATIVES: usize = 3;
 const LOCAL_MODEL_MIN_MATCH_CONFIDENCE: f64 = UNKNOWN_CONFIDENCE_THRESHOLD;
@@ -49,9 +57,11 @@ pub struct LocalModelRuntimeStatus {
     pub provider: String,
     pub available: bool,
     pub ready: bool,
+    pub embedding_ready: bool,
     pub models: Vec<LocalModelInfo>,
     pub selected_model: Option<String>,
     pub recommended_model: EvaluatedLocalModel,
+    pub recommended_embedding_model: EvaluatedLocalModel,
     pub evaluated_models: Vec<EvaluatedLocalModel>,
     pub version: Option<String>,
     pub error: Option<String>,
@@ -105,6 +115,19 @@ pub struct LocalModelGenerationMetrics {
     pub load_duration_ns: Option<u64>,
     pub prompt_eval_duration_ns: Option<u64>,
     pub eval_duration_ns: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalModelStructuredGeneration {
+    pub response: String,
+    pub metrics: Option<LocalModelGenerationMetrics>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalEmbeddingResponse {
+    pub model_version: String,
+    pub embeddings: Vec<Vec<f32>>,
+    pub elapsed_ms: u128,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -275,6 +298,70 @@ impl OllamaProvider {
         read_json_response(response, operation)
     }
 
+    pub fn generate_structured_json(
+        &self,
+        model_id: &str,
+        prompt: &str,
+        schema: Value,
+        operation: &str,
+        timeout: Duration,
+        num_predict: u64,
+    ) -> LocalModelProviderResult<LocalModelStructuredGeneration> {
+        let body = json!({
+            "model": model_id,
+            "prompt": prompt,
+            "stream": false,
+            "format": schema,
+            "options": {
+                "temperature": 0,
+                "seed": 7,
+                "num_predict": num_predict
+            },
+            "keep_alive": "5m",
+            "think": false
+        });
+        let started = Instant::now();
+        let response = self.post_json::<Value, OllamaGenerateResponse>(
+            "/api/generate",
+            &body,
+            operation,
+            timeout,
+        )?;
+        let elapsed_ms = started.elapsed().as_millis();
+        let metrics = metrics_from_generate_response(elapsed_ms, &response);
+
+        Ok(LocalModelStructuredGeneration {
+            response: response.response,
+            metrics: Some(metrics),
+        })
+    }
+
+    pub fn embed_texts(
+        &self,
+        model_id: &str,
+        input: &[String],
+    ) -> LocalModelProviderResult<LocalEmbeddingResponse> {
+        let body = json!({
+            "model": model_id,
+            "input": input,
+            "keep_alive": "5m"
+        });
+        let started = Instant::now();
+        let response = self.post_json::<Value, OllamaEmbedResponse>(
+            "/api/embed",
+            &body,
+            "embed",
+            EMBEDDING_TIMEOUT,
+        )?;
+        let elapsed_ms = started.elapsed().as_millis();
+
+        Ok(LocalEmbeddingResponse {
+            model_version: response.model.unwrap_or_else(|| model_id.to_string()),
+            embeddings: response.embeddings,
+            elapsed_ms,
+        })
+    }
+
     #[cfg(test)]
     fn list_running_models(&self) -> LocalModelProviderResult<Vec<OllamaRunningModel>> {
         let response = self.get_json::<OllamaPsResponse>(
@@ -348,7 +435,7 @@ impl LocalModelProvider for OllamaProvider {
     }
 
     fn pull_model(&self, model_id: &str) -> LocalModelProviderResult<LocalModelPullResult> {
-        if !is_evaluated_model(model_id) {
+        if !is_supported_pull_model(model_id) {
             return Err(LocalModelProviderError::UnsupportedModel {
                 model_id: model_id.to_string(),
             });
@@ -426,6 +513,20 @@ pub fn recommended_local_intent_model() -> EvaluatedLocalModel {
         .into_iter()
         .find(|model| model.id == RECOMMENDED_LOCAL_INTENT_MODEL_ID)
         .expect("recommended local intent model must be in evaluated model list")
+}
+
+pub fn recommended_local_embedding_model() -> EvaluatedLocalModel {
+    EvaluatedLocalModel {
+        id: RECOMMENDED_LOCAL_EMBEDDING_MODEL_ID.to_string(),
+        display_name: "Qwen3 Embedding 0.6B".to_string(),
+        provider: OLLAMA_PROVIDER_NAME.to_string(),
+        recommended: true,
+        size_label: "639 MB".to_string(),
+        parameter_size: "0.6B".to_string(),
+        quantization: "Ollama tag default".to_string(),
+        license: "Apache-2.0".to_string(),
+        source_url: "https://ollama.com/library/qwen3-embedding:0.6b".to_string(),
+    }
 }
 
 pub fn local_model_runtime_status<P>(
@@ -514,6 +615,30 @@ where
 
     Ok(runtime_status_from_provider_status(
         Some(model_id.to_string()),
+        Ok(status),
+    ))
+}
+
+pub fn pull_recommended_local_embedding_model<P>(
+    repository: &Repository,
+    provider: &P,
+) -> Result<LocalModelRuntimeStatus, LocalModelSelectionError>
+where
+    P: LocalModelProvider,
+{
+    provider
+        .pull_model(RECOMMENDED_LOCAL_EMBEDDING_MODEL_ID)
+        .map_err(LocalModelSelectionError::Provider)?;
+
+    let selected_setting = repository
+        .get_application_setting(LOCAL_MODEL_SELECTED_SETTING_KEY)
+        .map_err(LocalModelSelectionError::Repository)?;
+    let status = provider
+        .status()
+        .map_err(LocalModelSelectionError::Provider)?;
+
+    Ok(runtime_status_from_provider_status(
+        selected_setting,
         Ok(status),
     ))
 }
@@ -629,6 +754,7 @@ fn runtime_status_from_provider_status(
 ) -> LocalModelRuntimeStatus {
     let evaluated_models = evaluated_local_intent_models();
     let recommended_model = recommended_local_intent_model();
+    let recommended_embedding_model = recommended_local_embedding_model();
 
     match provider_status {
         Ok(status) => {
@@ -645,6 +771,8 @@ fn runtime_status_from_provider_status(
             let ready = selected_model.as_deref().is_some_and(|model_id| {
                 installed_model_ids.contains(model_id) && is_evaluated_model(model_id)
             });
+            let embedding_ready =
+                installed_model_ids.contains(RECOMMENDED_LOCAL_EMBEDDING_MODEL_ID);
             let error = selected_model
                 .as_deref()
                 .and_then(|model_id| selected_model_error(model_id, &installed_model_ids));
@@ -655,9 +783,11 @@ fn runtime_status_from_provider_status(
                 provider: status.provider,
                 available: status.available,
                 ready,
+                embedding_ready,
                 models,
                 selected_model,
                 recommended_model,
+                recommended_embedding_model,
                 evaluated_models,
                 version: status.version,
                 error,
@@ -667,9 +797,11 @@ fn runtime_status_from_provider_status(
             provider: OLLAMA_PROVIDER_NAME.to_string(),
             available: false,
             ready: false,
+            embedding_ready: false,
             models: Vec::new(),
             selected_model: selected_setting,
             recommended_model,
+            recommended_embedding_model,
             evaluated_models,
             version: None,
             error: Some(error.to_string()),
@@ -707,6 +839,10 @@ fn is_evaluated_model(model_id: &str) -> bool {
     evaluated_local_intent_models()
         .iter()
         .any(|model| model.id == model_id)
+}
+
+fn is_supported_pull_model(model_id: &str) -> bool {
+    is_evaluated_model(model_id) || model_id == RECOMMENDED_LOCAL_EMBEDDING_MODEL_ID
 }
 
 fn model_matches_id(model: &LocalModelInfo, model_id: &str) -> bool {
@@ -1031,6 +1167,12 @@ struct OllamaGenerateResponse {
     load_duration: Option<u64>,
     prompt_eval_duration: Option<u64>,
     eval_duration: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaEmbedResponse {
+    model: Option<String>,
+    embeddings: Vec<Vec<f32>>,
 }
 
 #[derive(Debug, Deserialize)]

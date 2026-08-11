@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  CapabilityAnalysisSummary,
   IpcError,
   LocalModelRuntimeStatus,
   OsInfo,
@@ -89,6 +90,20 @@ export function selectLocalIntentModel(modelId: string): Promise<LocalModelRunti
  */
 export function pullLocalIntentModel(modelId: string): Promise<LocalModelRuntimeStatus> {
   return invoke<LocalModelRuntimeStatus>("pull_local_intent_model", { modelId });
+}
+
+/**
+ * Explicitly pulls the selected local embedding model through the backend provider.
+ */
+export function pullLocalEmbeddingModel(): Promise<LocalModelRuntimeStatus> {
+  return invoke<LocalModelRuntimeStatus>("pull_local_embedding_model");
+}
+
+/**
+ * Runs a bounded local-AI documentation capability analysis pass.
+ */
+export function analyzeDynamicCapabilities(maxSources = 8): Promise<CapabilityAnalysisSummary> {
+  return invoke<CapabilityAnalysisSummary>("analyze_dynamic_capabilities", { maxSources });
 }
 
 /**

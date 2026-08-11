@@ -105,13 +105,60 @@ export type ScanWarningSummary = {
 export type ScanDiagnostics = {
   applications: DetectedApplicationDiagnostic[];
   applicationsWithCapabilitiesCount: number;
+  capabilityAnalysis: CapabilityAnalysisDiagnostic;
+  capabilityCatalog: CapabilityCatalogDiagnostic;
   detectedApplicationCount: number;
+  embeddingIndex: EmbeddingIndexDiagnostic;
   lastScanAt: string | null;
   refreshError: string | null;
   scanCache: ScanCacheDiagnostic;
   scanWarnings: ScanWarningSummary | null;
   systemToolCount: number;
   systemTools: SystemToolDiagnostic[];
+};
+
+export type CapabilityCatalogDiagnostic = {
+  discovered: number;
+  seeded: number;
+  total: number;
+};
+
+export type CapabilityAnalysisErrorDiagnostic = {
+  analyzedAt: string;
+  documentationSourceId: string;
+  error: string;
+};
+
+export type CapabilityAnalysisDiagnostic = {
+  errors: CapabilityAnalysisErrorDiagnostic[];
+  failed: number;
+  latestAnalyzedAt: string | null;
+  latestEmbeddingModel: string | null;
+  latestExtractionModel: string | null;
+  skipped: number;
+  sourcesTracked: number;
+  succeeded: number;
+};
+
+export type EmbeddingIndexDiagnostic = {
+  embeddedCapabilities: number;
+  embeddingModel: string;
+  missingCapabilities: number;
+};
+
+export type CapabilityAnalysisSummary = {
+  capabilitiesCreated: number;
+  capabilitiesReused: number;
+  embeddingModel: string;
+  embeddingsWritten: number;
+  errors: string[];
+  evidenceRecords: number;
+  extractionModel: string;
+  proposals: number;
+  sourcesAnalyzed: number;
+  sourcesConsidered: number;
+  sourcesFailed: number;
+  sourcesSkipped: number;
 };
 
 export type CandidateLaunchAvailabilityStatus = "unknown";
@@ -182,7 +229,13 @@ export type ExplainedRecommendation = RankedRecommendation & {
 export type IntentClassificationStatus = "matched" | "unknown";
 
 export type IntentMatchKind =
-  "exactExample" | "phrase" | "tokenSet" | "exampleOverlap" | "localModel";
+  | "exactExample"
+  | "phrase"
+  | "tokenSet"
+  | "exampleOverlap"
+  | "localModel"
+  | "semanticSimilarity"
+  | "semanticShortlistResolver";
 
 export type IntentAlternative = {
   capabilityId: string;
@@ -247,11 +300,13 @@ export type LocalModelInfo = {
 
 export type LocalModelRuntimeStatus = {
   available: boolean;
+  embeddingReady: boolean;
   error: string | null;
   evaluatedModels: EvaluatedLocalModel[];
   models: LocalModelInfo[];
   provider: string;
   ready: boolean;
+  recommendedEmbeddingModel: EvaluatedLocalModel;
   recommendedModel: EvaluatedLocalModel;
   selectedModel: string | null;
   version: string | null;

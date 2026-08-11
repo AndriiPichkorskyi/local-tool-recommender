@@ -1,6 +1,6 @@
 use rusqlite::Connection;
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA_SQL: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -13,7 +13,10 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 CREATE TABLE IF NOT EXISTS capabilities (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    description TEXT NOT NULL
+    description TEXT NOT NULL,
+    origin TEXT NOT NULL DEFAULT 'seeded' CHECK (origin IN ('seeded', 'discovered')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS applications (
@@ -105,6 +108,38 @@ CREATE INDEX IF NOT EXISTS idx_capability_evidence_detected_application_id
 CREATE INDEX IF NOT EXISTS idx_capability_evidence_capability_id
     ON capability_evidence(capability_id);
 
+CREATE TABLE IF NOT EXISTS capability_embeddings (
+    capability_id TEXT NOT NULL,
+    embedding_model TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    embedding TEXT NOT NULL,
+    source_text_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (capability_id, embedding_model, model_version),
+    FOREIGN KEY (capability_id) REFERENCES capabilities(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_capability_embeddings_model
+    ON capability_embeddings(embedding_model, model_version);
+
+CREATE TABLE IF NOT EXISTS documentation_analysis_state (
+    documentation_source_id TEXT PRIMARY KEY,
+    detected_application_id TEXT NOT NULL,
+    source_content_hash TEXT NOT NULL,
+    extraction_model TEXT NOT NULL,
+    embedding_model TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('succeeded', 'failed', 'skipped')),
+    error TEXT,
+    analyzed_at TEXT NOT NULL,
+    proposal_count INTEGER NOT NULL,
+    evidence_count INTEGER NOT NULL,
+    FOREIGN KEY (documentation_source_id) REFERENCES documentation_sources(id) ON DELETE CASCADE,
+    FOREIGN KEY (detected_application_id) REFERENCES detected_applications(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_documentation_analysis_detected_application_id
+    ON documentation_analysis_state(detected_application_id);
+
 CREATE TABLE IF NOT EXISTS capability_examples (
     id TEXT PRIMARY KEY,
     capability_id TEXT NOT NULL,
@@ -160,6 +195,22 @@ pub fn run_migrations(connection: &Connection) -> rusqlite::Result<()> {
             match_method IN ('identifier', 'normalizedName', 'ambiguous', 'unmatched')
         )"#,
     )?;
+    add_column_if_missing(
+        connection,
+        "capabilities",
+        "origin",
+        "origin TEXT NOT NULL DEFAULT 'seeded' CHECK (origin IN ('seeded', 'discovered'))",
+    )?;
+    add_column_if_missing(connection, "capabilities", "created_at", "created_at TEXT")?;
+    add_column_if_missing(connection, "capabilities", "updated_at", "updated_at TEXT")?;
+    connection.execute(
+        "UPDATE capabilities SET created_at = COALESCE(created_at, CURRENT_TIMESTAMP)",
+        [],
+    )?;
+    connection.execute(
+        "UPDATE capabilities SET updated_at = COALESCE(updated_at, CURRENT_TIMESTAMP)",
+        [],
+    )?;
     connection.execute(
         r#"
         CREATE UNIQUE INDEX IF NOT EXISTS idx_applications_platform_identifier
@@ -178,6 +229,10 @@ pub fn run_migrations(connection: &Connection) -> rusqlite::Result<()> {
     )?;
     connection.execute(
         "INSERT OR IGNORE INTO schema_migrations (version) VALUES (7)",
+        [],
+    )?;
+    connection.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (8)",
         [],
     )?;
 
@@ -201,6 +256,7 @@ fn add_column_if_missing(
     let column_exists = match table_name {
         "applications" => table_has_column(connection, table_name, column_name)?,
         "detected_applications" => table_has_column(connection, table_name, column_name)?,
+        "capabilities" => table_has_column(connection, table_name, column_name)?,
         _ => unreachable!("unsupported migration table requested"),
     };
 

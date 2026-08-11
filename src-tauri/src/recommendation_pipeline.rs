@@ -4,13 +4,16 @@ use std::fmt;
 use serde::Serialize;
 
 use crate::candidate_resolution::{self, CandidateResolutionError};
+use crate::capability_discovery::{
+    self, CapabilityEmbeddingProvider, SemanticShortlistResolverProvider,
+};
 use crate::database::models::{CapabilityExampleRecord, CapabilityRecord};
 use crate::database::Repository;
 use crate::keyword_intent_engine::{
     IntentClassification, IntentClassificationStatus, IntentExample, KeywordIntentEngine,
     KeywordIntentEngineError,
 };
-use crate::local_model_intent::{self, LocalModelProvider, OllamaProvider};
+use crate::local_model_intent::OllamaProvider;
 use crate::query_normalization::{normalize_query, QueryLanguage};
 use crate::recommendation_explanation::{self, ExplainedRecommendation};
 use crate::recommendation_ranking;
@@ -96,19 +99,18 @@ pub(crate) fn get_recommendations_for_query_with_provider<P>(
     local_model_provider: &P,
 ) -> RecommendationPipelineResultValue<RecommendationPipelineResult>
 where
-    P: LocalModelProvider,
+    P: CapabilityEmbeddingProvider + SemanticShortlistResolverProvider,
 {
     let normalized_query = normalize_query(query);
     let capabilities = repository.list_capabilities()?;
     let intent_engine = keyword_intent_engine_from_repository(repository, &capabilities)?;
-    let local_model_status =
-        local_model_intent::local_model_runtime_status(repository, local_model_provider)?;
-    let intent = local_model_intent::classify_intent_with_local_model_fallback(
-        local_model_provider,
-        local_model_status.selected_model.as_deref(),
+    let intent = capability_discovery::classify_intent_with_semantic_retrieval(
+        repository,
         &normalized_query,
         &capabilities,
         &intent_engine,
+        local_model_provider,
+        local_model_provider,
     );
 
     if intent.status == IntentClassificationStatus::Unknown {
@@ -198,6 +200,12 @@ mod tests {
     #[cfg(target_os = "macos")]
     use std::path::PathBuf;
 
+    use crate::capability_discovery::{
+        CapabilityDiscoveryError, CapabilityDiscoveryResult, CapabilityEmbeddingBatch,
+        CapabilityEmbeddingProvider, CapabilityEmbeddingRequest, SemanticShortlistResolverProvider,
+        SemanticShortlistResolverRequest, SemanticShortlistResolverResponse,
+        SEMANTIC_INTENT_METHOD, SEMANTIC_SHORTLIST_RESOLVER_METHOD,
+    };
     use crate::database::models::{
         CapabilityEvidenceRecord, CapabilityRecord, DetectedApplicationRecord,
     };
@@ -206,8 +214,7 @@ mod tests {
         self, LocalModelClassification, LocalModelClassificationRequest, LocalModelInfo,
         LocalModelProvider, LocalModelProviderError, LocalModelProviderResult,
         LocalModelProviderStatus, OllamaProvider, KEYWORD_FALLBACK_INTENT_METHOD,
-        LOCAL_MODEL_INTENT_METHOD, LOCAL_MODEL_SELECTED_SETTING_KEY, OLLAMA_PROVIDER_NAME,
-        RECOMMENDED_LOCAL_INTENT_MODEL_ID,
+        LOCAL_MODEL_SELECTED_SETTING_KEY, RECOMMENDED_LOCAL_INTENT_MODEL_ID,
     };
     use crate::recommendation_explanation::{ExplainedRecommendation, ExplanationReasonKind};
 
@@ -516,8 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn valid_local_model_intent_enters_normal_candidate_and_ranking_pipeline() -> DatabaseResult<()>
-    {
+    fn semantic_intent_enters_normal_candidate_and_ranking_pipeline() -> DatabaseResult<()> {
         let repository = seeded_repository_with_candidate(
             "detected-preview",
             "Preview",
@@ -525,19 +531,16 @@ mod tests {
             "pdf.merge",
             0.85,
         )?;
-        let provider = ReadyLocalModelProvider {
-            capability_id: Some("pdf.merge".to_string()),
-            confidence: 0.88,
-        };
+        let provider = FixtureSemanticProvider::default();
 
         let result = get_recommendations_for_query_with_provider(
             &repository,
             PLATFORM,
-            "combine documents",
+            "merge pdf documents",
             &provider,
         )?;
 
-        assert_eq!(result.intent.method, LOCAL_MODEL_INTENT_METHOD);
+        assert_eq!(result.intent.method, SEMANTIC_INTENT_METHOD);
         assert_eq!(result.intent.capability_id.as_deref(), Some("pdf.merge"));
         assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
         assert_eq!(
@@ -550,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn local_model_does_not_make_unbacked_candidate_eligible() -> DatabaseResult<()> {
+    fn semantic_intent_does_not_make_unbacked_candidate_eligible() -> DatabaseResult<()> {
         let repository = seeded_repository_with_candidate(
             "detected-preview",
             "Preview",
@@ -558,10 +561,7 @@ mod tests {
             "pdf.merge",
             0.85,
         )?;
-        let provider = ReadyLocalModelProvider {
-            capability_id: Some("video.compress".to_string()),
-            confidence: 0.91,
-        };
+        let provider = FixtureSemanticProvider::default();
 
         let result = get_recommendations_for_query_with_provider(
             &repository,
@@ -570,7 +570,7 @@ mod tests {
             &provider,
         )?;
 
-        assert_eq!(result.intent.method, LOCAL_MODEL_INTENT_METHOD);
+        assert_eq!(result.intent.method, SEMANTIC_INTENT_METHOD);
         assert_eq!(
             result.intent.capability_id.as_deref(),
             Some("video.compress")
@@ -609,9 +609,17 @@ mod tests {
             return Ok(());
         }
 
+        if !status.embedding_ready {
+            eprintln!(
+                "real Ollama pipeline smoke skipped: embedding model '{}' is not installed",
+                crate::capability_discovery::CAPABILITY_EMBEDDING_MODEL_ID
+            );
+            return Ok(());
+        }
+
         repository.upsert_application_setting(LOCAL_MODEL_SELECTED_SETTING_KEY, &selected_model)?;
 
-        let mut local_model_results = 0;
+        let mut semantic_results = 0;
         for query in [
             "record my screen",
             "merge several pdf files",
@@ -631,14 +639,16 @@ mod tests {
                 result.intent.confidence
             );
 
-            if result.intent.method == LOCAL_MODEL_INTENT_METHOD {
-                local_model_results += 1;
+            if result.intent.method == SEMANTIC_INTENT_METHOD
+                || result.intent.method == SEMANTIC_SHORTLIST_RESOLVER_METHOD
+            {
+                semantic_results += 1;
             }
         }
 
         assert!(
-            local_model_results > 0,
-            "at least one representative query should complete through the real local model"
+            semantic_results > 0,
+            "at least one representative query should complete through semantic retrieval"
         );
 
         Ok(())
@@ -815,60 +825,97 @@ mod tests {
         }
     }
 
-    struct ReadyLocalModelProvider {
-        capability_id: Option<String>,
-        confidence: f64,
-    }
-
-    impl LocalModelProvider for ReadyLocalModelProvider {
-        fn status(&self) -> LocalModelProviderResult<LocalModelProviderStatus> {
-            Ok(LocalModelProviderStatus {
-                provider: OLLAMA_PROVIDER_NAME.to_string(),
-                available: true,
-                models: vec![LocalModelInfo {
-                    name: RECOMMENDED_LOCAL_INTENT_MODEL_ID.to_string(),
-                    model: RECOMMENDED_LOCAL_INTENT_MODEL_ID.to_string(),
-                    modified_at: None,
-                    size_bytes: Some(523_000_000),
-                    digest: Some("fixture".to_string()),
-                    family: Some("qwen3".to_string()),
-                    parameter_size: Some("752M".to_string()),
-                    quantization_level: Some("Q4_K_M".to_string()),
-                    evaluated: true,
-                    compatible: true,
-                    recommended: true,
-                    selected: true,
-                }],
-                version: Some("0.23.3-rc1".to_string()),
+    impl CapabilityEmbeddingProvider for UnavailableLocalModelProvider {
+        fn embed_texts(
+            &self,
+            _request: CapabilityEmbeddingRequest,
+        ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+            Err(CapabilityDiscoveryError::EmbeddingUnavailable {
+                message: "fixture semantic provider unavailable".to_string(),
             })
         }
+    }
 
-        fn list_models(&self) -> LocalModelProviderResult<Vec<LocalModelInfo>> {
-            self.status().map(|status| status.models)
-        }
-
-        fn classify(
+    impl SemanticShortlistResolverProvider for UnavailableLocalModelProvider {
+        fn resolve_semantic_shortlist(
             &self,
-            _request: LocalModelClassificationRequest,
-        ) -> LocalModelProviderResult<LocalModelClassification> {
-            Ok(LocalModelClassification {
-                capability_id: self.capability_id.clone(),
-                confidence: self.confidence,
-                alternatives: Vec::new(),
-                raw_response: "{}".to_string(),
+            _request: SemanticShortlistResolverRequest,
+        ) -> CapabilityDiscoveryResult<SemanticShortlistResolverResponse> {
+            Err(CapabilityDiscoveryError::EmbeddingUnavailable {
+                message: "fixture semantic resolver unavailable".to_string(),
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct FixtureSemanticProvider;
+
+    impl CapabilityEmbeddingProvider for FixtureSemanticProvider {
+        fn embed_texts(
+            &self,
+            request: CapabilityEmbeddingRequest,
+        ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+            Ok(CapabilityEmbeddingBatch {
+                model_version: request.model_id,
+                embeddings: request
+                    .texts
+                    .iter()
+                    .map(|text| fixture_embedding(text))
+                    .collect(),
+                elapsed_ms: 1,
+            })
+        }
+    }
+
+    impl SemanticShortlistResolverProvider for FixtureSemanticProvider {
+        fn resolve_semantic_shortlist(
+            &self,
+            request: SemanticShortlistResolverRequest,
+        ) -> CapabilityDiscoveryResult<SemanticShortlistResolverResponse> {
+            Ok(SemanticShortlistResolverResponse {
+                capability_id: request
+                    .candidates
+                    .first()
+                    .map(|candidate| candidate.capability_id.clone()),
                 metrics: None,
             })
         }
+    }
 
-        fn pull_model(
-            &self,
-            model_id: &str,
-        ) -> LocalModelProviderResult<crate::local_model_intent::LocalModelPullResult> {
-            Ok(crate::local_model_intent::LocalModelPullResult {
-                model_id: model_id.to_string(),
-                status: "unused".to_string(),
-            })
+    fn fixture_embedding(text: &str) -> Vec<f32> {
+        let normalized = text.to_ascii_lowercase();
+
+        if normalized.contains("screenshot") || normalized.contains("screen capture") {
+            return vec![1.0, 0.0, 0.0, 0.0, 0.0];
         }
+
+        if normalized.contains("record") && normalized.contains("screen") {
+            return vec![0.0, 1.0, 0.0, 0.0, 0.0];
+        }
+
+        if normalized.contains("extract text")
+            || normalized.contains("recognize readable text")
+            || normalized.contains("ocr")
+        {
+            return vec![0.0, 0.0, 1.0, 0.0, 0.0];
+        }
+
+        if (normalized.contains("merge") || normalized.contains("combine"))
+            && normalized.contains("pdf")
+        {
+            return vec![0.0, 0.0, 0.0, 1.0, 0.0];
+        }
+
+        if normalized.contains("video")
+            && (normalized.contains("compress")
+                || normalized.contains("reduce")
+                || normalized.contains("smaller"))
+            || normalized.contains("make this file smaller")
+        {
+            return vec![0.0, 0.0, 0.0, 0.0, 1.0];
+        }
+
+        vec![0.01, 0.01, 0.01, 0.01, 0.01]
     }
 
     #[cfg(target_os = "macos")]

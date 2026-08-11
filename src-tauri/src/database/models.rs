@@ -10,6 +10,17 @@ pub struct CapabilityRecord {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CapabilityDetailRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub origin: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ApplicationRecord {
     pub id: String,
     pub identifier: Option<String>,
@@ -102,6 +113,32 @@ pub struct CapabilityEvidenceRecord {
     pub confidence: f64,
     pub inference_method: String,
     pub collected_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityEmbeddingRecord {
+    pub capability_id: String,
+    pub embedding_model: String,
+    pub model_version: String,
+    pub embedding: Vec<f32>,
+    pub source_text_hash: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentationAnalysisRecord {
+    pub documentation_source_id: String,
+    pub detected_application_id: String,
+    pub source_content_hash: String,
+    pub extraction_model: String,
+    pub embedding_model: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub analyzed_at: String,
+    pub proposal_count: i64,
+    pub evidence_count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

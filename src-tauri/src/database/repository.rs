@@ -1,14 +1,15 @@
 use std::path::Path;
 
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, types::Type, Connection, OptionalExtension};
 
 #[cfg(test)]
 use super::models::TestRecommendationRecord;
 use super::models::{
     ApplicationCapabilityRecord, ApplicationInstructionRecord, ApplicationMetadataRecord,
-    ApplicationRecord, CandidateEvidenceJoinRecord, CapabilityEvidenceRecord,
-    CapabilityExampleRecord, CapabilityRecord, DetectedApplicationRecord,
-    DocumentationSourceRecord, PersistedDetectedApplicationRecord, ScanStateRecord,
+    ApplicationRecord, CandidateEvidenceJoinRecord, CapabilityDetailRecord,
+    CapabilityEmbeddingRecord, CapabilityEvidenceRecord, CapabilityExampleRecord, CapabilityRecord,
+    DetectedApplicationRecord, DocumentationAnalysisRecord, DocumentationSourceRecord,
+    PersistedDetectedApplicationRecord, ScanStateRecord,
 };
 use super::schema;
 use super::DatabaseResult;
@@ -42,15 +43,29 @@ impl Repository {
     }
 
     pub fn upsert_capability(&self, capability: &CapabilityRecord) -> rusqlite::Result<()> {
+        self.upsert_capability_with_origin(capability, "seeded")
+    }
+
+    pub fn upsert_capability_with_origin(
+        &self,
+        capability: &CapabilityRecord,
+        origin: &str,
+    ) -> rusqlite::Result<()> {
         self.connection.execute(
             r#"
-            INSERT INTO capabilities (id, name, description)
-            VALUES (?1, ?2, ?3)
+            INSERT INTO capabilities (id, name, description, origin, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
-                description = excluded.description
+                description = excluded.description,
+                updated_at = CURRENT_TIMESTAMP
             "#,
-            params![capability.id, capability.name, capability.description],
+            params![
+                capability.id,
+                capability.name,
+                capability.description,
+                origin
+            ],
         )?;
 
         Ok(())
@@ -76,6 +91,55 @@ impl Repository {
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         Ok(records)
+    }
+
+    pub fn list_capability_details(&self) -> rusqlite::Result<Vec<CapabilityDetailRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT id, name, description, origin, created_at, updated_at
+            FROM capabilities
+            ORDER BY id
+            "#,
+        )?;
+
+        let records = statement
+            .query_map([], |row| {
+                Ok(CapabilityDetailRecord {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    description: row.get(2)?,
+                    origin: row.get(3)?,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
+    #[cfg(test)]
+    pub fn get_capability(
+        &self,
+        capability_id: &str,
+    ) -> rusqlite::Result<Option<CapabilityRecord>> {
+        self.connection
+            .query_row(
+                r#"
+                SELECT id, name, description
+                FROM capabilities
+                WHERE id = ?1
+                "#,
+                params![capability_id],
+                |row| {
+                    Ok(CapabilityRecord {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        description: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
     }
 
     pub fn capability_exists(&self, capability_id: &str) -> rusqlite::Result<bool> {
@@ -301,6 +365,7 @@ impl Repository {
             WHERE detected_application_id IN (
                 SELECT id FROM detected_applications WHERE platform = ?1
             )
+                AND inference_method <> 'local_ai_documentation'
             "#,
             params![platform],
         )?;
@@ -801,6 +866,203 @@ impl Repository {
         Ok(records)
     }
 
+    pub fn upsert_capability_embedding(
+        &self,
+        embedding: &CapabilityEmbeddingRecord,
+    ) -> rusqlite::Result<()> {
+        let embedding_json = serde_json::to_string(&embedding.embedding)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+
+        self.connection.execute(
+            r#"
+            INSERT INTO capability_embeddings (
+                capability_id,
+                embedding_model,
+                model_version,
+                embedding,
+                source_text_hash,
+                updated_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(capability_id, embedding_model, model_version)
+            DO UPDATE SET
+                embedding = excluded.embedding,
+                source_text_hash = excluded.source_text_hash,
+                updated_at = excluded.updated_at
+            "#,
+            params![
+                embedding.capability_id,
+                embedding.embedding_model,
+                embedding.model_version,
+                embedding_json,
+                embedding.source_text_hash,
+                embedding.updated_at
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn get_capability_embedding(
+        &self,
+        capability_id: &str,
+        embedding_model: &str,
+        model_version: &str,
+    ) -> rusqlite::Result<Option<CapabilityEmbeddingRecord>> {
+        self.connection
+            .query_row(
+                r#"
+                SELECT
+                    capability_id,
+                    embedding_model,
+                    model_version,
+                    embedding,
+                    source_text_hash,
+                    updated_at
+                FROM capability_embeddings
+                WHERE capability_id = ?1
+                    AND embedding_model = ?2
+                    AND model_version = ?3
+                "#,
+                params![capability_id, embedding_model, model_version],
+                capability_embedding_from_row,
+            )
+            .optional()
+    }
+
+    pub fn list_capability_embeddings_for_model(
+        &self,
+        embedding_model: &str,
+        model_version: &str,
+    ) -> rusqlite::Result<Vec<CapabilityEmbeddingRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                capability_id,
+                embedding_model,
+                model_version,
+                embedding,
+                source_text_hash,
+                updated_at
+            FROM capability_embeddings
+            WHERE embedding_model = ?1
+                AND model_version = ?2
+            ORDER BY capability_id
+            "#,
+        )?;
+
+        let records = statement
+            .query_map(params![embedding_model, model_version], |row| {
+                capability_embedding_from_row(row)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
+    pub fn upsert_documentation_analysis_state(
+        &self,
+        state: &DocumentationAnalysisRecord,
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO documentation_analysis_state (
+                documentation_source_id,
+                detected_application_id,
+                source_content_hash,
+                extraction_model,
+                embedding_model,
+                status,
+                error,
+                analyzed_at,
+                proposal_count,
+                evidence_count
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ON CONFLICT(documentation_source_id)
+            DO UPDATE SET
+                detected_application_id = excluded.detected_application_id,
+                source_content_hash = excluded.source_content_hash,
+                extraction_model = excluded.extraction_model,
+                embedding_model = excluded.embedding_model,
+                status = excluded.status,
+                error = excluded.error,
+                analyzed_at = excluded.analyzed_at,
+                proposal_count = excluded.proposal_count,
+                evidence_count = excluded.evidence_count
+            "#,
+            params![
+                state.documentation_source_id,
+                state.detected_application_id,
+                state.source_content_hash,
+                state.extraction_model,
+                state.embedding_model,
+                state.status,
+                state.error,
+                state.analyzed_at,
+                state.proposal_count,
+                state.evidence_count
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn get_documentation_analysis_state(
+        &self,
+        documentation_source_id: &str,
+    ) -> rusqlite::Result<Option<DocumentationAnalysisRecord>> {
+        self.connection
+            .query_row(
+                r#"
+                SELECT
+                    documentation_source_id,
+                    detected_application_id,
+                    source_content_hash,
+                    extraction_model,
+                    embedding_model,
+                    status,
+                    error,
+                    analyzed_at,
+                    proposal_count,
+                    evidence_count
+                FROM documentation_analysis_state
+                WHERE documentation_source_id = ?1
+                "#,
+                params![documentation_source_id],
+                documentation_analysis_from_row,
+            )
+            .optional()
+    }
+
+    pub fn list_documentation_analysis_states(
+        &self,
+    ) -> rusqlite::Result<Vec<DocumentationAnalysisRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                documentation_source_id,
+                detected_application_id,
+                source_content_hash,
+                extraction_model,
+                embedding_model,
+                status,
+                error,
+                analyzed_at,
+                proposal_count,
+                evidence_count
+            FROM documentation_analysis_state
+            ORDER BY analyzed_at DESC, documentation_source_id
+            "#,
+        )?;
+
+        let records = statement
+            .query_map([], documentation_analysis_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
     pub fn list_candidate_evidence_for_capability(
         &self,
         capability_id: &str,
@@ -963,6 +1225,15 @@ impl Repository {
         self.count_rows("capabilities")
     }
 
+    #[cfg(test)]
+    pub fn count_capabilities_by_origin(&self, origin: &str) -> rusqlite::Result<i64> {
+        self.connection.query_row(
+            "SELECT COUNT(*) FROM capabilities WHERE origin = ?1",
+            params![origin],
+            |row| row.get(0),
+        )
+    }
+
     pub fn count_applications(&self) -> rusqlite::Result<i64> {
         self.count_rows("applications")
     }
@@ -1003,6 +1274,35 @@ impl Repository {
         self.count_rows("capability_evidence")
     }
 
+    pub fn count_capability_embeddings_for_model(
+        &self,
+        embedding_model: &str,
+        model_version: &str,
+    ) -> rusqlite::Result<i64> {
+        self.connection.query_row(
+            r#"
+            SELECT COUNT(*)
+            FROM capability_embeddings
+            WHERE embedding_model = ?1
+                AND model_version = ?2
+            "#,
+            params![embedding_model, model_version],
+            |row| row.get(0),
+        )
+    }
+
+    #[cfg(test)]
+    pub fn count_documentation_analysis_states_by_status(
+        &self,
+        status: &str,
+    ) -> rusqlite::Result<i64> {
+        self.connection.query_row(
+            "SELECT COUNT(*) FROM documentation_analysis_state WHERE status = ?1",
+            params![status],
+            |row| row.get(0),
+        )
+    }
+
     #[cfg(test)]
     pub fn count_scan_state(&self) -> rusqlite::Result<i64> {
         self.count_rows("scan_state")
@@ -1034,10 +1334,12 @@ impl Repository {
             "application_instructions" => "SELECT COUNT(*) FROM application_instructions",
             "application_metadata" => "SELECT COUNT(*) FROM application_metadata",
             "applications" => "SELECT COUNT(*) FROM applications",
+            "capability_embeddings" => "SELECT COUNT(*) FROM capability_embeddings",
             "capabilities" => "SELECT COUNT(*) FROM capabilities",
             "capability_evidence" => "SELECT COUNT(*) FROM capability_evidence",
             "capability_examples" => "SELECT COUNT(*) FROM capability_examples",
             "detected_applications" => "SELECT COUNT(*) FROM detected_applications",
+            "documentation_analysis_state" => "SELECT COUNT(*) FROM documentation_analysis_state",
             "documentation_sources" => "SELECT COUNT(*) FROM documentation_sources",
             "scan_state" => "SELECT COUNT(*) FROM scan_state",
             _ => unreachable!("unsupported table count requested"),
@@ -1057,6 +1359,41 @@ fn bool_to_i64(value: bool) -> i64 {
 
 fn i64_to_bool(value: i64) -> bool {
     value != 0
+}
+
+fn capability_embedding_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<CapabilityEmbeddingRecord> {
+    let embedding_json: String = row.get(3)?;
+    let embedding = serde_json::from_str::<Vec<f32>>(&embedding_json).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(3, Type::Text, Box::new(error))
+    })?;
+
+    Ok(CapabilityEmbeddingRecord {
+        capability_id: row.get(0)?,
+        embedding_model: row.get(1)?,
+        model_version: row.get(2)?,
+        embedding,
+        source_text_hash: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
+}
+
+fn documentation_analysis_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<DocumentationAnalysisRecord> {
+    Ok(DocumentationAnalysisRecord {
+        documentation_source_id: row.get(0)?,
+        detected_application_id: row.get(1)?,
+        source_content_hash: row.get(2)?,
+        extraction_model: row.get(3)?,
+        embedding_model: row.get(4)?,
+        status: row.get(5)?,
+        error: row.get(6)?,
+        analyzed_at: row.get(7)?,
+        proposal_count: row.get(8)?,
+        evidence_count: row.get(9)?,
+    })
 }
 
 #[cfg(test)]
@@ -1122,7 +1459,7 @@ mod tests {
     fn migrations_create_metadata_documentation_and_evidence_schema() -> DatabaseResult<()> {
         let repository = Repository::open_in_memory()?;
 
-        assert_eq!(schema_version(&repository)?, 7);
+        assert_eq!(schema_version(&repository)?, 8);
         assert!(table_column_exists(
             &repository,
             "applications",
@@ -1143,6 +1480,17 @@ mod tests {
             "detected_applications",
             "match_method"
         )?);
+        assert!(table_column_exists(&repository, "capabilities", "origin")?);
+        assert!(table_column_exists(
+            &repository,
+            "capabilities",
+            "created_at"
+        )?);
+        assert!(table_column_exists(
+            &repository,
+            "capabilities",
+            "updated_at"
+        )?);
         assert!(sqlite_object_exists(
             &repository,
             "table",
@@ -1157,6 +1505,26 @@ mod tests {
             &repository,
             "table",
             "capability_evidence"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "table",
+            "capability_embeddings"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "table",
+            "documentation_analysis_state"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "index",
+            "idx_capability_embeddings_model"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "index",
+            "idx_documentation_analysis_detected_application_id"
         )?);
         assert!(sqlite_object_exists(
             &repository,
@@ -1223,7 +1591,7 @@ mod tests {
 
         let repository = Repository { connection };
 
-        assert_eq!(schema_version(&repository)?, 7);
+        assert_eq!(schema_version(&repository)?, 8);
         assert!(table_column_exists(
             &repository,
             "applications",
@@ -1243,6 +1611,17 @@ mod tests {
             &repository,
             "detected_applications",
             "match_method"
+        )?);
+        assert!(table_column_exists(&repository, "capabilities", "origin")?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "table",
+            "capability_embeddings"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "table",
+            "documentation_analysis_state"
         )?);
 
         repository.upsert_detected_application(&detected_application("detected-preview"))?;
@@ -1377,6 +1756,82 @@ mod tests {
         assert_eq!(sources[0].source_reference, "com.apple.Preview.help");
         assert_eq!(sources[0].title.as_deref(), Some("Preview User Guide"));
         assert_eq!(repository.count_documentation_sources()?, 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn dynamic_capability_metadata_embedding_and_analysis_state_round_trip() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_capability_with_origin(
+            &CapabilityRecord {
+                id: "discovered.transcribe_audio".to_string(),
+                name: "Transcribe audio".to_string(),
+                description: "Convert spoken audio into text.".to_string(),
+            },
+            "discovered",
+        )?;
+        repository.upsert_detected_application(&detected_application("detected-audio"))?;
+        repository.upsert_documentation_source(&documentation_source(
+            "docs-audio-help",
+            "detected-audio",
+            "local_help",
+            "fixture",
+            Some("Audio Help"),
+        ))?;
+
+        repository.upsert_capability_embedding(&CapabilityEmbeddingRecord {
+            capability_id: "discovered.transcribe_audio".to_string(),
+            embedding_model: "qwen3-embedding:0.6b".to_string(),
+            model_version: "qwen3-embedding:0.6b".to_string(),
+            embedding: vec![0.1, 0.2, 0.3],
+            source_text_hash: "hash-a".to_string(),
+            updated_at: "2026-08-11 12:00:00".to_string(),
+        })?;
+        repository.upsert_documentation_analysis_state(&DocumentationAnalysisRecord {
+            documentation_source_id: "docs-audio-help".to_string(),
+            detected_application_id: "detected-audio".to_string(),
+            source_content_hash: "source-hash".to_string(),
+            extraction_model: "qwen3:1.7b".to_string(),
+            embedding_model: "qwen3-embedding:0.6b".to_string(),
+            status: "succeeded".to_string(),
+            error: None,
+            analyzed_at: "2026-08-11 12:00:00".to_string(),
+            proposal_count: 1,
+            evidence_count: 1,
+        })?;
+
+        let details = repository.list_capability_details()?;
+        let capability = repository
+            .get_capability("discovered.transcribe_audio")?
+            .expect("discovered capability should be readable");
+        let embedding = repository
+            .get_capability_embedding(
+                "discovered.transcribe_audio",
+                "qwen3-embedding:0.6b",
+                "qwen3-embedding:0.6b",
+            )?
+            .expect("embedding should round trip");
+        let analysis = repository
+            .get_documentation_analysis_state("docs-audio-help")?
+            .expect("analysis state should round trip");
+
+        assert_eq!(details[0].origin, "discovered");
+        assert_eq!(capability.name, "Transcribe audio");
+        assert_eq!(repository.count_capabilities_by_origin("discovered")?, 1);
+        assert_eq!(embedding.embedding, vec![0.1, 0.2, 0.3]);
+        assert_eq!(
+            repository.count_capability_embeddings_for_model(
+                "qwen3-embedding:0.6b",
+                "qwen3-embedding:0.6b",
+            )?,
+            1
+        );
+        assert_eq!(analysis.status, "succeeded");
+        assert_eq!(
+            repository.count_documentation_analysis_states_by_status("succeeded")?,
+            1
+        );
 
         Ok(())
     }
@@ -1574,7 +2029,7 @@ mod tests {
         schema::run_migrations(&repository.connection)?;
         schema::run_migrations(&repository.connection)?;
 
-        assert_eq!(schema_version(&repository)?, 7);
+        assert_eq!(schema_version(&repository)?, 8);
         assert_eq!(repository.count_detected_applications()?, 1);
         assert_eq!(repository.count_application_metadata()?, 1);
 

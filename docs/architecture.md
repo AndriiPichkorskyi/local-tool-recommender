@@ -62,7 +62,19 @@ Target MVP pipeline:
                 Documentation Collectors
                               |
                               v
+              Local AI Capability Extractor
+                              |
+                              v
+                   Capability Proposals
+                              |
+                              v
+             Canonical Capability Catalog
+                              |
+                              v
                     Capability Evidence
+                              |
+                              v
+                  Capability Embeddings
                               |
                               v
                            SQLite
@@ -71,13 +83,16 @@ Target MVP pipeline:
 User Query -> Normalization   |
                 |             |
                 v             |
-   Local Model Intent Engine  |
+        Query Embedding       |
                 |             |
                 v             |
-        Keyword Fallback      |
+   Semantic Capability Search |
                 |             |
                 v             |
-            Capability -------+
+Optional Qwen Shortlist Resolver
+                |
+                v
+       Capability / Unknown ---+
                 |
                 v
         Candidate Resolver
@@ -105,13 +120,16 @@ Current status of that target:
   application sync into SQLite, SQLite initialization, migrations, repository
   layer, metadata/documentation/evidence persistence schema, macOS local
   metadata/documentation collection, deterministic capability evidence
-  resolution, candidate resolution, deterministic ranking, deterministic
-  recommendation explanation generation, SQLite-backed scan caching, Ollama
-  local-model intent provider integration with keyword fallback, selected-model
-  persistence, and seed catalog data.
+  resolution, bounded local-AI capability extraction from persisted
+  documentation/metadata, dynamic capability canonicalization, SQLite-backed
+  capability embeddings, semantic capability retrieval with OOD rejection,
+  optional Qwen shortlist resolution, candidate resolution, deterministic
+  ranking, deterministic recommendation explanation generation, SQLite-backed
+  scan caching, Ollama local-AI provider integration with keyword fallback,
+  selected-model persistence, and seed catalog data.
 - Planned: system-tool discovery, richer alias data if needed, Windows/Linux
-  metadata collectors, local-model evidence inference, application launching,
-  and optional screen OCR.
+  metadata collectors, application launching, broader calibrated semantic
+  evaluation, and optional screen OCR.
 
 ## 2. Frontend / Backend Boundary
 
@@ -143,8 +161,9 @@ Current implementation:
   recommendation results UI consumes the backend pipeline result types directly.
 - The optional Local AI setup/status strip also uses typed IPC. It reads
   backend provider state, can select an already-installed evaluated model, and
-  can explicitly start an Ollama model pull. It does not perform HTTP calls to
-  Ollama directly from React.
+  can explicitly start an Ollama model pull for the selected generative model or
+  the semantic embedding model. It does not perform HTTP calls to Ollama
+  directly from React.
 - Tauri commands live in `src-tauri/src/commands/mod.rs`.
 - Database access is encapsulated in `src-tauri/src/database`.
 - Device-analysis scan/cache orchestration lives in
@@ -183,7 +202,10 @@ CommandPalette results UI
 
 The Device Analysis panel remains a secondary diagnostic surface below the
 primary recommendation results. It does not submit natural-language intent
-queries and does not rank applications.
+queries and does not rank applications. It can show dynamic capability catalog
+counts, embedding index status, documentation-analysis status/errors, and can
+start a bounded explicit documentation capability-analysis pass for development
+verification.
 
 ## 3. Platform Adapter Architecture
 
@@ -431,8 +453,20 @@ Current implementation:
   `detected_applications` row.
 - `documentation_sources` stores deterministic documentation references for a
   concrete `detected_applications` row.
-- Capability inference, crawling, downloading, and documentation content
-  extraction are not implemented.
+- Deterministic capability rules read bounded text from local documentation
+  sources and only match explicit phrases for existing seeded capabilities.
+- A bounded explicit local-AI analysis path can read persisted documentation
+  sources plus a clipped metadata summary, ask Qwen3 1.7B for structured
+  capability proposals, and persist only backend-validated accepted evidence.
+  The prompt instructs the model to use only the supplied source, avoid general
+  application knowledge, return JSON only, and never assign persistent IDs.
+- Documentation analysis is incremental through
+  `documentation_analysis_state`, which records the source content hash,
+  extraction model, embedding model, status/error, counts, and analysis time.
+  Sources already processed successfully with the same hash/model pair are
+  skipped.
+- Online crawling, downloads, arbitrary user-file RAG, and continuous
+  background filesystem monitoring are not implemented.
 
 ## 7. Capability Evidence Model
 
@@ -466,22 +500,43 @@ Current implementation:
 - Curated application-capability mappings exist in `application_capabilities`.
 - `capability_evidence` exists for evidence tied to a concrete detected
   application and an existing capability.
+- The `capabilities` table now stores seeded and discovered canonical
+  capabilities in one catalog. Existing seeded IDs remain stable; discovered
+  IDs are backend-generated deterministic `discovered.*` IDs.
 - A deterministic capability resolver creates `capability_evidence` for real
   detected applications from matched curated mappings.
 - The resolver can also create evidence from conservative metadata rules over
   explicit `NSServices` operation text and from explicit local documentation
   phrases found in bounded local text/HTML sources.
+- The dynamic local-AI path creates `CapabilityProposal` values from bounded
+  persisted documentation/metadata, canonicalizes them against existing
+  capabilities, and then either reuses an existing capability or creates a new
+  backend-owned discovered capability.
+- Accepted local-AI evidence is persisted in `capability_evidence` with
+  inference method `local_ai_documentation`, the original documentation
+  source type/reference, a short evidence summary, and a fixed MVP confidence
+  of `0.72`. The corresponding `documentation_analysis_state` row records the
+  Qwen extraction model and embedding model used for that source.
+- Capability embeddings are stored in SQLite in `capability_embeddings` as
+  cached local vectors keyed by capability ID, embedding model/tag, and source
+  text hash. Embeddings are recomputed only when the canonical capability text
+  or embedding model/tag changes.
+- Canonicalization combines normalized names/descriptions, conservative token
+  overlap, a small seeded OCR alias rule, and semantic similarity where cached
+  embeddings are available. Weak matches do not force a merge.
 - Broad document/content type support alone does not create operation
   capability evidence.
 - Application names alone do not create capability evidence.
 - Confidence values are fixed by evidence type: curated mappings reuse the
-  curated mapping confidence, metadata rules use `0.80`, and documentation rules
-  use `0.85`.
-- Local-model evidence extraction is not implemented.
+  curated mapping confidence, metadata rules use `0.80`, documentation rules
+  use `0.85`, and local-AI documentation extraction uses `0.72`.
+- The local model proposes semantics only. Backend code validates source IDs,
+  rejects model-assigned persistent IDs, controls canonical IDs, and performs
+  all SQLite writes.
 
 ## 8. Intent Detection Architecture
 
-Implemented hybrid MVP flow:
+Implemented semantic MVP flow:
 
 ```text
 Natural-language query
@@ -490,39 +545,52 @@ Natural-language query
 Normalization
         |
         v
-Local Model Intent Engine
+Query Embedding
         |
         v
-Validated capability result
+Semantic search over canonical capabilities
         |
         v
-Keyword Intent Engine fallback
+High score + clear margin?
+   | yes                 | no / ambiguous
+   v                     v
+Capability       Qwen3 1.7B shortlist resolver
+                         |
+                         v
+                  Capability or null
         |
         v
-Supported capability
+Candidate Resolver or UnknownIntent
 ```
 
 The keyword/rule engine remains:
 
 - Baseline.
-- Deterministic fallback.
+- Deterministic fallback when semantic/embedding infrastructure is unavailable.
 - Evaluation comparison.
-- Recovery path if the local model fails or times out.
+- Recovery path for the original seeded MVP capabilities.
 
-The lightweight local model is used for:
+Local AI is used for:
 
-- Ukrainian and English query understanding.
-- Intent classification.
-- Semantic matching to the fixed capability set.
+- Qwen3 1.7B structured extraction from bounded persisted documentation and
+  metadata.
+- Qwen3 1.7B optional resolution when semantic retrieval returns a close
+  shortlist.
+- Qwen3 Embedding 0.6B semantic embeddings for query/capability retrieval.
 
-The local model must only return supported capability IDs. It must not:
+The local models must not:
 
 - Create arbitrary capabilities.
+- Assign persistent capability IDs.
 - Launch applications.
 - Execute commands.
 - Be treated as the source of truth for OS/application functionality.
-- Receive detected applications, local paths, metadata, candidate lists,
-  evidence rows, ranking scores, launch targets, or other device-analysis data.
+- Recommend applications directly.
+- Influence final ranking scores or order.
+- Receive detected applications, local paths, evidence rows, ranking scores,
+  launch targets, or other device-analysis data in the query path. The
+  documentation extraction path receives only bounded source-aware
+  documentation/metadata input.
 
 Current implementation:
 
@@ -556,11 +624,35 @@ Current implementation:
   explicit unknown state.
 - The keyword engine does not use a local model, embeddings, vector search,
   fuzzy matching, cloud APIs, or runtime evaluation data.
+- `src-tauri/src/capability_discovery.rs` implements dynamic capability
+  extraction, canonicalization, embedding cache management, semantic
+  capability retrieval, OOD rejection, and optional shortlist resolution.
+- Capability extraction is deliberately bounded for the current MVP: each
+  source request uses a short source alias, about 900 source characters, about
+  300 metadata characters, and at most one accepted proposal per source. The
+  backend maps the alias back to the persisted `documentation_sources.id` before
+  writing evidence, so the model does not need to echo authoritative SQLite
+  keys.
+- Production recommendation intent now uses semantic retrieval over canonical
+  `capabilities` first. If embedding infrastructure is unavailable, it falls
+  back to the Keyword Intent Engine. If semantic retrieval is available but the
+  best match is below the relevance threshold, the result is `unknownIntent`
+  instead of forcing the nearest capability.
+- The semantic fast path accepts a high-scoring capability only when it has a
+  clear margin over the second result. Ambiguous high-relevance shortlists are
+  sent to Qwen3 1.7B, but only with the top retrieved capability IDs,
+  names/descriptions, and the user query. The resolver may return one shortlist
+  ID or `null`; it cannot create capabilities and cannot select outside the
+  shortlist.
+- Semantic similarity is treated as match strength, not a calibrated
+  probability. Thresholds are conservative MVP constants and require later
+  evaluation calibration.
 - `src-tauri/src/local_model_intent.rs` implements the local-model intent
-  boundary. It defines `LocalModelProvider`, the Ollama-backed provider,
-  evaluated compatible model metadata, selected-model runtime status, structured
-  result validation, keyword fallback orchestration, and an ignored explicit
-  benchmark runner.
+  compatibility and provider boundary. It defines `LocalModelProvider`, the
+  Ollama-backed provider, evaluated compatible generative model metadata,
+  selected-model runtime status, structured generation helpers, embedding API
+  access, legacy closed-set result validation, keyword fallback orchestration
+  for legacy tests, and an ignored explicit benchmark runner.
 - `OllamaProvider` is the first implemented provider. Ollama-specific endpoint
   handling, local model listing, model pull, generation request/response
   parsing, and running-model/memory benchmark access stay inside the provider
@@ -581,7 +673,8 @@ LocalModelProvider
   as normal unavailable runtime state.
 - Runtime status is exposed as `LocalModelRuntimeStatus` with provider,
   availability, local models, selected model, readiness, version, evaluated
-  models, recommended model, and optional error text.
+  generative models, recommended model, recommended embedding model, embedding
+  readiness, and optional error text.
 - The centralized evaluated model list currently includes `qwen3:0.6b`,
   `qwen3:1.7b`, `gemma3:1b`, and `gemma3:270m`. Production local-model intent
   classification only uses evaluated compatible models.
@@ -589,35 +682,34 @@ LocalModelProvider
   model because it had the strongest measured Ukrainian, English, and overall
   accuracy on the 120-query bilingual dataset. The benchmark report lives at
   `docs/research/local-intent-model-evaluation.md`.
+- Semantic retrieval uses one selected local embedding model for this MVP:
+  `qwen3-embedding:0.6b`. It was selected because it is local/Ollama-compatible,
+  multilingual for Ukrainian and English use cases, small enough for an
+  optional MVP model, and Apache-2.0 licensed. It is not pulled at startup.
 - Model setup is optional and non-blocking. Application startup does not install
   Ollama, pull a model, block on AI setup, or prevent keyword intent matching.
-- If Ollama is unavailable, no evaluated model is installed, the selected model
-  is missing, a request times out, the provider fails, the model returns
-  malformed output, the primary capability ID is invalid, or a non-null model
-  match is below the local-model acceptance threshold, the hybrid intent engine
-  falls back to the Keyword Intent Engine.
-- A valid model `null` capability result is an explicit local-model unknown
-  intent, not an error, and does not invent a capability.
-- Intent provenance is preserved through `method`: `keyword` for the baseline,
-  `localModel` for accepted model classifications, and `keywordFallback` when
-  the hybrid engine falls back to keyword classification.
-- Local-model confidence is an uncalibrated model-reported match strength. It
-  must not be presented as a statistical probability. Non-null local-model
-  matches are accepted only when their rounded match strength is at least the
-  same `0.55` threshold used by the keyword engine for known-intent decisions;
-  weaker non-null model guesses fall back to the keyword engine so they do not
-  enter candidate resolution.
-- The selected local model is persisted in SQLite application settings under
-  `local_model.selected_model`. A missing persisted model falls back to keyword
-  behavior and is surfaced in local-model runtime status; it is not pulled
-  automatically.
 - Explicit model downloads use the provider-backed Ollama pull API after user
   action. The app does not run `ollama pull` as an arbitrary shell command,
   execute installation scripts, request sudo/admin privileges, or silently
   install Ollama.
+- The previous unconditional closed-set Qwen classifier over all supported IDs
+  remains isolated for benchmark/compatibility code, but it is no longer the
+  production recommendation path.
+- Intent provenance is preserved through `method`: `keyword` for the baseline,
+  `semantic` for semantic fast-path retrieval, `semanticShortlistResolver` for
+  Qwen shortlist resolution, `localModel` for legacy closed-set compatibility
+  code, and `keywordFallback` when the semantic path falls back to keyword
+  classification.
+- Local-model confidence remains an uncalibrated model-reported match strength
+  in the legacy path. It must not be presented as a statistical probability.
+- The selected local model is persisted in SQLite application settings under
+  `local_model.selected_model`. A missing persisted model falls back to keyword
+  behavior and is surfaced in local-model runtime status; it is not pulled
+  automatically.
 - The intent evaluation dataset in `evaluation/intent-dataset/queries.json` is
   test-only coverage data. It is loaded only by Rust tests and is not a runtime
-  knowledge source.
+  knowledge source. Removing it from a production build does not change runtime
+  recommendations.
 - A backend application-level recommendation pipeline translates a raw user
   query into either explained ranked recommendations, an unknown-intent result,
   or a known-intent/no-local-candidates result. The visible `CommandPalette`
@@ -738,6 +830,9 @@ Current implementation:
   alter confidence, change detected/catalog status, infer capabilities,
   fuzzy-match names, call an LLM, use embeddings, search the web, launch tools,
   or install software.
+- `local_ai_documentation` evidence currently contributes through its persisted
+  evidence confidence and provenance. It does not receive a special
+  method-quality bonus until that quality tier is explicitly evaluated.
 - Recommendation explanation generation is implemented as a separate
   deterministic backend/domain module after ranking. It consumes the
   `RankedRecommendation`, its structured ranking factors, and the candidate's
@@ -776,10 +871,13 @@ Natural Query
 Query Normalization
       |
       v
-Local Model Intent Engine
+Semantic Capability Retrieval
       |
       v
-Keyword fallback when needed
+Optional Qwen shortlist resolver
+      |
+      v
+Keyword fallback only when semantic infrastructure is unavailable
       |
       v
 Candidate Resolver
@@ -802,12 +900,19 @@ Current implementation:
 - Input is the raw natural-language query plus the current platform selected by
   the platform adapter at the Tauri command boundary. The frontend does not
   normalize or classify queries before calling the pipeline.
-- The active intent stage is the hybrid local-model-with-keyword-fallback
-  engine. The pipeline builds the keyword baseline from the SQLite
-  `capabilities` table and seeded `capability_examples`, reads local model
-  runtime status from the provider boundary, and attempts the selected
-  evaluated local model before falling back to keyword classification when the
-  model path is unavailable or invalid.
+- The active intent stage is semantic capability retrieval. The pipeline reads
+  canonical `capabilities`, ensures missing/stale capability embeddings only
+  when a query needs semantic search, embeds the normalized query, retrieves a
+  top-five shortlist from SQLite-stored vectors, and accepts only a relevant
+  capability.
+- The pipeline builds the keyword baseline from the SQLite `capabilities`
+  table and seeded `capability_examples`, but uses it only when semantic
+  infrastructure is unavailable. The keyword baseline remains limited to the
+  seeded MVP ontology and is not expanded from dynamically discovered
+  documentation.
+- Ambiguous semantic shortlists may be resolved by Qwen3 1.7B. The resolver
+  receives only the user query plus retrieved capability IDs/names/descriptions
+  and may return one shortlist ID or `null`.
 - The production pipeline does not load
   `evaluation/intent-dataset/queries.json`; that dataset remains test/evaluation
   data only.
@@ -838,8 +943,8 @@ Current implementation:
 - `get_recommendations_for_query` is the typed read-only Tauri command for the
   complete flow. It does not expose internal database operations, launch tools,
   search the web, install software, store query history, or learn user
-  preferences. Local model inference, when ready, is limited to the local
-  Ollama provider and intent classification only.
+  preferences. Local AI, when ready, is limited to the local Ollama provider,
+  semantic retrieval, bounded extraction, and shortlist resolution.
 - `src/services/tauri.ts` exposes a typed `getRecommendationsForQuery` wrapper,
   and `src/types/ipc.ts` contains the corresponding TypeScript result models.
 - The visible `CommandPalette` displays the full pipeline result states:
@@ -956,7 +1061,7 @@ Current implementation:
 ## 14. Current SQLite Tables
 
 The current schema is defined in `src-tauri/src/database/schema.rs` with schema
-version `7`.
+version `8`.
 
 ### `schema_migrations`
 
@@ -976,10 +1081,20 @@ Columns:
 - `id TEXT PRIMARY KEY`
 - `name TEXT NOT NULL`
 - `description TEXT NOT NULL`
+- `origin TEXT NOT NULL DEFAULT 'seeded'`
+- `created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP`
+- `updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP`
+
+Constraints:
+
+- Check: `origin` is one of `seeded` or `discovered`.
 
 Responsibility:
 
-- Stores supported platform-independent capabilities.
+- Stores canonical platform-independent capabilities.
+- Keeps the original seeded MVP capabilities stable while allowing
+  backend-generated discovered capabilities to be added after source-backed
+  analysis.
 
 ### `applications`
 
@@ -1127,8 +1242,66 @@ Responsibility:
 
 - Stores short evidence that a concrete detected application supports an
   existing capability.
-- Supports future capability inference without implementing inference in the
-  current code.
+- Supports curated evidence, deterministic metadata/documentation rules, and
+  local-AI documentation extraction through the `inference_method` field.
+
+### `capability_embeddings`
+
+Columns:
+
+- `capability_id TEXT NOT NULL`
+- `embedding_model TEXT NOT NULL`
+- `model_version TEXT NOT NULL`
+- `embedding TEXT NOT NULL`
+- `source_text_hash TEXT NOT NULL`
+- `updated_at TEXT NOT NULL`
+
+Constraints and indexes:
+
+- Primary key: `(capability_id, embedding_model, model_version)`.
+- Foreign key: `capability_id` references `capabilities(id)` with cascade
+  delete.
+- Index: `idx_capability_embeddings_model`.
+
+Responsibility:
+
+- Stores SQLite-local capability embeddings as JSON vectors for the small MVP
+  catalog.
+- Caches embeddings for canonical capability name plus description.
+- Rebuilds only when canonical text hash or embedding model/tag changes.
+- Does not use an external vector database or embed the 120-query evaluation
+  dataset.
+
+### `documentation_analysis_state`
+
+Columns:
+
+- `documentation_source_id TEXT PRIMARY KEY`
+- `detected_application_id TEXT NOT NULL`
+- `source_content_hash TEXT NOT NULL`
+- `extraction_model TEXT NOT NULL`
+- `embedding_model TEXT NOT NULL`
+- `status TEXT NOT NULL`
+- `error TEXT`
+- `analyzed_at TEXT NOT NULL`
+- `proposal_count INTEGER NOT NULL`
+- `evidence_count INTEGER NOT NULL`
+
+Constraints and indexes:
+
+- Check: `status` is one of `succeeded`, `failed`, or `skipped`.
+- Foreign key: `documentation_source_id` references `documentation_sources(id)`
+  with cascade delete.
+- Foreign key: `detected_application_id` references `detected_applications(id)`
+  with cascade delete.
+- Index: `idx_documentation_analysis_detected_application_id`.
+
+Responsibility:
+
+- Tracks incremental local-AI capability analysis for each documentation source.
+- Allows unchanged sources with the same model/tag pair to be skipped.
+- Records extraction errors without deleting previously accepted
+  `capability_evidence`.
 
 ### `capability_examples`
 
@@ -1200,6 +1373,8 @@ Responsibility:
 - Stores small backend-owned application settings.
 - Currently stores the selected evaluated local intent model under
   `local_model.selected_model`.
+- The selected embedding model is currently a code-level MVP choice rather than
+  a user-selectable persisted setting.
 - Does not store query history, feedback history, or model artifacts.
 
 Current seed data:
@@ -1213,6 +1388,8 @@ Current seed data:
 - 0 seeded application metadata records.
 - 0 seeded documentation source records.
 - 0 seeded capability evidence records.
+- 0 seeded capability embeddings.
+- 0 seeded documentation-analysis state records.
 - 0 seeded application settings.
 
 Current runtime database location:
@@ -1223,10 +1400,12 @@ Current runtime database location:
 
 ## 15. Future SQLite Notes
 
-The metadata/documentation/evidence persistence tables are now implemented.
-Future schema work may still add richer application aliases if matcher
-requirements need them. Query history and feedback storage remain intentionally
-out of scope for the current MVP foundation.
+The metadata/documentation/evidence persistence tables and the minimal dynamic
+capability/embedding tables are now implemented. Future schema work may still
+add richer application aliases, proposal review queues, structured capability
+aliases, calibrated embedding metadata, or job history if requirements need
+them. Query history and feedback storage remain intentionally out of scope for
+the current MVP foundation.
 
 ## 16. Current vs Planned Implementation Status
 
@@ -1257,9 +1436,14 @@ out of scope for the current MVP foundation.
 | Documentation discovery                  | Implemented for bounded macOS local docs      |
 | Capability evidence table/model          | Implemented schema and repository API         |
 | Deterministic capability resolver        | Implemented                                   |
+| Dynamic capability catalog               | Implemented with seeded/discovered origins    |
+| Local-AI capability extraction           | Implemented as bounded explicit doc analysis  |
+| Capability embedding cache               | Implemented in SQLite                         |
 | Query normalization                      | Implemented                                   |
 | Keyword intent baseline                  | Implemented                                   |
-| Lightweight local model                  | Implemented with Ollama provider + fallback   |
+| Semantic intent retrieval                | Implemented with keyword fallback             |
+| Lightweight local model                  | Implemented with Ollama provider              |
+| Legacy closed-set local intent           | Isolated for benchmark/compatibility          |
 | Candidate resolver                       | Implemented                                   |
 | Deterministic ranking                    | Implemented                                   |
 | Recommendation explanation generation    | Implemented in backend/IPC pipeline           |
