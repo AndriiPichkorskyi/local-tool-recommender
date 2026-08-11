@@ -172,6 +172,78 @@ kbd {
   padding: 14px;
 }
 
+.local-model {
+  padding: 12px 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px 14px;
+  border-top: 1px solid #e9ece6;
+  background: #fcfdfb;
+}
+
+.local-model__header,
+.local-model__content,
+.local-model__actions {
+  min-width: 0;
+}
+
+.local-model__header h2 {
+  font-size: 0.98rem;
+}
+
+.local-model__content {
+  grid-column: 1 / 2;
+  display: grid;
+  gap: 3px;
+}
+
+.local-model__content p,
+.local-model__error,
+.local-model__action-message {
+  color: #647066;
+  font-size: 0.8rem;
+}
+
+.local-model__error {
+  color: #a23d33;
+  font-weight: 700;
+}
+
+.local-model__actions {
+  grid-column: 2 / 3;
+  grid-row: 1 / span 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.local-model__select {
+  min-width: min(220px, 100%);
+  display: grid;
+  gap: 4px;
+  color: #65706a;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.local-model__select select {
+  max-width: 240px;
+  min-height: 30px;
+  padding: 0 8px;
+  color: #25302b;
+  background: #ffffff;
+  border: 1px solid #cfd7ce;
+  border-radius: 6px;
+  font: inherit;
+}
+
+.local-model__action-message {
+  grid-column: 1 / -1;
+  font-weight: 700;
+}
+
 .scan-diagnostics {
   padding: 14px;
   border-top: 1px solid #e9ece6;

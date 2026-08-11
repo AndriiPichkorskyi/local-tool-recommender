@@ -6,6 +6,9 @@ use crate::database;
 use crate::database::models::PersistedDetectedApplicationRecord;
 use crate::database::Repository;
 use crate::device_analysis;
+use crate::local_model_intent::{
+    self, LocalModelRuntimeStatus, LocalModelSelectionError, OllamaProvider,
+};
 #[cfg(test)]
 use crate::platform::DiscoveredApplication;
 use crate::platform::{self, OsInfo, PlatformError, PlatformErrorKind};
@@ -100,6 +103,15 @@ impl CommandError {
                 operation: Some(operation.to_string()),
                 platform: None,
             },
+        }
+    }
+
+    fn from_local_model_selection_error(error: LocalModelSelectionError, operation: &str) -> Self {
+        Self {
+            kind: CommandErrorKind::Backend,
+            message: error.to_string(),
+            operation: Some(operation.to_string()),
+            platform: None,
         }
     }
 }
@@ -260,6 +272,50 @@ pub fn get_recommendations_for_query(
     .map_err(|error| {
         CommandError::from_recommendation_pipeline_error(error, "get_recommendations_for_query")
     })
+}
+
+#[tauri::command]
+pub fn get_local_model_runtime_status(
+    app_handle: AppHandle,
+) -> CommandResult<LocalModelRuntimeStatus> {
+    log_command("get_local_model_runtime_status");
+
+    let repository = open_repository(&app_handle)?;
+    let provider = OllamaProvider::default();
+
+    local_model_intent::local_model_runtime_status(&repository, &provider)
+        .map_err(CommandError::backend)
+}
+
+#[tauri::command]
+pub fn select_local_intent_model(
+    app_handle: AppHandle,
+    model_id: String,
+) -> CommandResult<LocalModelRuntimeStatus> {
+    log_command("select_local_intent_model");
+
+    let repository = open_repository(&app_handle)?;
+    let provider = OllamaProvider::default();
+
+    local_model_intent::select_local_intent_model(&repository, &provider, &model_id).map_err(
+        |error| CommandError::from_local_model_selection_error(error, "select_local_intent_model"),
+    )
+}
+
+#[tauri::command]
+pub fn pull_local_intent_model(
+    app_handle: AppHandle,
+    model_id: String,
+) -> CommandResult<LocalModelRuntimeStatus> {
+    log_command("pull_local_intent_model");
+
+    let repository = open_repository(&app_handle)?;
+    let provider = OllamaProvider::default();
+
+    local_model_intent::pull_and_select_local_intent_model(&repository, &provider, &model_id)
+        .map_err(|error| {
+            CommandError::from_local_model_selection_error(error, "pull_local_intent_model")
+        })
 }
 
 #[cfg(test)]

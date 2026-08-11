@@ -382,6 +382,35 @@ impl Repository {
             .optional()
     }
 
+    pub fn get_application_setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        self.connection
+            .query_row(
+                r#"
+                SELECT value
+                FROM application_settings
+                WHERE key = ?1
+                "#,
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub fn upsert_application_setting(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO application_settings (key, value, updated_at)
+            VALUES (?1, ?2, CURRENT_TIMESTAMP)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            "#,
+            params![key, value],
+        )?;
+
+        Ok(())
+    }
+
     pub fn upsert_application_capability(
         &self,
         mapping: &ApplicationCapabilityRecord,
@@ -1093,7 +1122,7 @@ mod tests {
     fn migrations_create_metadata_documentation_and_evidence_schema() -> DatabaseResult<()> {
         let repository = Repository::open_in_memory()?;
 
-        assert_eq!(schema_version(&repository)?, 6);
+        assert_eq!(schema_version(&repository)?, 7);
         assert!(table_column_exists(
             &repository,
             "applications",
@@ -1145,6 +1174,11 @@ mod tests {
             "idx_capability_evidence_detected_application_id"
         )?);
         assert!(sqlite_object_exists(&repository, "table", "scan_state")?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "table",
+            "application_settings"
+        )?);
 
         Ok(())
     }
@@ -1189,7 +1223,7 @@ mod tests {
 
         let repository = Repository { connection };
 
-        assert_eq!(schema_version(&repository)?, 6);
+        assert_eq!(schema_version(&repository)?, 7);
         assert!(table_column_exists(
             &repository,
             "applications",
@@ -1218,6 +1252,31 @@ mod tests {
         assert_eq!(persisted.len(), 1);
         assert_eq!(persisted[0].detected_application.match_method, "unmatched");
         assert!(sqlite_object_exists(&repository, "table", "scan_state")?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "table",
+            "application_settings"
+        )?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn application_settings_round_trip_by_key() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+
+        assert_eq!(
+            repository.get_application_setting("local_model.selected_model")?,
+            None
+        );
+
+        repository.upsert_application_setting("local_model.selected_model", "qwen3:0.6b")?;
+        repository.upsert_application_setting("local_model.selected_model", "qwen3:1.7b")?;
+
+        assert_eq!(
+            repository.get_application_setting("local_model.selected_model")?,
+            Some("qwen3:1.7b".to_string())
+        );
 
         Ok(())
     }
@@ -1515,7 +1574,7 @@ mod tests {
         schema::run_migrations(&repository.connection)?;
         schema::run_migrations(&repository.connection)?;
 
-        assert_eq!(schema_version(&repository)?, 6);
+        assert_eq!(schema_version(&repository)?, 7);
         assert_eq!(repository.count_detected_applications()?, 1);
         assert_eq!(repository.count_application_metadata()?, 1);
 

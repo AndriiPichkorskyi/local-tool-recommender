@@ -355,6 +355,7 @@ pub enum IntentMatchKind {
     Phrase,
     TokenSet,
     ExampleOverlap,
+    LocalModel,
 }
 
 #[derive(Debug, Clone)]

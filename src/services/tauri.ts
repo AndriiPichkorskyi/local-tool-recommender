@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   IpcError,
+  LocalModelRuntimeStatus,
   OsInfo,
   PersistedDetectedApplication,
   RankedRecommendation,
@@ -67,6 +68,27 @@ export function rankRecommendationsForCapability(
  */
 export function getRecommendationsForQuery(query: string): Promise<RecommendationPipelineResult> {
   return invoke<RecommendationPipelineResult>("get_recommendations_for_query", { query });
+}
+
+/**
+ * Reads optional local model runtime status from the Rust backend.
+ */
+export function getLocalModelRuntimeStatus(): Promise<LocalModelRuntimeStatus> {
+  return invoke<LocalModelRuntimeStatus>("get_local_model_runtime_status");
+}
+
+/**
+ * Persists an already-installed evaluated local intent model selection.
+ */
+export function selectLocalIntentModel(modelId: string): Promise<LocalModelRuntimeStatus> {
+  return invoke<LocalModelRuntimeStatus>("select_local_intent_model", { modelId });
+}
+
+/**
+ * Explicitly pulls an evaluated local intent model through the backend provider.
+ */
+export function pullLocalIntentModel(modelId: string): Promise<LocalModelRuntimeStatus> {
+  return invoke<LocalModelRuntimeStatus>("pull_local_intent_model", { modelId });
 }
 
 /**

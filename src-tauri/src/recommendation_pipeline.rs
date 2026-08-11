@@ -4,12 +4,13 @@ use std::fmt;
 use serde::Serialize;
 
 use crate::candidate_resolution::{self, CandidateResolutionError};
-use crate::database::models::CapabilityExampleRecord;
+use crate::database::models::{CapabilityExampleRecord, CapabilityRecord};
 use crate::database::Repository;
 use crate::keyword_intent_engine::{
     IntentClassification, IntentClassificationStatus, IntentExample, KeywordIntentEngine,
     KeywordIntentEngineError,
 };
+use crate::local_model_intent::{self, LocalModelProvider, OllamaProvider};
 use crate::query_normalization::{normalize_query, QueryLanguage};
 use crate::recommendation_explanation::{self, ExplainedRecommendation};
 use crate::recommendation_ranking;
@@ -83,9 +84,32 @@ pub(crate) fn get_recommendations_for_query(
     platform: &str,
     query: &str,
 ) -> RecommendationPipelineResultValue<RecommendationPipelineResult> {
+    let provider = OllamaProvider::default();
+
+    get_recommendations_for_query_with_provider(repository, platform, query, &provider)
+}
+
+pub(crate) fn get_recommendations_for_query_with_provider<P>(
+    repository: &Repository,
+    platform: &str,
+    query: &str,
+    local_model_provider: &P,
+) -> RecommendationPipelineResultValue<RecommendationPipelineResult>
+where
+    P: LocalModelProvider,
+{
     let normalized_query = normalize_query(query);
-    let intent_engine = keyword_intent_engine_from_repository(repository)?;
-    let intent = intent_engine.classify(&normalized_query);
+    let capabilities = repository.list_capabilities()?;
+    let intent_engine = keyword_intent_engine_from_repository(repository, &capabilities)?;
+    let local_model_status =
+        local_model_intent::local_model_runtime_status(repository, local_model_provider)?;
+    let intent = local_model_intent::classify_intent_with_local_model_fallback(
+        local_model_provider,
+        local_model_status.selected_model.as_deref(),
+        &normalized_query,
+        &capabilities,
+        &intent_engine,
+    );
 
     if intent.status == IntentClassificationStatus::Unknown {
         return Ok(RecommendationPipelineResult {
@@ -103,7 +127,7 @@ pub(crate) fn get_recommendations_for_query(
     let capability_id = intent
         .capability_id
         .as_deref()
-        .expect("matched keyword intent includes a capability id");
+        .expect("matched intent includes a capability id");
     let candidates = candidate_resolution::resolve_candidates(repository, platform, capability_id)?;
     let candidate_count = candidates.len();
 
@@ -145,11 +169,11 @@ pub(crate) fn get_recommendations_for_query(
 
 fn keyword_intent_engine_from_repository(
     repository: &Repository,
+    capabilities: &[CapabilityRecord],
 ) -> RecommendationPipelineResultValue<KeywordIntentEngine> {
-    let capability_ids = repository
-        .list_capabilities()?
-        .into_iter()
-        .map(|capability| capability.id)
+    let capability_ids = capabilities
+        .iter()
+        .map(|capability| capability.id.clone())
         .collect::<Vec<_>>();
     let examples = repository
         .list_capability_examples()?
@@ -178,7 +202,13 @@ mod tests {
         CapabilityEvidenceRecord, CapabilityRecord, DetectedApplicationRecord,
     };
     use crate::database::{seed_initial_data, DatabaseResult, Repository};
-    use crate::keyword_intent_engine::KEYWORD_INTENT_METHOD;
+    use crate::local_model_intent::{
+        self, LocalModelClassification, LocalModelClassificationRequest, LocalModelInfo,
+        LocalModelProvider, LocalModelProviderError, LocalModelProviderResult,
+        LocalModelProviderStatus, OllamaProvider, KEYWORD_FALLBACK_INTENT_METHOD,
+        LOCAL_MODEL_INTENT_METHOD, LOCAL_MODEL_SELECTED_SETTING_KEY, OLLAMA_PROVIDER_NAME,
+        RECOMMENDED_LOCAL_INTENT_MODEL_ID,
+    };
     use crate::recommendation_explanation::{ExplainedRecommendation, ExplanationReasonKind};
 
     use super::*;
@@ -209,7 +239,7 @@ mod tests {
             0.85,
         )?;
 
-        let result = get_recommendations_for_query(&repository, PLATFORM, "merge pdf files")?;
+        let result = run_pipeline(&repository, "merge pdf files")?;
 
         assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
         assert_eq!(result.intent.capability_id.as_deref(), Some("pdf.merge"));
@@ -233,11 +263,7 @@ mod tests {
             0.85,
         )?;
 
-        let result = get_recommendations_for_query(
-            &repository,
-            PLATFORM,
-            "Об'єднати кілька PDF в один файл",
-        )?;
+        let result = run_pipeline(&repository, "Об'єднати кілька PDF в один файл")?;
 
         assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
         assert_eq!(result.language, QueryLanguage::Ukrainian);
@@ -261,11 +287,7 @@ mod tests {
             0.95,
         )?;
 
-        let result = get_recommendations_for_query(
-            &repository,
-            PLATFORM,
-            "Take a screenshot of the active window",
-        )?;
+        let result = run_pipeline(&repository, "Take a screenshot of the active window")?;
 
         assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
         assert_eq!(result.language, QueryLanguage::English);
@@ -286,8 +308,7 @@ mod tests {
     fn unknown_query_returns_unknown_intent_without_recommendations() -> DatabaseResult<()> {
         let repository = seeded_repository()?;
 
-        let result =
-            get_recommendations_for_query(&repository, PLATFORM, "What should I cook tonight?")?;
+        let result = run_pipeline(&repository, "What should I cook tonight?")?;
 
         assert_eq!(result.status, RecommendationPipelineStatus::UnknownIntent);
         assert_eq!(result.intent.status, IntentClassificationStatus::Unknown);
@@ -303,7 +324,7 @@ mod tests {
     {
         let repository = seeded_repository()?;
 
-        let result = get_recommendations_for_query(&repository, PLATFORM, "compress video")?;
+        let result = run_pipeline(&repository, "compress video")?;
 
         assert_eq!(result.status, RecommendationPipelineStatus::NoCandidates);
         assert_eq!(
@@ -335,7 +356,7 @@ mod tests {
             ))?;
         }
 
-        let result = get_recommendations_for_query(&repository, PLATFORM, "record my screen")?;
+        let result = run_pipeline(&repository, "record my screen")?;
 
         assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
         assert_eq!(result.candidate_count, 4);
@@ -354,9 +375,9 @@ mod tests {
             0.95,
         )?;
 
-        let result = get_recommendations_for_query(&repository, PLATFORM, "take a screenshot")?;
+        let result = run_pipeline(&repository, "take a screenshot")?;
 
-        assert_eq!(result.intent.method, KEYWORD_INTENT_METHOD);
+        assert_eq!(result.intent.method, KEYWORD_FALLBACK_INTENT_METHOD);
         assert!(result.intent.confidence > 0.0);
         assert_eq!(
             result.intent.capability_id.as_deref(),
@@ -377,8 +398,7 @@ mod tests {
             0.95,
         )?;
 
-        let result =
-            get_recommendations_for_query(&repository, PLATFORM, "Unpack this zip archive")?;
+        let result = run_pipeline(&repository, "Unpack this zip archive")?;
 
         let recommendation = result
             .recommendations
@@ -401,7 +421,7 @@ mod tests {
             0.95,
         )?;
 
-        let result = get_recommendations_for_query(&repository, PLATFORM, "take a screenshot")?;
+        let result = run_pipeline(&repository, "take a screenshot")?;
 
         let recommendation = result
             .recommendations
@@ -424,9 +444,8 @@ mod tests {
     {
         let repository = seeded_repository()?;
 
-        let unknown =
-            get_recommendations_for_query(&repository, PLATFORM, "What should I cook tonight?")?;
-        let no_candidates = get_recommendations_for_query(&repository, PLATFORM, "compress video")?;
+        let unknown = run_pipeline(&repository, "What should I cook tonight?")?;
+        let no_candidates = run_pipeline(&repository, "compress video")?;
 
         assert_eq!(unknown.status, RecommendationPipelineStatus::UnknownIntent);
         assert!(unknown.recommendations.is_empty());
@@ -443,7 +462,7 @@ mod tests {
     fn invalid_pipeline_setup_returns_structured_error() -> DatabaseResult<()> {
         let repository = Repository::open_in_memory()?;
 
-        let error = get_recommendations_for_query(&repository, PLATFORM, "merge pdf")
+        let error = run_pipeline(&repository, "merge pdf")
             .expect_err("empty capability catalog should be an infrastructure error");
 
         assert!(matches!(
@@ -464,8 +483,8 @@ mod tests {
             0.85,
         )?;
 
-        let first = get_recommendations_for_query(&repository, PLATFORM, "merge pdf files")?;
-        let second = get_recommendations_for_query(&repository, PLATFORM, "merge pdf files")?;
+        let first = run_pipeline(&repository, "merge pdf files")?;
+        let second = run_pipeline(&repository, "merge pdf files")?;
 
         assert_eq!(first, second);
 
@@ -488,10 +507,139 @@ mod tests {
             0.85,
         ))?;
 
-        let result = get_recommendations_for_query(&repository, PLATFORM, "merge pdf")?;
+        let result = run_pipeline(&repository, "merge pdf")?;
 
         assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
         assert_eq!(result.intent.capability_id.as_deref(), Some("pdf.merge"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn valid_local_model_intent_enters_normal_candidate_and_ranking_pipeline() -> DatabaseResult<()>
+    {
+        let repository = seeded_repository_with_candidate(
+            "detected-preview",
+            "Preview",
+            Some("macos-preview"),
+            "pdf.merge",
+            0.85,
+        )?;
+        let provider = ReadyLocalModelProvider {
+            capability_id: Some("pdf.merge".to_string()),
+            confidence: 0.88,
+        };
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "combine documents",
+            &provider,
+        )?;
+
+        assert_eq!(result.intent.method, LOCAL_MODEL_INTENT_METHOD);
+        assert_eq!(result.intent.capability_id.as_deref(), Some("pdf.merge"));
+        assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
+        assert_eq!(
+            result.recommendations[0].candidate.detected_application.id,
+            "detected-preview"
+        );
+        assert!(result.recommendations[0].ranking_score > 0.0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn local_model_does_not_make_unbacked_candidate_eligible() -> DatabaseResult<()> {
+        let repository = seeded_repository_with_candidate(
+            "detected-preview",
+            "Preview",
+            Some("macos-preview"),
+            "pdf.merge",
+            0.85,
+        )?;
+        let provider = ReadyLocalModelProvider {
+            capability_id: Some("video.compress".to_string()),
+            confidence: 0.91,
+        };
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "make this file smaller",
+            &provider,
+        )?;
+
+        assert_eq!(result.intent.method, LOCAL_MODEL_INTENT_METHOD);
+        assert_eq!(
+            result.intent.capability_id.as_deref(),
+            Some("video.compress")
+        );
+        assert_eq!(result.status, RecommendationPipelineStatus::NoCandidates);
+        assert_eq!(result.candidate_count, 0);
+        assert!(result.recommendations.is_empty());
+
+        Ok(())
+    }
+
+    #[ignore = "requires a running local Ollama service and an installed evaluated model"]
+    #[test]
+    fn real_ollama_recommendation_pipeline_smoke() -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        let provider = OllamaProvider::default();
+        let status = local_model_intent::local_model_runtime_status(&repository, &provider)?;
+
+        if !status.available {
+            eprintln!("real Ollama pipeline smoke skipped: Ollama is not available");
+            return Ok(());
+        }
+
+        let selected_model = status
+            .selected_model
+            .clone()
+            .unwrap_or_else(|| RECOMMENDED_LOCAL_INTENT_MODEL_ID.to_string());
+        let selected_model_available = status.models.iter().any(|model| {
+            model.compatible && (model.model == selected_model || model.name == selected_model)
+        });
+
+        if !selected_model_available {
+            eprintln!(
+                "real Ollama pipeline smoke skipped: evaluated model '{selected_model}' is not installed"
+            );
+            return Ok(());
+        }
+
+        repository.upsert_application_setting(LOCAL_MODEL_SELECTED_SETTING_KEY, &selected_model)?;
+
+        let mut local_model_results = 0;
+        for query in [
+            "record my screen",
+            "merge several pdf files",
+            "compress this video",
+            "extract text from image",
+            "потрібно записати екран",
+            "створити архів",
+            "витягнути текст із фото",
+            "What should I cook tonight?",
+        ] {
+            let result = get_recommendations_for_query(&repository, PLATFORM, query)?;
+            eprintln!(
+                "real Ollama pipeline smoke query='{query}' method={} status={:?} intent={:?} confidence={:.3}",
+                result.intent.method,
+                result.status,
+                result.intent.capability_id,
+                result.intent.confidence
+            );
+
+            if result.intent.method == LOCAL_MODEL_INTENT_METHOD {
+                local_model_results += 1;
+            }
+        }
+
+        assert!(
+            local_model_results > 0,
+            "at least one representative query should complete through the real local model"
+        );
 
         Ok(())
     }
@@ -532,11 +680,20 @@ mod tests {
             "What should I cook tonight?",
             "extract text from image",
         ] {
-            match get_recommendations_for_query(&repository, PLATFORM, query) {
+            match run_pipeline(&repository, query) {
                 Ok(result) => eprintln!("{}", pipeline_smoke_summary(query, &result)),
                 Err(error) => eprintln!("pipeline smoke '{query}' failed: {error}"),
             }
         }
+    }
+
+    fn run_pipeline(
+        repository: &Repository,
+        query: &str,
+    ) -> RecommendationPipelineResultValue<RecommendationPipelineResult> {
+        let provider = UnavailableLocalModelProvider;
+
+        get_recommendations_for_query_with_provider(repository, PLATFORM, query, &provider)
     }
 
     fn seeded_repository() -> DatabaseResult<Repository> {
@@ -622,6 +779,95 @@ mod tests {
             confidence,
             inference_method: "curated".to_string(),
             collected_at: "2026-08-09 12:00:00".to_string(),
+        }
+    }
+
+    struct UnavailableLocalModelProvider;
+
+    impl LocalModelProvider for UnavailableLocalModelProvider {
+        fn status(&self) -> LocalModelProviderResult<LocalModelProviderStatus> {
+            Err(LocalModelProviderError::Unavailable {
+                message: "Ollama is not running".to_string(),
+            })
+        }
+
+        fn list_models(&self) -> LocalModelProviderResult<Vec<LocalModelInfo>> {
+            self.status().map(|status| status.models)
+        }
+
+        fn classify(
+            &self,
+            _request: LocalModelClassificationRequest,
+        ) -> LocalModelProviderResult<LocalModelClassification> {
+            Err(LocalModelProviderError::Unavailable {
+                message: "Ollama is not running".to_string(),
+            })
+        }
+
+        fn pull_model(
+            &self,
+            model_id: &str,
+        ) -> LocalModelProviderResult<crate::local_model_intent::LocalModelPullResult> {
+            Ok(crate::local_model_intent::LocalModelPullResult {
+                model_id: model_id.to_string(),
+                status: "unused".to_string(),
+            })
+        }
+    }
+
+    struct ReadyLocalModelProvider {
+        capability_id: Option<String>,
+        confidence: f64,
+    }
+
+    impl LocalModelProvider for ReadyLocalModelProvider {
+        fn status(&self) -> LocalModelProviderResult<LocalModelProviderStatus> {
+            Ok(LocalModelProviderStatus {
+                provider: OLLAMA_PROVIDER_NAME.to_string(),
+                available: true,
+                models: vec![LocalModelInfo {
+                    name: RECOMMENDED_LOCAL_INTENT_MODEL_ID.to_string(),
+                    model: RECOMMENDED_LOCAL_INTENT_MODEL_ID.to_string(),
+                    modified_at: None,
+                    size_bytes: Some(523_000_000),
+                    digest: Some("fixture".to_string()),
+                    family: Some("qwen3".to_string()),
+                    parameter_size: Some("752M".to_string()),
+                    quantization_level: Some("Q4_K_M".to_string()),
+                    evaluated: true,
+                    compatible: true,
+                    recommended: true,
+                    selected: true,
+                }],
+                version: Some("0.23.3-rc1".to_string()),
+            })
+        }
+
+        fn list_models(&self) -> LocalModelProviderResult<Vec<LocalModelInfo>> {
+            self.status().map(|status| status.models)
+        }
+
+        fn classify(
+            &self,
+            _request: LocalModelClassificationRequest,
+        ) -> LocalModelProviderResult<LocalModelClassification> {
+            Ok(LocalModelClassification {
+                capability_id: self.capability_id.clone(),
+                confidence: self.confidence,
+                alternatives: Vec::new(),
+                raw_response: "{}".to_string(),
+                metrics: None,
+            })
+        }
+
+        fn pull_model(
+            &self,
+            model_id: &str,
+        ) -> LocalModelProviderResult<crate::local_model_intent::LocalModelPullResult> {
+            Ok(crate::local_model_intent::LocalModelPullResult {
+                model_id: model_id.to_string(),
+                status: "unused".to_string(),
+            })
         }
     }
 

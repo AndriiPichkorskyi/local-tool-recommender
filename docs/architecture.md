@@ -71,10 +71,10 @@ Target MVP pipeline:
 User Query -> Normalization   |
                 |             |
                 v             |
-         Keyword Baseline     |
+   Local Model Intent Engine  |
                 |             |
                 v             |
-    Lightweight Local Model   |
+        Keyword Fallback      |
                 |             |
                 v             |
             Capability -------+
@@ -106,11 +106,12 @@ Current status of that target:
   layer, metadata/documentation/evidence persistence schema, macOS local
   metadata/documentation collection, deterministic capability evidence
   resolution, candidate resolution, deterministic ranking, deterministic
-  recommendation explanation generation, SQLite-backed scan caching, and seed
-  catalog data.
+  recommendation explanation generation, SQLite-backed scan caching, Ollama
+  local-model intent provider integration with keyword fallback, selected-model
+  persistence, and seed catalog data.
 - Planned: system-tool discovery, richer alias data if needed, Windows/Linux
-  metadata collectors, local-model evidence inference, intent detection,
-  application launching, and optional screen OCR.
+  metadata collectors, local-model evidence inference, application launching,
+  and optional screen OCR.
 
 ## 2. Frontend / Backend Boundary
 
@@ -140,6 +141,10 @@ Current implementation:
 - React calls Tauri through `src/services/tauri.ts`.
 - Frontend IPC response types live in `src/types/ipc.ts`, and the visible
   recommendation results UI consumes the backend pipeline result types directly.
+- The optional Local AI setup/status strip also uses typed IPC. It reads
+  backend provider state, can select an already-installed evaluated model, and
+  can explicitly start an Ollama model pull. It does not perform HTTP calls to
+  Ollama directly from React.
 - Tauri commands live in `src-tauri/src/commands/mod.rs`.
 - Database access is encapsulated in `src-tauri/src/database`.
 - Device-analysis scan/cache orchestration lives in
@@ -476,7 +481,7 @@ Current implementation:
 
 ## 8. Intent Detection Architecture
 
-Planned hybrid MVP flow:
+Implemented hybrid MVP flow:
 
 ```text
 Natural-language query
@@ -485,10 +490,13 @@ Natural-language query
 Normalization
         |
         v
-Keyword / rule baseline
+Local Model Intent Engine
         |
         v
-Lightweight local model
+Validated capability result
+        |
+        v
+Keyword Intent Engine fallback
         |
         v
 Supported capability
@@ -501,7 +509,7 @@ The keyword/rule engine remains:
 - Evaluation comparison.
 - Recovery path if the local model fails or times out.
 
-The lightweight local model is planned for:
+The lightweight local model is used for:
 
 - Ukrainian and English query understanding.
 - Intent classification.
@@ -513,6 +521,8 @@ The local model must only return supported capability IDs. It must not:
 - Launch applications.
 - Execute commands.
 - Be treated as the source of truth for OS/application functionality.
+- Receive detected applications, local paths, metadata, candidate lists,
+  evidence rows, ranking scores, launch targets, or other device-analysis data.
 
 Current implementation:
 
@@ -546,12 +556,68 @@ Current implementation:
   explicit unknown state.
 - The keyword engine does not use a local model, embeddings, vector search,
   fuzzy matching, cloud APIs, or runtime evaluation data.
+- `src-tauri/src/local_model_intent.rs` implements the local-model intent
+  boundary. It defines `LocalModelProvider`, the Ollama-backed provider,
+  evaluated compatible model metadata, selected-model runtime status, structured
+  result validation, keyword fallback orchestration, and an ignored explicit
+  benchmark runner.
+- `OllamaProvider` is the first implemented provider. Ollama-specific endpoint
+  handling, local model listing, model pull, generation request/response
+  parsing, and running-model/memory benchmark access stay inside the provider
+  layer.
+- Future local runtimes should fit behind the same provider concept:
+
+```text
+LocalModelProvider
+├── OllamaProvider        implemented
+└── ManagedGgufProvider   planned, not implemented
+```
+
+- The future `ManagedGgufProvider` may support app-managed GGUF artifacts,
+  direct model downloads, and llama.cpp/local runtime execution. This is not
+  implemented in the current card.
+- Ollama availability is detected from the backend through the local HTTP API,
+  not by assuming that the CLI exists. Provider contact failures are represented
+  as normal unavailable runtime state.
+- Runtime status is exposed as `LocalModelRuntimeStatus` with provider,
+  availability, local models, selected model, readiness, version, evaluated
+  models, recommended model, and optional error text.
+- The centralized evaluated model list currently includes `qwen3:0.6b`,
+  `qwen3:1.7b`, `gemma3:1b`, and `gemma3:270m`. Production local-model intent
+  classification only uses evaluated compatible models.
+- Benchmarking on 2026-08-11 selected `qwen3:1.7b` as the recommended Ollama
+  model because it had the strongest measured Ukrainian, English, and overall
+  accuracy on the 120-query bilingual dataset. The benchmark report lives at
+  `docs/research/local-intent-model-evaluation.md`.
+- Model setup is optional and non-blocking. Application startup does not install
+  Ollama, pull a model, block on AI setup, or prevent keyword intent matching.
+- If Ollama is unavailable, no evaluated model is installed, the selected model
+  is missing, a request times out, the provider fails, the model returns
+  malformed output, the primary capability ID is invalid, or a non-null model
+  match is below the local-model acceptance threshold, the hybrid intent engine
+  falls back to the Keyword Intent Engine.
+- A valid model `null` capability result is an explicit local-model unknown
+  intent, not an error, and does not invent a capability.
+- Intent provenance is preserved through `method`: `keyword` for the baseline,
+  `localModel` for accepted model classifications, and `keywordFallback` when
+  the hybrid engine falls back to keyword classification.
+- Local-model confidence is an uncalibrated model-reported match strength. It
+  must not be presented as a statistical probability. Non-null local-model
+  matches are accepted only when their rounded match strength is at least the
+  same `0.55` threshold used by the keyword engine for known-intent decisions;
+  weaker non-null model guesses fall back to the keyword engine so they do not
+  enter candidate resolution.
+- The selected local model is persisted in SQLite application settings under
+  `local_model.selected_model`. A missing persisted model falls back to keyword
+  behavior and is surfaced in local-model runtime status; it is not pulled
+  automatically.
+- Explicit model downloads use the provider-backed Ollama pull API after user
+  action. The app does not run `ollama pull` as an arbitrary shell command,
+  execute installation scripts, request sudo/admin privileges, or silently
+  install Ollama.
 - The intent evaluation dataset in `evaluation/intent-dataset/queries.json` is
   test-only coverage data. It is loaded only by Rust tests and is not a runtime
   knowledge source.
-- A future lightweight local model may be layered after or alongside the
-  keyword baseline, but its output must still be validated against the fixed
-  capability catalog and must not rank applications.
 - A backend application-level recommendation pipeline translates a raw user
   query into either explained ranked recommendations, an unknown-intent result,
   or a known-intent/no-local-candidates result. The visible `CommandPalette`
@@ -595,7 +661,7 @@ Current implementation:
 - Candidate resolution is implemented in Rust as a deterministic domain module.
 - Input is an already-known capability ID plus the current platform. The
   resolver does not depend on a specific intent source, so the keyword baseline
-  and a future local model can feed it the same capability ID.
+  and local model intent engine can feed it the same validated capability ID.
 - Capability IDs are validated against the SQLite `capabilities` table. Unknown
   IDs return an explicit unknown-capability error and do not create dynamic
   capabilities.
@@ -628,7 +694,7 @@ Current implementation:
 - Deterministic ranking is implemented in Rust as a separate domain module that
   consumes `RecommendationCandidate` values from the Candidate Resolver. It does
   not query arbitrary applications again and is independent from keyword or
-  future local-model intent detection.
+  local-model intent detection.
 - Ranked output is `RankedRecommendation`: the preserved candidate, a
   deterministic `ranking_score`, and structured `RankingFactor` rows with
   factor kind, value, contribution, and source for later explanation.
@@ -710,7 +776,10 @@ Natural Query
 Query Normalization
       |
       v
-Keyword Intent Engine
+Local Model Intent Engine
+      |
+      v
+Keyword fallback when needed
       |
       v
 Candidate Resolver
@@ -733,15 +802,19 @@ Current implementation:
 - Input is the raw natural-language query plus the current platform selected by
   the platform adapter at the Tauri command boundary. The frontend does not
   normalize or classify queries before calling the pipeline.
-- The active intent provider is the deterministic Keyword Intent Engine. The
-  pipeline builds it from the SQLite `capabilities` table and seeded
-  `capability_examples`, then classifies the normalized query.
+- The active intent stage is the hybrid local-model-with-keyword-fallback
+  engine. The pipeline builds the keyword baseline from the SQLite
+  `capabilities` table and seeded `capability_examples`, reads local model
+  runtime status from the provider boundary, and attempts the selected
+  evaluated local model before falling back to keyword classification when the
+  model path is unavailable or invalid.
 - The production pipeline does not load
   `evaluation/intent-dataset/queries.json`; that dataset remains test/evaluation
   data only.
-- The pipeline boundary is intentionally independent from `method = keyword` so
-  a future local-model or hybrid intent provider can replace or wrap the intent
-  stage without changing the Candidate Resolver or Ranking Engine.
+- The pipeline boundary is intentionally independent from a specific provider.
+  Ollama HTTP calls live in `OllamaProvider`; the Candidate Resolver, Ranking
+  Engine, and Explanation Generator consume only validated capability IDs and do
+  not know which intent provider produced them.
 - Output is `RecommendationPipelineResult`, containing the original query,
   normalized query text, detected query language, normalized tokens, full
   `IntentClassification`, status, candidate count, and explained ranked
@@ -754,7 +827,7 @@ Current implementation:
   explanation reasons.
 - `unknownIntent` is a normal non-error outcome. The Candidate Resolver and
   Ranking Engine are not called, no capability is invented, and normalization
-  plus keyword intent metadata are still returned.
+  plus intent metadata are still returned.
 - `noCandidates` is a normal non-error outcome. The capability is preserved, but
   the Candidate Resolver found no detected local applications with persisted
   supporting evidence. The pipeline does not return curated-only applications,
@@ -764,8 +837,9 @@ Current implementation:
   as application exceptions.
 - `get_recommendations_for_query` is the typed read-only Tauri command for the
   complete flow. It does not expose internal database operations, launch tools,
-  call an LLM, use fuzzy matching, search the web, install software, store query
-  history, or learn user preferences.
+  search the web, install software, store query history, or learn user
+  preferences. Local model inference, when ready, is limited to the local
+  Ollama provider and intent classification only.
 - `src/services/tauri.ts` exposes a typed `getRecommendationsForQuery` wrapper,
   and `src/types/ipc.ts` contains the corresponding TypeScript result models.
 - The visible `CommandPalette` displays the full pipeline result states:
@@ -882,7 +956,7 @@ Current implementation:
 ## 14. Current SQLite Tables
 
 The current schema is defined in `src-tauri/src/database/schema.rs` with schema
-version `6`.
+version `7`.
 
 ### `schema_migrations`
 
@@ -1113,6 +1187,21 @@ Responsibility:
   cache can be reused or a full scan is required.
 - Is not scan history; there is only one row per platform.
 
+### `application_settings`
+
+Columns:
+
+- `key TEXT PRIMARY KEY`
+- `value TEXT NOT NULL`
+- `updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP`
+
+Responsibility:
+
+- Stores small backend-owned application settings.
+- Currently stores the selected evaluated local intent model under
+  `local_model.selected_model`.
+- Does not store query history, feedback history, or model artifacts.
+
 Current seed data:
 
 - 12 capabilities.
@@ -1124,6 +1213,7 @@ Current seed data:
 - 0 seeded application metadata records.
 - 0 seeded documentation source records.
 - 0 seeded capability evidence records.
+- 0 seeded application settings.
 
 Current runtime database location:
 
@@ -1169,7 +1259,7 @@ out of scope for the current MVP foundation.
 | Deterministic capability resolver        | Implemented                                   |
 | Query normalization                      | Implemented                                   |
 | Keyword intent baseline                  | Implemented                                   |
-| Lightweight local model                  | Planned                                       |
+| Lightweight local model                  | Implemented with Ollama provider + fallback   |
 | Candidate resolver                       | Implemented                                   |
 | Deterministic ranking                    | Implemented                                   |
 | Recommendation explanation generation    | Implemented in backend/IPC pipeline           |
@@ -1189,6 +1279,9 @@ Frontend:
   for real persisted device-analysis results.
 - `src/features/diagnostics/diagnosticFilter.ts`: simple client-side filter for
   already-loaded diagnostic application records.
+- `src/features/local-model/LocalModelStatusPanel.tsx`: compact optional Local
+  AI status/setup strip for Ollama availability, evaluated model selection, and
+  explicit recommended-model download.
 - `src/components/ui`: reusable `Button`, `Input`, and `Spinner`.
 - `src/components/states`: reusable loading, empty/no-results, and error
   states.
@@ -1208,13 +1301,17 @@ Rust/Tauri:
 - `src-tauri/src/application_matching.rs`: platform-independent deterministic
   matching between discovered applications and curated catalog records.
 - `src-tauri/src/query_normalization.rs`: deterministic user-query
-  normalization for future intent detection, including Unicode normalization,
+  normalization for intent detection, including Unicode normalization,
   conservative punctuation cleanup, language detection, and English token
   stemming.
 - `src-tauri/src/keyword_intent_engine.rs`: deterministic keyword/rule baseline
   that consumes `NormalizedQuery`, validates rule/example capability IDs against
   the catalog, scores seeded examples plus explicit English/Ukrainian rules, and
   returns matched or unknown intent results with alternatives and match details.
+- `src-tauri/src/local_model_intent.rs`: local intent model provider boundary,
+  Ollama provider, evaluated model list, selected-model status/persistence
+  helpers, structured output validation, keyword fallback orchestration, and
+  ignored real-model benchmark and pipeline smoke runners.
 - `src-tauri/src/application_evidence_collection.rs`: service that collects
   metadata and local documentation for persisted detected applications and
   stores it through the repository layer.
@@ -1234,9 +1331,10 @@ Rust/Tauri:
   persisted evidence into structured English/Ukrainian reason rows without
   changing ranking semantics.
 - `src-tauri/src/recommendation_pipeline.rs`: application-level orchestration
-  service that accepts a raw query, normalizes it, runs the Keyword Intent
-  Engine, resolves detected local candidates, ranks them, generates structured
-  explanations, and returns an explicit structured pipeline status.
+  service that accepts a raw query, normalizes it, runs the hybrid
+  local-model-with-keyword-fallback intent stage, resolves detected local
+  candidates, ranks them, generates structured explanations, and returns an
+  explicit structured pipeline status.
 - `src-tauri/src/device_analysis.rs`: cache-aware orchestration for scanning,
   matching, metadata/documentation collection, capability resolution, scan-state
   updates, and manual force refresh.
@@ -1290,11 +1388,22 @@ Implemented Tauri commands:
   factors. The command is read-only and does not launch, infer, fuzzy-match, use
   an LLM, or fabricate candidates.
 - `get_recommendations_for_query`: accepts one raw natural-language query,
-  normalizes it, classifies it with the Keyword Intent Engine, resolves detected
-  local candidates, ranks them, generates deterministic structured explanation
-  reasons, and returns a structured `RecommendationPipelineResult`. Unknown
-  intent and known intent with no local candidates are explicit non-error result
-  statuses and do not fabricate recommendation explanations.
+  normalizes it, attempts local-model intent classification through the provider
+  boundary, falls back to the Keyword Intent Engine when needed, resolves
+  detected local candidates, ranks them, generates deterministic structured
+  explanation reasons, and returns a structured `RecommendationPipelineResult`.
+  Unknown intent and known intent with no local candidates are explicit
+  non-error result statuses and do not fabricate recommendation explanations.
+- `get_local_model_runtime_status`: reads optional Local AI provider state from
+  the backend, including Ollama availability, local model list, evaluated
+  compatibility, selected/recommended model, readiness, version, and non-fatal
+  error text.
+- `select_local_intent_model`: persists an already-installed evaluated model as
+  the selected local intent model. It validates the model through the provider
+  and does not download anything.
+- `pull_local_intent_model`: explicitly pulls an evaluated model through the
+  Ollama provider API after user action, then persists it as selected when the
+  pull succeeds. It is not called during application startup.
 
 There are no runtime Tauri commands reserved for fixture data.
 
@@ -1326,6 +1435,15 @@ Current SQLite-backed data available to frontend through IPC:
   status, candidate count, and explained ranked recommendations where
   available. Explanation reasons are generated in Rust from persisted evidence
   and positive ranking factors, not duplicated in React.
+- Local model runtime status derived from the backend provider boundary and the
+  selected-model application setting. React can display optional setup state and
+  request explicit model selection or pull; it does not discover models by
+  scanning the filesystem and does not call Ollama directly.
+- Local model prompts receive only query text, normalized query data, detected
+  query language, and supported capability records from the catalog. They do
+  not receive detected applications, application paths, metadata,
+  documentation/evidence rows, candidate lists, ranking factors, launch targets,
+  or other device-analysis details.
 
 There is no second hardcoded backend catalog or recommendation fixture in the
 runtime React UI.

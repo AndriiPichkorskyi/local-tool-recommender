@@ -9,6 +9,7 @@ mod device_analysis;
 #[cfg(test)]
 mod intent_evaluation_dataset;
 pub mod keyword_intent_engine;
+mod local_model_intent;
 pub mod platform;
 pub mod query_normalization;
 mod recommendation_explanation;
@@ -63,7 +64,10 @@ pub fn run() {
             commands::force_device_analysis_rescan,
             commands::resolve_recommendation_candidates,
             commands::rank_recommendations_for_capability,
-            commands::get_recommendations_for_query
+            commands::get_recommendations_for_query,
+            commands::get_local_model_runtime_status,
+            commands::select_local_intent_model,
+            commands::pull_local_intent_model
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -7,6 +7,7 @@ import Input from "../../components/ui/Input";
 import { formatTauriError, getRecommendationsForQuery } from "../../services/tauri";
 import type { RecommendationPipelineResult } from "../../types/ipc";
 import ScanDiagnosticsPanel from "../diagnostics/ScanDiagnosticsPanel";
+import LocalModelStatusPanel from "../local-model/LocalModelStatusPanel";
 import RecommendationList from "../recommendations/RecommendationList";
 import {
   capabilityLabel,
@@ -146,6 +147,8 @@ export default function CommandPalette() {
       </form>
 
       <div className="command-palette__body">{renderBody()}</div>
+
+      <LocalModelStatusPanel />
 
       <ScanDiagnosticsPanel />
     </section>

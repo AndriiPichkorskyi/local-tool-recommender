@@ -181,7 +181,8 @@ export type ExplainedRecommendation = RankedRecommendation & {
 
 export type IntentClassificationStatus = "matched" | "unknown";
 
-export type IntentMatchKind = "exactExample" | "phrase" | "tokenSet" | "exampleOverlap";
+export type IntentMatchKind =
+  "exactExample" | "phrase" | "tokenSet" | "exampleOverlap" | "localModel";
 
 export type IntentAlternative = {
   capabilityId: string;
@@ -215,4 +216,43 @@ export type RecommendationPipelineResult = {
   recommendations: ExplainedRecommendation[];
   status: RecommendationPipelineStatus;
   tokens: string[];
+};
+
+export type EvaluatedLocalModel = {
+  displayName: string;
+  id: string;
+  license: string;
+  parameterSize: string;
+  provider: string;
+  quantization: string;
+  recommended: boolean;
+  sizeLabel: string;
+  sourceUrl: string;
+};
+
+export type LocalModelInfo = {
+  compatible: boolean;
+  digest: string | null;
+  evaluated: boolean;
+  family: string | null;
+  model: string;
+  modifiedAt: string | null;
+  name: string;
+  parameterSize: string | null;
+  quantizationLevel: string | null;
+  recommended: boolean;
+  selected: boolean;
+  sizeBytes: number | null;
+};
+
+export type LocalModelRuntimeStatus = {
+  available: boolean;
+  error: string | null;
+  evaluatedModels: EvaluatedLocalModel[];
+  models: LocalModelInfo[];
+  provider: string;
+  ready: boolean;
+  recommendedModel: EvaluatedLocalModel;
+  selectedModel: string | null;
+  version: string | null;
 };
