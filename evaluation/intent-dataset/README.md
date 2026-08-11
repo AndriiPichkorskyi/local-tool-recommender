@@ -28,3 +28,16 @@ instructions.
 Use this dataset for offline evaluation of future keyword and local-model intent
 detectors. Do not make production intent detection depend on this file, and do
 not copy exact dataset strings into keyword rules.
+
+## Scope
+
+This fixture intentionally remains the original positive supported-intent set:
+
+- 120 supported in-domain queries.
+- 60 English and 60 Ukrainian queries.
+- 10 queries for each of the 12 seeded MVP capabilities.
+
+It does not evaluate out-of-domain rejection, ambiguous queries, dynamically
+discovered capabilities, application evidence, recommendation ranking,
+explanation quality, launch behavior, or generalization beyond the seeded
+capability subset.

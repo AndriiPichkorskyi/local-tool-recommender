@@ -1,0 +1,294 @@
+[
+  {
+    "id": "rec-macos-screen-capture-system-tool",
+    "platform": "macos",
+    "query": "take a screenshot",
+    "capabilityId": "screen.capture",
+    "catalogApplications": [
+      {
+        "id": "macos-screenshot",
+        "identifier": "com.apple.screenshot.launcher",
+        "name": "Screenshot",
+        "platform": "macos",
+        "isSystem": true,
+        "isFree": true,
+        "isLocal": true
+      },
+      {
+        "id": "third-party-capture",
+        "identifier": "com.example.capture",
+        "name": "Capture Tool",
+        "platform": "macos",
+        "isSystem": false,
+        "isFree": true,
+        "isLocal": true
+      }
+    ],
+    "detectedApplications": [
+      {
+        "id": "detected-screenshot",
+        "applicationId": "macos-screenshot",
+        "identifier": "com.apple.screenshot.launcher",
+        "matchMethod": "identifier",
+        "name": "Screenshot",
+        "path": "/System/Applications/Utilities/Screenshot.app",
+        "version": null,
+        "platform": "macos"
+      },
+      {
+        "id": "detected-capture-tool",
+        "applicationId": "third-party-capture",
+        "identifier": "com.example.capture",
+        "matchMethod": "identifier",
+        "name": "Capture Tool",
+        "path": "/Applications/Capture Tool.app",
+        "version": "1.0",
+        "platform": "macos"
+      }
+    ],
+    "capabilityEvidence": [
+      {
+        "id": "evidence-screenshot-capture",
+        "detectedApplicationId": "detected-screenshot",
+        "capabilityId": "screen.capture",
+        "sourceType": "curated_catalog",
+        "sourceReference": "application_capabilities:macos-screenshot:screen.capture",
+        "evidenceText": "Seeded catalog confirms Screenshot can capture the screen.",
+        "confidence": 0.95,
+        "inferenceMethod": "curated"
+      },
+      {
+        "id": "evidence-capture-tool-capture",
+        "detectedApplicationId": "detected-capture-tool",
+        "capabilityId": "screen.capture",
+        "sourceType": "local_html",
+        "sourceReference": "capture-tool-help.html",
+        "evidenceText": "Local documentation says Capture Tool saves screenshots.",
+        "confidence": 0.82,
+        "inferenceMethod": "documentation_rule"
+      }
+    ],
+    "expectedAcceptableApplicationIds": ["detected-screenshot", "detected-capture-tool"],
+    "expectedPrimaryApplicationIds": ["detected-screenshot"],
+    "notes": "System/free/local catalog factors should make Screenshot the expected primary result."
+  },
+  {
+    "id": "rec-macos-pdf-merge-platform-filter",
+    "platform": "macos",
+    "query": "merge pdf files",
+    "capabilityId": "pdf.merge",
+    "catalogApplications": [
+      {
+        "id": "macos-preview",
+        "identifier": "com.apple.Preview",
+        "name": "Preview",
+        "platform": "macos",
+        "isSystem": true,
+        "isFree": true,
+        "isLocal": true
+      },
+      {
+        "id": "windows-pdf-tool",
+        "identifier": null,
+        "name": "Windows PDF Tool",
+        "platform": "windows",
+        "isSystem": false,
+        "isFree": true,
+        "isLocal": true
+      }
+    ],
+    "detectedApplications": [
+      {
+        "id": "detected-preview",
+        "applicationId": "macos-preview",
+        "identifier": "com.apple.Preview",
+        "matchMethod": "identifier",
+        "name": "Preview",
+        "path": "/System/Applications/Preview.app",
+        "version": null,
+        "platform": "macos"
+      },
+      {
+        "id": "detected-windows-pdf-tool",
+        "applicationId": "windows-pdf-tool",
+        "identifier": null,
+        "matchMethod": "identifier",
+        "name": "Windows PDF Tool",
+        "path": "C:\\Program Files\\Windows PDF Tool\\tool.exe",
+        "version": "2.0",
+        "platform": "windows"
+      }
+    ],
+    "capabilityEvidence": [
+      {
+        "id": "evidence-preview-merge",
+        "detectedApplicationId": "detected-preview",
+        "capabilityId": "pdf.merge",
+        "sourceType": "curated_catalog",
+        "sourceReference": "application_capabilities:macos-preview:pdf.merge",
+        "evidenceText": "Seeded catalog confirms Preview can merge PDFs.",
+        "confidence": 0.88,
+        "inferenceMethod": "curated"
+      },
+      {
+        "id": "evidence-windows-pdf-tool-merge",
+        "detectedApplicationId": "detected-windows-pdf-tool",
+        "capabilityId": "pdf.merge",
+        "sourceType": "local_html",
+        "sourceReference": "windows-pdf-tool-help.html",
+        "evidenceText": "Fixture Windows tool documentation says it can merge PDFs.",
+        "confidence": 0.95,
+        "inferenceMethod": "documentation_rule"
+      }
+    ],
+    "expectedAcceptableApplicationIds": ["detected-preview"],
+    "expectedPrimaryApplicationIds": ["detected-preview"],
+    "notes": "The Windows candidate has stronger evidence but must be filtered out for a macOS scenario."
+  },
+  {
+    "id": "rec-macos-video-compress-evidence-strength",
+    "platform": "macos",
+    "query": "compress this video",
+    "capabilityId": "video.compress",
+    "catalogApplications": [
+      {
+        "id": "handbrake",
+        "identifier": "fr.handbrake.HandBrake",
+        "name": "HandBrake",
+        "platform": "macos",
+        "isSystem": false,
+        "isFree": true,
+        "isLocal": true
+      },
+      {
+        "id": "generic-video-tool",
+        "identifier": "com.example.video",
+        "name": "Generic Video Tool",
+        "platform": "macos",
+        "isSystem": false,
+        "isFree": true,
+        "isLocal": true
+      }
+    ],
+    "detectedApplications": [
+      {
+        "id": "detected-handbrake",
+        "applicationId": "handbrake",
+        "identifier": "fr.handbrake.HandBrake",
+        "matchMethod": "identifier",
+        "name": "HandBrake",
+        "path": "/Applications/HandBrake.app",
+        "version": "1.9",
+        "platform": "macos"
+      },
+      {
+        "id": "detected-generic-video-tool",
+        "applicationId": "generic-video-tool",
+        "identifier": "com.example.video",
+        "matchMethod": "identifier",
+        "name": "Generic Video Tool",
+        "path": "/Applications/Generic Video Tool.app",
+        "version": "3.1",
+        "platform": "macos"
+      }
+    ],
+    "capabilityEvidence": [
+      {
+        "id": "evidence-handbrake-video-compress",
+        "detectedApplicationId": "detected-handbrake",
+        "capabilityId": "video.compress",
+        "sourceType": "local_html",
+        "sourceReference": "handbrake-help.html",
+        "evidenceText": "Local documentation says HandBrake can reduce video file size.",
+        "confidence": 0.92,
+        "inferenceMethod": "documentation_rule"
+      },
+      {
+        "id": "evidence-generic-video-compress",
+        "detectedApplicationId": "detected-generic-video-tool",
+        "capabilityId": "video.compress",
+        "sourceType": "metadata",
+        "sourceReference": "generic-video-tool-services",
+        "evidenceText": "Metadata suggests a video compression service.",
+        "confidence": 0.7,
+        "inferenceMethod": "metadata_rule"
+      }
+    ],
+    "expectedAcceptableApplicationIds": ["detected-handbrake", "detected-generic-video-tool"],
+    "expectedPrimaryApplicationIds": ["detected-handbrake"],
+    "notes": "The expected primary result is driven by stronger evidence."
+  },
+  {
+    "id": "rec-macos-archive-multiple-acceptable",
+    "platform": "macos",
+    "query": "create a zip archive",
+    "capabilityId": "files.archive",
+    "catalogApplications": [
+      {
+        "id": "macos-archive-utility",
+        "identifier": "com.apple.archiveutility",
+        "name": "Archive Utility",
+        "platform": "macos",
+        "isSystem": true,
+        "isFree": true,
+        "isLocal": true
+      },
+      {
+        "id": "keka",
+        "identifier": "com.aone.keka",
+        "name": "Keka",
+        "platform": "macos",
+        "isSystem": false,
+        "isFree": true,
+        "isLocal": true
+      }
+    ],
+    "detectedApplications": [
+      {
+        "id": "detected-archive-utility",
+        "applicationId": "macos-archive-utility",
+        "identifier": "com.apple.archiveutility",
+        "matchMethod": "identifier",
+        "name": "Archive Utility",
+        "path": "/System/Library/CoreServices/Applications/Archive Utility.app",
+        "version": null,
+        "platform": "macos"
+      },
+      {
+        "id": "detected-keka",
+        "applicationId": "keka",
+        "identifier": "com.aone.keka",
+        "matchMethod": "identifier",
+        "name": "Keka",
+        "path": "/Applications/Keka.app",
+        "version": "1.4",
+        "platform": "macos"
+      }
+    ],
+    "capabilityEvidence": [
+      {
+        "id": "evidence-archive-utility-archive",
+        "detectedApplicationId": "detected-archive-utility",
+        "capabilityId": "files.archive",
+        "sourceType": "curated_catalog",
+        "sourceReference": "application_capabilities:macos-archive-utility:files.archive",
+        "evidenceText": "Seeded catalog confirms Archive Utility can create archives.",
+        "confidence": 0.9,
+        "inferenceMethod": "curated"
+      },
+      {
+        "id": "evidence-keka-archive",
+        "detectedApplicationId": "detected-keka",
+        "capabilityId": "files.archive",
+        "sourceType": "local_html",
+        "sourceReference": "keka-help.html",
+        "evidenceText": "Local documentation says Keka can create compressed archives.",
+        "confidence": 0.88,
+        "inferenceMethod": "documentation_rule"
+      }
+    ],
+    "expectedAcceptableApplicationIds": ["detected-archive-utility", "detected-keka"],
+    "expectedPrimaryApplicationIds": ["detected-archive-utility"],
+    "notes": "Multiple tools are acceptable, but the system tool is expected first with current ranking factors."
+  }
+]

@@ -8,6 +8,8 @@ mod database;
 mod detected_application_sync;
 mod device_analysis;
 #[cfg(test)]
+mod evaluation_methodology;
+#[cfg(test)]
 mod intent_evaluation_dataset;
 pub mod keyword_intent_engine;
 mod local_model_intent;

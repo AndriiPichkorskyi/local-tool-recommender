@@ -710,6 +710,15 @@ LocalModelProvider
   test-only coverage data. It is loaded only by Rust tests and is not a runtime
   knowledge source. Removing it from a production build does not change runtime
   recommendations.
+- `docs/research/evaluation-methodology.md` defines the current evaluation
+  methodology and keeps positive supported-intent, OOD, ambiguous, dynamic
+  capability, and recommendation fixtures separate. These fixtures are
+  evaluation-only and are not prompt examples, keyword rules, runtime
+  capabilities, embeddings, detected applications, or recommendation data.
+- Ordinary checks validate fixture schemas, metric formulas, and frozen
+  recommendation scenarios deterministically. They must not call real local
+  models, run the full 120-query set through an LLM, download models, or score
+  recommendations from a developer's live device state.
 - A backend application-level recommendation pipeline translates a raw user
   query into either explained ranked recommendations, an unknown-intent result,
   or a known-intent/no-local-candidates result. The visible `CommandPalette`
@@ -1519,6 +1528,10 @@ Rust/Tauri:
   local-model-with-keyword-fallback intent stage, resolves detected local
   candidates, ranks them, generates structured explanations, and returns an
   explicit structured pipeline status.
+- `src-tauri/src/evaluation_methodology.rs`: test-only validation for
+  evaluation fixture schemas, metric formulas, small keyword smoke coverage,
+  and frozen recommendation scenarios. It is compiled only for Rust tests and
+  does not affect runtime behavior.
 - `src-tauri/src/device_analysis.rs`: cache-aware orchestration for scanning,
   matching, metadata/documentation collection, capability resolution, scan-state
   updates, and manual force refresh.

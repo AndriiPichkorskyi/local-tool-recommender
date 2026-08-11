@@ -1,0 +1,65 @@
+[
+  {
+    "id": "dynamic-doc-database-backup",
+    "platform": "macos",
+    "applicationName": "Fixture Database Admin",
+    "documentationSources": [
+      {
+        "id": "docs-database-backup",
+        "sourceType": "local_html",
+        "sourceReference": "fixtures/database-admin/backup.html",
+        "title": "Backup Dialog",
+        "text": "The Backup dialog creates a backup of a database or selected database object in plain-text or archive format."
+      }
+    ],
+    "expectedProposal": {
+      "nameContains": ["backup"],
+      "expectedOrigin": "discovered",
+      "expectedEvidenceSourceId": "docs-database-backup"
+    },
+    "representativeQueries": ["backup a postgres database", "create a database backup"],
+    "unrelatedQueries": ["What should I cook tonight?"],
+    "notes": "A documentation-backed capability may be created when no seeded equivalent exists."
+  },
+  {
+    "id": "dynamic-doc-image-text-reuses-ocr",
+    "platform": "macos",
+    "applicationName": "Fixture Image Reader",
+    "documentationSources": [
+      {
+        "id": "docs-image-text",
+        "sourceType": "local_help",
+        "sourceReference": "fixtures/image-reader/help.txt",
+        "title": "Recognize Text",
+        "text": "The app can recognize text in an image and copy the recognized words to the clipboard."
+      }
+    ],
+    "expectedProposal": {
+      "nameContains": ["text", "image"],
+      "expectedCanonicalCapabilityId": "image.ocr",
+      "expectedOrigin": "seeded",
+      "expectedEvidenceSourceId": "docs-image-text"
+    },
+    "representativeQueries": ["extract text from image", "витягнути текст із фото"],
+    "unrelatedQueries": ["book a flight to Warsaw"],
+    "notes": "Equivalent OCR wording should reuse the seeded image.ocr capability."
+  },
+  {
+    "id": "dynamic-doc-no-task-capability",
+    "platform": "macos",
+    "applicationName": "Fixture Notes",
+    "documentationSources": [
+      {
+        "id": "docs-release-notes",
+        "sourceType": "local_html",
+        "sourceReference": "fixtures/notes/release-notes.html",
+        "title": "Release Notes",
+        "text": "Version 1.2 improves startup performance and fixes a drawing issue in the sidebar."
+      }
+    ],
+    "expectedProposal": null,
+    "representativeQueries": [],
+    "unrelatedQueries": ["приготувати воду"],
+    "notes": "A source without explicit user-task capability support should produce no accepted capability."
+  }
+]

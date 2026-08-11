@@ -4,7 +4,10 @@
 > evaluation that selected `qwen3:1.7b` as the MVP generative model. The current
 > production recommendation path has evolved to semantic capability retrieval
 > with optional Qwen shortlist resolution; see
-> `docs/research/dynamic-capability-discovery.md`.
+> `docs/research/dynamic-capability-discovery.md`. For the current repeatable
+> evaluation plan, including OOD, ambiguous, dynamic-capability, and
+> recommendation scenario metrics, see
+> `docs/research/evaluation-methodology.md`.
 
 ## Goal
 
