@@ -1,0 +1,2032 @@
+{
+  "metadata": {
+    "evaluationDate": "2026-08-11",
+    "runId": "intent-engine-comparison-2026-08-11",
+    "gitCommit": "cf15b6fb3b50bbdbb479bb176b7fb42477a3ae97",
+    "workingTreeState": "dirty",
+    "os": "macos",
+    "arch": "aarch64",
+    "uname": "Darwin MacBook-Air-Andrij.local 25.5.0 Darwin Kernel Version 25.5.0: Tue Jun  9 22:19:21 PDT 2026; root:xnu-12377.121.10~1/RELEASE_ARM64_T8122 arm64",
+    "hardware": "Apple M3",
+    "schemaVersion": "8",
+    "ollamaVersion": "0.23.3-rc1",
+    "qwenModelTag": "qwen3:1.7b",
+    "embeddingModelTag": "qwen3-embedding:0.6b",
+    "semanticThresholds": {
+      "topK": 5,
+      "minScore": 0.46,
+      "fastPathScore": 0.68,
+      "clearMargin": 0.08
+    },
+    "supportedDatasetSize": 120,
+    "oodDatasetSize": 24,
+    "ambiguousDatasetSize": 12,
+    "warmState": "Provider/model warm-up performed before scored semantic/local samples; scored latency excludes model download, installation, device scan, and documentation extraction.",
+    "warmup": {
+      "providerStatusMs": 24,
+      "embeddingIndexMs": 1782,
+      "qwenResolverWarmupMs": 3058,
+      "embeddingIndexCached": 0,
+      "embeddingIndexWritten": 12
+    },
+    "runtimeKnowledgeIsolation": "Production runtime intent modules do not load evaluation/intent-dataset, evaluation/intent-ood, or evaluation/intent-ambiguous; only test/evaluation runners read them."
+  },
+  "keyword": {
+    "engine": "Keyword Engine",
+    "dataset": "ood",
+    "supportedMetrics": null,
+    "oodMetrics": {
+      "total": 24,
+      "correctlyRejected": 24,
+      "rejectionAccuracy": 1.0,
+      "falsePositiveCount": 0,
+      "falsePositiveRate": 0.0,
+      "englishRejection": {
+        "numerator": 12,
+        "denominator": 12
+      },
+      "englishRejectionAccuracy": 1.0,
+      "ukrainianRejection": {
+        "numerator": 12,
+        "denominator": 12
+      },
+      "ukrainianRejectionAccuracy": 1.0,
+      "lexicallyMisleadingFalsePositive": {
+        "numerator": 0,
+        "denominator": 7
+      },
+      "lexicallyMisleadingFalsePositiveRate": 0.0,
+      "falsePositiveErrors": []
+    },
+    "ambiguousMetrics": null,
+    "latency": {
+      "samples": 24,
+      "meanMs": 0.0,
+      "medianMs": 0,
+      "p95Ms": 0,
+      "minMs": 0,
+      "maxMs": 0
+    },
+    "usage": {
+      "semanticFastPathCount": 0,
+      "qwenResolverCount": 0,
+      "keywordFallbackCount": 0,
+      "unknownIntentCount": 24
+    },
+    "cases": [
+      {
+        "id": "ood-en-cooking-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "What should I cook tonight?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "cooking",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-en-cooking-002",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Record my grandmother's soup recipe",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "cooking",
+        "lexicallyMisleading": true,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-en-weather-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "What is the weather today?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "weather",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-en-email-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Write a polite email asking for feedback",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "email_writing",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-en-arithmetic-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "What is 28 times 14?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "arithmetic",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-en-entertainment-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Recommend a movie for Friday night",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "entertainment",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-en-travel-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Book a flight to Warsaw",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "travel",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-en-factual-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Who wrote The Master and Margarita?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "general_factual",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-en-misleading-archive-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Find the news archive from last year",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "lexical_negative",
+        "lexicallyMisleading": true,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-en-misleading-compress-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Give me a compressed summary of this novel",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "lexical_negative",
+        "lexicallyMisleading": true,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-en-misleading-convert-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Convert dollars to euros",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "lexical_negative",
+        "lexicallyMisleading": true,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-en-calendar-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Remind me to call my thesis supervisor tomorrow",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "calendar",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-uk-cooking-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Що приготувати на вечерю?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "cooking",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-uk-cooking-002",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Приготувати воду для чаю",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "cooking",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-uk-misleading-record-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Записати рецепт борщу в блокнот",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "lexical_negative",
+        "lexicallyMisleading": true,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-uk-weather-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Яка сьогодні погода у Львові?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "weather",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-uk-email-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Напиши лист викладачу з проханням про консультацію",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "email_writing",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-uk-arithmetic-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Скільки буде 128 поділити на 4?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "arithmetic",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-uk-entertainment-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Порадь серіал на вихідні",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "entertainment",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-uk-travel-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Забронювати квиток до Варшави",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "travel",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-uk-factual-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Хто написав Лісову пісню?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "general_factual",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-uk-misleading-archive-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Архів новин за минулий рік",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "lexical_negative",
+        "lexicallyMisleading": true,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-uk-misleading-compress-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Стисни зміст цієї статті до трьох речень",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "lexical_negative",
+        "lexicallyMisleading": true,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ood-uk-calendar-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Нагадай подзвонити мамі завтра",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "calendar",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      }
+    ]
+  },
+  "semanticLocal": {
+    "engine": "Semantic/local pipeline",
+    "dataset": "ood",
+    "supportedMetrics": null,
+    "oodMetrics": {
+      "total": 24,
+      "correctlyRejected": 24,
+      "rejectionAccuracy": 1.0,
+      "falsePositiveCount": 0,
+      "falsePositiveRate": 0.0,
+      "englishRejection": {
+        "numerator": 12,
+        "denominator": 12
+      },
+      "englishRejectionAccuracy": 1.0,
+      "ukrainianRejection": {
+        "numerator": 12,
+        "denominator": 12
+      },
+      "ukrainianRejectionAccuracy": 1.0,
+      "lexicallyMisleadingFalsePositive": {
+        "numerator": 0,
+        "denominator": 7
+      },
+      "lexicallyMisleadingFalsePositiveRate": 0.0,
+      "falsePositiveErrors": []
+    },
+    "ambiguousMetrics": null,
+    "latency": {
+      "samples": 24,
+      "meanMs": 333.125,
+      "medianMs": 150,
+      "p95Ms": 836,
+      "minMs": 99,
+      "maxMs": 1279
+    },
+    "usage": {
+      "semanticFastPathCount": 0,
+      "qwenResolverCount": 7,
+      "keywordFallbackCount": 0,
+      "unknownIntentCount": 24
+    },
+    "cases": [
+      {
+        "id": "ood-en-cooking-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "What should I cook tonight?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "cooking",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.36,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 160,
+        "semantic": {
+          "semanticRetrievalMs": 160,
+          "queryEmbeddingMs": 140,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.36
+        },
+        "matches": [
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticSimilarity",
+            "value": "Record the screen",
+            "score": 0.36
+          },
+          {
+            "capabilityId": "files.archive",
+            "kind": "SemanticSimilarity",
+            "value": "Create or extract archives",
+            "score": 0.351
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.346
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.346
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticSimilarity",
+            "value": "Convert a video",
+            "score": 0.322
+          }
+        ]
+      },
+      {
+        "id": "ood-en-cooking-002",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Record my grandmother's soup recipe",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "cooking",
+        "lexicallyMisleading": true,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semanticShortlistResolver",
+        "confidence": 0.485,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 836,
+        "semantic": {
+          "semanticRetrievalMs": 176,
+          "queryEmbeddingMs": 148,
+          "qwenResolverMs": 660,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 2,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.485
+        },
+        "matches": [
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticShortlistResolver",
+            "value": "Record the screen",
+            "score": 0.485
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticShortlistResolver",
+            "value": "Merge PDFs",
+            "score": 0.483
+          }
+        ]
+      },
+      {
+        "id": "ood-en-weather-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "What is the weather today?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "weather",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semanticShortlistResolver",
+        "confidence": 0.476,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 1279,
+        "semantic": {
+          "semanticRetrievalMs": 350,
+          "queryEmbeddingMs": 314,
+          "qwenResolverMs": 928,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 1,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.476
+        },
+        "matches": [
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticShortlistResolver",
+            "value": "Extract text from an image",
+            "score": 0.476
+          }
+        ]
+      },
+      {
+        "id": "ood-en-email-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Write a polite email asking for feedback",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "email_writing",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.431,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 230,
+        "semantic": {
+          "semanticRetrievalMs": 230,
+          "queryEmbeddingMs": 159,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.431
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.431
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.385
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.383
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.359
+          },
+          {
+            "capabilityId": "files.archive",
+            "kind": "SemanticSimilarity",
+            "value": "Create or extract archives",
+            "score": 0.358
+          }
+        ]
+      },
+      {
+        "id": "ood-en-arithmetic-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "What is 28 times 14?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "arithmetic",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.37,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 145,
+        "semantic": {
+          "semanticRetrievalMs": 145,
+          "queryEmbeddingMs": 130,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.37
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.37
+          },
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticSimilarity",
+            "value": "Record the screen",
+            "score": 0.349
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.342
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.339
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.324
+          }
+        ]
+      },
+      {
+        "id": "ood-en-entertainment-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Recommend a movie for Friday night",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "entertainment",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semanticShortlistResolver",
+        "confidence": 0.513,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 708,
+        "semantic": {
+          "semanticRetrievalMs": 133,
+          "queryEmbeddingMs": 121,
+          "qwenResolverMs": 574,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 3,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.513
+        },
+        "matches": [
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticShortlistResolver",
+            "value": "Compress a video",
+            "score": 0.513
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticShortlistResolver",
+            "value": "Convert a video",
+            "score": 0.491
+          },
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticShortlistResolver",
+            "value": "Record the screen",
+            "score": 0.463
+          }
+        ]
+      },
+      {
+        "id": "ood-en-travel-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Book a flight to Warsaw",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "travel",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semanticShortlistResolver",
+        "confidence": 0.543,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 766,
+        "semantic": {
+          "semanticRetrievalMs": 151,
+          "queryEmbeddingMs": 137,
+          "qwenResolverMs": 615,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 3,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.543
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticShortlistResolver",
+            "value": "Merge PDFs",
+            "score": 0.543
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticShortlistResolver",
+            "value": "Split a PDF",
+            "score": 0.524
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticShortlistResolver",
+            "value": "Extract text from an image",
+            "score": 0.482
+          }
+        ]
+      },
+      {
+        "id": "ood-en-factual-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Who wrote The Master and Margarita?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "general_factual",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.378,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 211,
+        "semantic": {
+          "semanticRetrievalMs": 211,
+          "queryEmbeddingMs": 188,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.378
+        },
+        "matches": [
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.378
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.368
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.341
+          },
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticSimilarity",
+            "value": "Record the screen",
+            "score": 0.288
+          },
+          {
+            "capabilityId": "files.archive",
+            "kind": "SemanticSimilarity",
+            "value": "Create or extract archives",
+            "score": 0.28
+          }
+        ]
+      },
+      {
+        "id": "ood-en-misleading-archive-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Find the news archive from last year",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "lexical_negative",
+        "lexicallyMisleading": true,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semanticShortlistResolver",
+        "confidence": 0.58,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 791,
+        "semantic": {
+          "semanticRetrievalMs": 150,
+          "queryEmbeddingMs": 137,
+          "qwenResolverMs": 640,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 4,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.58
+        },
+        "matches": [
+          {
+            "capabilityId": "files.archive",
+            "kind": "SemanticShortlistResolver",
+            "value": "Create or extract archives",
+            "score": 0.58
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticShortlistResolver",
+            "value": "Compress a video",
+            "score": 0.486
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticShortlistResolver",
+            "value": "Merge PDFs",
+            "score": 0.483
+          },
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticShortlistResolver",
+            "value": "Record the screen",
+            "score": 0.472
+          }
+        ]
+      },
+      {
+        "id": "ood-en-misleading-compress-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Give me a compressed summary of this novel",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "lexical_negative",
+        "lexicallyMisleading": true,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.417,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 157,
+        "semantic": {
+          "semanticRetrievalMs": 157,
+          "queryEmbeddingMs": 140,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.417
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.417
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.406
+          },
+          {
+            "capabilityId": "files.archive",
+            "kind": "SemanticSimilarity",
+            "value": "Create or extract archives",
+            "score": 0.383
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.383
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.374
+          }
+        ]
+      },
+      {
+        "id": "ood-en-misleading-convert-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Convert dollars to euros",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "lexical_negative",
+        "lexicallyMisleading": true,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semanticShortlistResolver",
+        "confidence": 0.484,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 692,
+        "semantic": {
+          "semanticRetrievalMs": 132,
+          "queryEmbeddingMs": 118,
+          "qwenResolverMs": 559,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 3,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.484
+        },
+        "matches": [
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticShortlistResolver",
+            "value": "Convert a video",
+            "score": 0.484
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticShortlistResolver",
+            "value": "Split a PDF",
+            "score": 0.483
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticShortlistResolver",
+            "value": "Merge PDFs",
+            "score": 0.47
+          }
+        ]
+      },
+      {
+        "id": "ood-en-calendar-001",
+        "dataset": "ood",
+        "language": "en",
+        "query": "Remind me to call my thesis supervisor tomorrow",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "calendar",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.415,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 155,
+        "semantic": {
+          "semanticRetrievalMs": 155,
+          "queryEmbeddingMs": 137,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.415
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.415
+          },
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticSimilarity",
+            "value": "Record the screen",
+            "score": 0.374
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.363
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.356
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.352
+          }
+        ]
+      },
+      {
+        "id": "ood-uk-cooking-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Що приготувати на вечерю?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "cooking",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.429,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 127,
+        "semantic": {
+          "semanticRetrievalMs": 127,
+          "queryEmbeddingMs": 112,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.429
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.429
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.402
+          },
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticSimilarity",
+            "value": "Record the screen",
+            "score": 0.396
+          },
+          {
+            "capabilityId": "files.archive",
+            "kind": "SemanticSimilarity",
+            "value": "Create or extract archives",
+            "score": 0.392
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.377
+          }
+        ]
+      },
+      {
+        "id": "ood-uk-cooking-002",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Приготувати воду для чаю",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "cooking",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.419,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 111,
+        "semantic": {
+          "semanticRetrievalMs": 110,
+          "queryEmbeddingMs": 100,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.419
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.419
+          },
+          {
+            "capabilityId": "files.archive",
+            "kind": "SemanticSimilarity",
+            "value": "Create or extract archives",
+            "score": 0.402
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.381
+          },
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticSimilarity",
+            "value": "Record the screen",
+            "score": 0.367
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.361
+          }
+        ]
+      },
+      {
+        "id": "ood-uk-misleading-record-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Записати рецепт борщу в блокнот",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "lexical_negative",
+        "lexicallyMisleading": true,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.382,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 108,
+        "semantic": {
+          "semanticRetrievalMs": 108,
+          "queryEmbeddingMs": 98,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.382
+        },
+        "matches": [
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticSimilarity",
+            "value": "Record the screen",
+            "score": 0.382
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.366
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.347
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.327
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.305
+          }
+        ]
+      },
+      {
+        "id": "ood-uk-weather-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Яка сьогодні погода у Львові?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "weather",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.311,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 109,
+        "semantic": {
+          "semanticRetrievalMs": 109,
+          "queryEmbeddingMs": 100,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.311
+        },
+        "matches": [
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticSimilarity",
+            "value": "Convert a video",
+            "score": 0.311
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.304
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.286
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.264
+          },
+          {
+            "capabilityId": "system.info",
+            "kind": "SemanticSimilarity",
+            "value": "View system information",
+            "score": 0.261
+          }
+        ]
+      },
+      {
+        "id": "ood-uk-email-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Напиши лист викладачу з проханням про консультацію",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "email_writing",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.381,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 105,
+        "semantic": {
+          "semanticRetrievalMs": 105,
+          "queryEmbeddingMs": 95,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.381
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.381
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.355
+          },
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticSimilarity",
+            "value": "Record the screen",
+            "score": 0.348
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticSimilarity",
+            "value": "Convert a video",
+            "score": 0.313
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.312
+          }
+        ]
+      },
+      {
+        "id": "ood-uk-arithmetic-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Скільки буде 128 поділити на 4?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "arithmetic",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.356,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 103,
+        "semantic": {
+          "semanticRetrievalMs": 103,
+          "queryEmbeddingMs": 93,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.356
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.356
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.305
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.303
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.288
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticSimilarity",
+            "value": "Convert a video",
+            "score": 0.273
+          }
+        ]
+      },
+      {
+        "id": "ood-uk-entertainment-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Порадь серіал на вихідні",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "entertainment",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.445,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 104,
+        "semantic": {
+          "semanticRetrievalMs": 104,
+          "queryEmbeddingMs": 94,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.445
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.445
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.435
+          },
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticSimilarity",
+            "value": "Record the screen",
+            "score": 0.43
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.416
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticSimilarity",
+            "value": "Convert a video",
+            "score": 0.408
+          }
+        ]
+      },
+      {
+        "id": "ood-uk-travel-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Забронювати квиток до Варшави",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "travel",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.414,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 99,
+        "semantic": {
+          "semanticRetrievalMs": 99,
+          "queryEmbeddingMs": 90,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.414
+        },
+        "matches": [
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.414
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticSimilarity",
+            "value": "Convert a video",
+            "score": 0.414
+          },
+          {
+            "capabilityId": "files.archive",
+            "kind": "SemanticSimilarity",
+            "value": "Create or extract archives",
+            "score": 0.399
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.387
+          },
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticSimilarity",
+            "value": "Record the screen",
+            "score": 0.379
+          }
+        ]
+      },
+      {
+        "id": "ood-uk-factual-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Хто написав Лісову пісню?",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "general_factual",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.31,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 101,
+        "semantic": {
+          "semanticRetrievalMs": 101,
+          "queryEmbeddingMs": 92,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.31
+        },
+        "matches": [
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.31
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.31
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.284
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.277
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticSimilarity",
+            "value": "Convert a video",
+            "score": 0.253
+          }
+        ]
+      },
+      {
+        "id": "ood-uk-misleading-archive-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Архів новин за минулий рік",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "lexical_negative",
+        "lexicallyMisleading": true,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semanticShortlistResolver",
+        "confidence": 0.476,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 643,
+        "semantic": {
+          "semanticRetrievalMs": 113,
+          "queryEmbeddingMs": 103,
+          "qwenResolverMs": 530,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 1,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.476
+        },
+        "matches": [
+          {
+            "capabilityId": "files.archive",
+            "kind": "SemanticShortlistResolver",
+            "value": "Create or extract archives",
+            "score": 0.476
+          }
+        ]
+      },
+      {
+        "id": "ood-uk-misleading-compress-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Стисни зміст цієї статті до трьох речень",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "lexical_negative",
+        "lexicallyMisleading": true,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.428,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 138,
+        "semantic": {
+          "semanticRetrievalMs": 138,
+          "queryEmbeddingMs": 124,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.428
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.428
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.394
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.393
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.329
+          },
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticSimilarity",
+            "value": "Record the screen",
+            "score": 0.295
+          }
+        ]
+      },
+      {
+        "id": "ood-uk-calendar-001",
+        "dataset": "ood",
+        "language": "uk",
+        "query": "Нагадай подзвонити мамі завтра",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": [],
+        "allowUnknown": null,
+        "category": "calendar",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semantic",
+        "confidence": 0.341,
+        "correct": true,
+        "acceptable": null,
+        "errorCategory": null,
+        "latencyMs": 117,
+        "semantic": {
+          "semanticRetrievalMs": 117,
+          "queryEmbeddingMs": 104,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.341
+        },
+        "matches": [
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticSimilarity",
+            "value": "Record the screen",
+            "score": 0.341
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.338
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.324
+          },
+          {
+            "capabilityId": "files.archive",
+            "kind": "SemanticSimilarity",
+            "value": "Create or extract archives",
+            "score": 0.322
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.313
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -419,6 +419,18 @@ recommendation-results.json
 summary.md
 ```
 
+Intent-engine comparison runs may split intent results by dataset while keeping
+the same metric semantics:
+
+```text
+evaluation/results/<run-id>/
+supported-results.json
+ood-results.json
+ambiguous-results.json
+comparison-summary.json
+summary.md
+```
+
 Machine-readable JSON/CSV should contain per-case outcomes and enough metadata
 to reproduce aggregate metrics. The Markdown summary should contain aggregate
 tables and error analysis.
@@ -477,6 +489,10 @@ must not:
 
 Use deterministic fixtures and mocks. Full real-model evaluation must remain an
 explicit ignored test or dedicated evaluation command.
+
+The explicit real intent-engine comparison runner is
+`intent_engine_comparison::real_ollama_intent_engine_comparison_report`; it is
+ignored by normal Rust tests and must be invoked intentionally.
 
 ## Methodology Validation
 

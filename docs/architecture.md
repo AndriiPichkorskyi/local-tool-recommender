@@ -1532,6 +1532,12 @@ Rust/Tauri:
   evaluation fixture schemas, metric formulas, small keyword smoke coverage,
   and frozen recommendation scenarios. It is compiled only for Rust tests and
   does not affect runtime behavior.
+- `src-tauri/src/intent_engine_comparison.rs`: test-only comparison harness for
+  the Keyword Engine and current semantic/local production intent path. Normal
+  tests validate schemas/metrics with deterministic data; the real Ollama
+  comparison is an ignored explicit runner that writes
+  `evaluation/results/intent-engine-comparison-*/` and
+  `docs/research/intent-engine-comparison.md`.
 - `src-tauri/src/device_analysis.rs`: cache-aware orchestration for scanning,
   matching, metadata/documentation collection, capability resolution, scan-state
   updates, and manual force refresh.

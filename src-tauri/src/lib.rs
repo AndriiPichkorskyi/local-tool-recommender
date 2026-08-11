@@ -10,6 +10,8 @@ mod device_analysis;
 #[cfg(test)]
 mod evaluation_methodology;
 #[cfg(test)]
+mod intent_engine_comparison;
+#[cfg(test)]
 mod intent_evaluation_dataset;
 pub mod keyword_intent_engine;
 mod local_model_intent;

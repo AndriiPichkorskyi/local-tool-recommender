@@ -5,6 +5,8 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -147,6 +149,28 @@ pub struct SemanticCapabilityMatch {
     pub name: String,
     pub description: String,
     pub score: f64,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SemanticIntentThresholds {
+    pub top_k: usize,
+    pub min_score: f64,
+    pub fast_path_score: f64,
+    pub clear_margin: f64,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TracedSemanticIntentClassification {
+    pub intent: IntentClassification,
+    pub semantic_retrieval_elapsed_ms: u128,
+    pub qwen_resolver_elapsed_ms: Option<u128>,
+    pub resolver_attempted: bool,
+    pub resolver_candidate_count: usize,
+    pub keyword_fallback_used: bool,
+    pub provider_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
@@ -549,6 +573,168 @@ where
             matched_shortlist_intent(selected, candidates)
         }
         Err(_) => keyword_fallback_intent(keyword_engine, query),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn semantic_intent_thresholds() -> SemanticIntentThresholds {
+    SemanticIntentThresholds {
+        top_k: SEMANTIC_TOP_K,
+        min_score: SEMANTIC_MIN_SCORE,
+        fast_path_score: SEMANTIC_FAST_PATH_SCORE,
+        clear_margin: SEMANTIC_CLEAR_MARGIN,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn classify_intent_with_semantic_retrieval_trace<M, R>(
+    repository: &Repository,
+    query: &NormalizedQuery,
+    capabilities: &[CapabilityRecord],
+    keyword_engine: &KeywordIntentEngine,
+    embedder: &M,
+    resolver: &R,
+) -> TracedSemanticIntentClassification
+where
+    M: CapabilityEmbeddingProvider,
+    R: SemanticShortlistResolverProvider,
+{
+    let semantic_started = Instant::now();
+    let semantic = semantic_retrieve(repository, query, capabilities, embedder);
+    let semantic_retrieval_elapsed_ms = semantic_started.elapsed().as_millis();
+    let matches = match semantic {
+        Ok(matches) => matches,
+        Err(error) => {
+            return TracedSemanticIntentClassification {
+                intent: keyword_fallback_intent(keyword_engine, query),
+                semantic_retrieval_elapsed_ms,
+                qwen_resolver_elapsed_ms: None,
+                resolver_attempted: false,
+                resolver_candidate_count: 0,
+                keyword_fallback_used: true,
+                provider_error: Some(error.to_string()),
+            };
+        }
+    };
+
+    let Some(top) = matches.first() else {
+        return TracedSemanticIntentClassification {
+            intent: unknown_semantic_intent(),
+            semantic_retrieval_elapsed_ms,
+            qwen_resolver_elapsed_ms: None,
+            resolver_attempted: false,
+            resolver_candidate_count: 0,
+            keyword_fallback_used: false,
+            provider_error: None,
+        };
+    };
+
+    if top.score < SEMANTIC_MIN_SCORE {
+        return TracedSemanticIntentClassification {
+            intent: unknown_semantic_intent_with_matches(matches),
+            semantic_retrieval_elapsed_ms,
+            qwen_resolver_elapsed_ms: None,
+            resolver_attempted: false,
+            resolver_candidate_count: 0,
+            keyword_fallback_used: false,
+            provider_error: None,
+        };
+    }
+
+    let second_score = matches
+        .get(1)
+        .map(|candidate| candidate.score)
+        .unwrap_or(0.0);
+    let clear_margin = top.score - second_score >= SEMANTIC_CLEAR_MARGIN;
+
+    if top.score >= SEMANTIC_FAST_PATH_SCORE && clear_margin {
+        return TracedSemanticIntentClassification {
+            intent: matched_semantic_intent(top.clone(), matches),
+            semantic_retrieval_elapsed_ms,
+            qwen_resolver_elapsed_ms: None,
+            resolver_attempted: false,
+            resolver_candidate_count: 0,
+            keyword_fallback_used: false,
+            provider_error: None,
+        };
+    }
+
+    let candidates = matches
+        .iter()
+        .filter(|candidate| candidate.score >= SEMANTIC_MIN_SCORE)
+        .take(SEMANTIC_TOP_K)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    if candidates.is_empty() {
+        return TracedSemanticIntentClassification {
+            intent: unknown_semantic_intent(),
+            semantic_retrieval_elapsed_ms,
+            qwen_resolver_elapsed_ms: None,
+            resolver_attempted: false,
+            resolver_candidate_count: 0,
+            keyword_fallback_used: false,
+            provider_error: None,
+        };
+    }
+
+    let resolver_started = Instant::now();
+    let resolver_result = resolver.resolve_semantic_shortlist(SemanticShortlistResolverRequest {
+        model_id: CAPABILITY_EXTRACTION_MODEL_ID.to_string(),
+        query: query.clone(),
+        candidates: candidates.clone(),
+    });
+    let qwen_resolver_elapsed_ms = Some(resolver_started.elapsed().as_millis());
+    let resolver_candidate_count = candidates.len();
+
+    match resolver_result {
+        Ok(response) => {
+            let Some(capability_id) = response.capability_id else {
+                return TracedSemanticIntentClassification {
+                    intent: unknown_shortlist_intent(candidates),
+                    semantic_retrieval_elapsed_ms,
+                    qwen_resolver_elapsed_ms,
+                    resolver_attempted: true,
+                    resolver_candidate_count,
+                    keyword_fallback_used: false,
+                    provider_error: None,
+                };
+            };
+            let Some(selected) = candidates
+                .iter()
+                .find(|candidate| candidate.capability_id == capability_id)
+                .cloned()
+            else {
+                return TracedSemanticIntentClassification {
+                    intent: unknown_shortlist_intent(candidates),
+                    semantic_retrieval_elapsed_ms,
+                    qwen_resolver_elapsed_ms,
+                    resolver_attempted: true,
+                    resolver_candidate_count,
+                    keyword_fallback_used: false,
+                    provider_error: None,
+                };
+            };
+
+            TracedSemanticIntentClassification {
+                intent: matched_shortlist_intent(selected, candidates),
+                semantic_retrieval_elapsed_ms,
+                qwen_resolver_elapsed_ms,
+                resolver_attempted: true,
+                resolver_candidate_count,
+                keyword_fallback_used: false,
+                provider_error: None,
+            }
+        }
+        Err(error) => TracedSemanticIntentClassification {
+            intent: keyword_fallback_intent(keyword_engine, query),
+            semantic_retrieval_elapsed_ms,
+            qwen_resolver_elapsed_ms,
+            resolver_attempted: true,
+            resolver_candidate_count,
+            keyword_fallback_used: true,
+            provider_error: Some(error.to_string()),
+        },
     }
 }
 

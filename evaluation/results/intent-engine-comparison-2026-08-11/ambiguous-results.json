@@ -1,0 +1,1084 @@
+{
+  "metadata": {
+    "evaluationDate": "2026-08-11",
+    "runId": "intent-engine-comparison-2026-08-11",
+    "gitCommit": "cf15b6fb3b50bbdbb479bb176b7fb42477a3ae97",
+    "workingTreeState": "dirty",
+    "os": "macos",
+    "arch": "aarch64",
+    "uname": "Darwin MacBook-Air-Andrij.local 25.5.0 Darwin Kernel Version 25.5.0: Tue Jun  9 22:19:21 PDT 2026; root:xnu-12377.121.10~1/RELEASE_ARM64_T8122 arm64",
+    "hardware": "Apple M3",
+    "schemaVersion": "8",
+    "ollamaVersion": "0.23.3-rc1",
+    "qwenModelTag": "qwen3:1.7b",
+    "embeddingModelTag": "qwen3-embedding:0.6b",
+    "semanticThresholds": {
+      "topK": 5,
+      "minScore": 0.46,
+      "fastPathScore": 0.68,
+      "clearMargin": 0.08
+    },
+    "supportedDatasetSize": 120,
+    "oodDatasetSize": 24,
+    "ambiguousDatasetSize": 12,
+    "warmState": "Provider/model warm-up performed before scored semantic/local samples; scored latency excludes model download, installation, device scan, and documentation extraction.",
+    "warmup": {
+      "providerStatusMs": 24,
+      "embeddingIndexMs": 1782,
+      "qwenResolverWarmupMs": 3058,
+      "embeddingIndexCached": 0,
+      "embeddingIndexWritten": 12
+    },
+    "runtimeKnowledgeIsolation": "Production runtime intent modules do not load evaluation/intent-dataset, evaluation/intent-ood, or evaluation/intent-ambiguous; only test/evaluation runners read them."
+  },
+  "keyword": {
+    "engine": "Keyword Engine",
+    "dataset": "ambiguous",
+    "supportedMetrics": null,
+    "oodMetrics": null,
+    "ambiguousMetrics": {
+      "total": 12,
+      "acceptable": 12,
+      "acceptableRate": 1.0,
+      "englishAcceptable": {
+        "numerator": 6,
+        "denominator": 6
+      },
+      "englishAcceptableRate": 1.0,
+      "ukrainianAcceptable": {
+        "numerator": 6,
+        "denominator": 6
+      },
+      "ukrainianAcceptableRate": 1.0,
+      "unacceptableErrors": []
+    },
+    "latency": {
+      "samples": 12,
+      "meanMs": 0.0,
+      "medianMs": 0,
+      "p95Ms": 0,
+      "minMs": 0,
+      "maxMs": 0
+    },
+    "usage": {
+      "semanticFastPathCount": 0,
+      "qwenResolverCount": 0,
+      "keywordFallbackCount": 0,
+      "unknownIntentCount": 10
+    },
+    "cases": [
+      {
+        "id": "ambiguous-en-screen-001",
+        "dataset": "ambiguous",
+        "language": "en",
+        "query": "Capture what is happening on my screen",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["screen.capture", "screen.record"],
+        "allowUnknown": true,
+        "category": "screen_capture_vs_record",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "matched",
+        "predictedCapabilityId": "screen.capture",
+        "method": "keyword",
+        "confidence": 0.7,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": [
+          {
+            "capabilityId": "screen.capture",
+            "kind": "TokenSet",
+            "value": "capture screen",
+            "score": 0.7
+          }
+        ]
+      },
+      {
+        "id": "ambiguous-en-image-001",
+        "dataset": "ambiguous",
+        "language": "en",
+        "query": "Prepare this image for upload",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["image.resize", "image.convert"],
+        "allowUnknown": true,
+        "category": "image_resize_vs_convert",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ambiguous-en-video-001",
+        "dataset": "ambiguous",
+        "language": "en",
+        "query": "Make this video easier to share",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["video.compress", "video.convert"],
+        "allowUnknown": true,
+        "category": "video_compress_vs_convert",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ambiguous-en-pdf-001",
+        "dataset": "ambiguous",
+        "language": "en",
+        "query": "Fix these PDF pages into a clean file",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["pdf.merge", "pdf.split"],
+        "allowUnknown": true,
+        "category": "pdf_merge_vs_split",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ambiguous-en-files-001",
+        "dataset": "ambiguous",
+        "language": "en",
+        "query": "Organize these project files before sending them",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["files.batch_rename", "files.archive"],
+        "allowUnknown": true,
+        "category": "rename_vs_archive",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ambiguous-en-image-text-001",
+        "dataset": "ambiguous",
+        "language": "en",
+        "query": "Get something useful out of this scanned image",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["image.ocr", "image.convert"],
+        "allowUnknown": true,
+        "category": "image_ocr_vs_convert",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ambiguous-uk-screen-001",
+        "dataset": "ambiguous",
+        "language": "uk",
+        "query": "Захопити те, що відбувається на екрані",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["screen.capture", "screen.record"],
+        "allowUnknown": true,
+        "category": "screen_capture_vs_record",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "matched",
+        "predictedCapabilityId": "screen.capture",
+        "method": "keyword",
+        "confidence": 0.72,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": [
+          {
+            "capabilityId": "screen.capture",
+            "kind": "TokenSet",
+            "value": "захопити екран",
+            "score": 0.72
+          }
+        ]
+      },
+      {
+        "id": "ambiguous-uk-image-001",
+        "dataset": "ambiguous",
+        "language": "uk",
+        "query": "Підготувати зображення для завантаження на сайт",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["image.resize", "image.convert"],
+        "allowUnknown": true,
+        "category": "image_resize_vs_convert",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ambiguous-uk-video-001",
+        "dataset": "ambiguous",
+        "language": "uk",
+        "query": "Зробити відео зручним для надсилання",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["video.compress", "video.convert"],
+        "allowUnknown": true,
+        "category": "video_compress_vs_convert",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ambiguous-uk-pdf-001",
+        "dataset": "ambiguous",
+        "language": "uk",
+        "query": "Навести лад зі сторінками PDF",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["pdf.merge", "pdf.split"],
+        "allowUnknown": true,
+        "category": "pdf_merge_vs_split",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ambiguous-uk-files-001",
+        "dataset": "ambiguous",
+        "language": "uk",
+        "query": "Підготувати ці файли перед відправкою",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["files.batch_rename", "files.archive"],
+        "allowUnknown": true,
+        "category": "rename_vs_archive",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      },
+      {
+        "id": "ambiguous-uk-image-text-001",
+        "dataset": "ambiguous",
+        "language": "uk",
+        "query": "Дістати корисне з цього сканованого зображення",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["image.ocr", "image.convert"],
+        "allowUnknown": true,
+        "category": "image_ocr_vs_convert",
+        "lexicallyMisleading": false,
+        "engine": "Keyword Engine",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "keyword",
+        "confidence": 0.0,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 0,
+        "semantic": null,
+        "matches": []
+      }
+    ]
+  },
+  "semanticLocal": {
+    "engine": "Semantic/local pipeline",
+    "dataset": "ambiguous",
+    "supportedMetrics": null,
+    "oodMetrics": null,
+    "ambiguousMetrics": {
+      "total": 12,
+      "acceptable": 12,
+      "acceptableRate": 1.0,
+      "englishAcceptable": {
+        "numerator": 6,
+        "denominator": 6
+      },
+      "englishAcceptableRate": 1.0,
+      "ukrainianAcceptable": {
+        "numerator": 6,
+        "denominator": 6
+      },
+      "ukrainianAcceptableRate": 1.0,
+      "unacceptableErrors": []
+    },
+    "latency": {
+      "samples": 12,
+      "meanMs": 725.5,
+      "medianMs": 822,
+      "p95Ms": 916,
+      "minMs": 120,
+      "maxMs": 916
+    },
+    "usage": {
+      "semanticFastPathCount": 2,
+      "qwenResolverCount": 10,
+      "keywordFallbackCount": 0,
+      "unknownIntentCount": 2
+    },
+    "cases": [
+      {
+        "id": "ambiguous-en-screen-001",
+        "dataset": "ambiguous",
+        "language": "en",
+        "query": "Capture what is happening on my screen",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["screen.capture", "screen.record"],
+        "allowUnknown": true,
+        "category": "screen_capture_vs_record",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "matched",
+        "predictedCapabilityId": "screen.capture",
+        "method": "semanticShortlistResolver",
+        "confidence": 0.759,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 774,
+        "semantic": {
+          "semanticRetrievalMs": 122,
+          "queryEmbeddingMs": 110,
+          "qwenResolverMs": 652,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 5,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.809
+        },
+        "matches": [
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticShortlistResolver",
+            "value": "Record the screen",
+            "score": 0.809
+          },
+          {
+            "capabilityId": "screen.capture",
+            "kind": "SemanticShortlistResolver",
+            "value": "Take a screenshot",
+            "score": 0.759
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticShortlistResolver",
+            "value": "Extract text from an image",
+            "score": 0.612
+          },
+          {
+            "capabilityId": "system.info",
+            "kind": "SemanticShortlistResolver",
+            "value": "View system information",
+            "score": 0.604
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticShortlistResolver",
+            "value": "Convert a video",
+            "score": 0.544
+          }
+        ]
+      },
+      {
+        "id": "ambiguous-en-image-001",
+        "dataset": "ambiguous",
+        "language": "en",
+        "query": "Prepare this image for upload",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["image.resize", "image.convert"],
+        "allowUnknown": true,
+        "category": "image_resize_vs_convert",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "matched",
+        "predictedCapabilityId": "image.resize",
+        "method": "semanticShortlistResolver",
+        "confidence": 0.631,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 807,
+        "semantic": {
+          "semanticRetrievalMs": 117,
+          "queryEmbeddingMs": 104,
+          "qwenResolverMs": 689,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 5,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.631
+        },
+        "matches": [
+          {
+            "capabilityId": "image.resize",
+            "kind": "SemanticShortlistResolver",
+            "value": "Resize an image",
+            "score": 0.631
+          },
+          {
+            "capabilityId": "image.convert",
+            "kind": "SemanticShortlistResolver",
+            "value": "Convert an image",
+            "score": 0.621
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticShortlistResolver",
+            "value": "Convert a video",
+            "score": 0.525
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticShortlistResolver",
+            "value": "Compress a video",
+            "score": 0.52
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticShortlistResolver",
+            "value": "Extract text from an image",
+            "score": 0.514
+          }
+        ]
+      },
+      {
+        "id": "ambiguous-en-video-001",
+        "dataset": "ambiguous",
+        "language": "en",
+        "query": "Make this video easier to share",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["video.compress", "video.convert"],
+        "allowUnknown": true,
+        "category": "video_compress_vs_convert",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "matched",
+        "predictedCapabilityId": "video.compress",
+        "method": "semanticShortlistResolver",
+        "confidence": 0.719,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 861,
+        "semantic": {
+          "semanticRetrievalMs": 149,
+          "queryEmbeddingMs": 135,
+          "qwenResolverMs": 711,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 5,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.719
+        },
+        "matches": [
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticShortlistResolver",
+            "value": "Compress a video",
+            "score": 0.719
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticShortlistResolver",
+            "value": "Convert a video",
+            "score": 0.68
+          },
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticShortlistResolver",
+            "value": "Record the screen",
+            "score": 0.622
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticShortlistResolver",
+            "value": "Merge PDFs",
+            "score": 0.539
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticShortlistResolver",
+            "value": "Split a PDF",
+            "score": 0.528
+          }
+        ]
+      },
+      {
+        "id": "ambiguous-en-pdf-001",
+        "dataset": "ambiguous",
+        "language": "en",
+        "query": "Fix these PDF pages into a clean file",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["pdf.merge", "pdf.split"],
+        "allowUnknown": true,
+        "category": "pdf_merge_vs_split",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "matched",
+        "predictedCapabilityId": "pdf.merge",
+        "method": "semanticShortlistResolver",
+        "confidence": 0.752,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 870,
+        "semantic": {
+          "semanticRetrievalMs": 162,
+          "queryEmbeddingMs": 146,
+          "qwenResolverMs": 708,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 5,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.752
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticShortlistResolver",
+            "value": "Merge PDFs",
+            "score": 0.752
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticShortlistResolver",
+            "value": "Split a PDF",
+            "score": 0.745
+          },
+          {
+            "capabilityId": "files.batch_rename",
+            "kind": "SemanticShortlistResolver",
+            "value": "Batch rename files",
+            "score": 0.545
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticShortlistResolver",
+            "value": "Convert a video",
+            "score": 0.542
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticShortlistResolver",
+            "value": "Extract text from an image",
+            "score": 0.539
+          }
+        ]
+      },
+      {
+        "id": "ambiguous-en-files-001",
+        "dataset": "ambiguous",
+        "language": "en",
+        "query": "Organize these project files before sending them",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["files.batch_rename", "files.archive"],
+        "allowUnknown": true,
+        "category": "rename_vs_archive",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "matched",
+        "predictedCapabilityId": "files.archive",
+        "method": "semanticShortlistResolver",
+        "confidence": 0.511,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 916,
+        "semantic": {
+          "semanticRetrievalMs": 163,
+          "queryEmbeddingMs": 145,
+          "qwenResolverMs": 753,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 5,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.538
+        },
+        "matches": [
+          {
+            "capabilityId": "files.batch_rename",
+            "kind": "SemanticShortlistResolver",
+            "value": "Batch rename files",
+            "score": 0.538
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticShortlistResolver",
+            "value": "Merge PDFs",
+            "score": 0.519
+          },
+          {
+            "capabilityId": "files.archive",
+            "kind": "SemanticShortlistResolver",
+            "value": "Create or extract archives",
+            "score": 0.511
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticShortlistResolver",
+            "value": "Convert a video",
+            "score": 0.473
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticShortlistResolver",
+            "value": "Compress a video",
+            "score": 0.461
+          }
+        ]
+      },
+      {
+        "id": "ambiguous-en-image-text-001",
+        "dataset": "ambiguous",
+        "language": "en",
+        "query": "Get something useful out of this scanned image",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["image.ocr", "image.convert"],
+        "allowUnknown": true,
+        "category": "image_ocr_vs_convert",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "matched",
+        "predictedCapabilityId": "image.ocr",
+        "method": "semantic",
+        "confidence": 0.754,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 191,
+        "semantic": {
+          "semanticRetrievalMs": 191,
+          "queryEmbeddingMs": 170,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.754
+        },
+        "matches": [
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.754
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.593
+          },
+          {
+            "capabilityId": "screen.capture",
+            "kind": "SemanticSimilarity",
+            "value": "Take a screenshot",
+            "score": 0.576
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.575
+          },
+          {
+            "capabilityId": "image.convert",
+            "kind": "SemanticSimilarity",
+            "value": "Convert an image",
+            "score": 0.57
+          }
+        ]
+      },
+      {
+        "id": "ambiguous-uk-screen-001",
+        "dataset": "ambiguous",
+        "language": "uk",
+        "query": "Захопити те, що відбувається на екрані",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["screen.capture", "screen.record"],
+        "allowUnknown": true,
+        "category": "screen_capture_vs_record",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "matched",
+        "predictedCapabilityId": "screen.capture",
+        "method": "semanticShortlistResolver",
+        "confidence": 0.543,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 837,
+        "semantic": {
+          "semanticRetrievalMs": 124,
+          "queryEmbeddingMs": 108,
+          "qwenResolverMs": 713,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 4,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.637
+        },
+        "matches": [
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticShortlistResolver",
+            "value": "Record the screen",
+            "score": 0.637
+          },
+          {
+            "capabilityId": "screen.capture",
+            "kind": "SemanticShortlistResolver",
+            "value": "Take a screenshot",
+            "score": 0.543
+          },
+          {
+            "capabilityId": "system.info",
+            "kind": "SemanticShortlistResolver",
+            "value": "View system information",
+            "score": 0.49
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticShortlistResolver",
+            "value": "Extract text from an image",
+            "score": 0.464
+          }
+        ]
+      },
+      {
+        "id": "ambiguous-uk-image-001",
+        "dataset": "ambiguous",
+        "language": "uk",
+        "query": "Підготувати зображення для завантаження на сайт",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["image.resize", "image.convert"],
+        "allowUnknown": true,
+        "category": "image_resize_vs_convert",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "matched",
+        "predictedCapabilityId": "image.resize",
+        "method": "semanticShortlistResolver",
+        "confidence": 0.491,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 893,
+        "semantic": {
+          "semanticRetrievalMs": 155,
+          "queryEmbeddingMs": 140,
+          "qwenResolverMs": 737,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 4,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.505
+        },
+        "matches": [
+          {
+            "capabilityId": "image.convert",
+            "kind": "SemanticShortlistResolver",
+            "value": "Convert an image",
+            "score": 0.505
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticShortlistResolver",
+            "value": "Extract text from an image",
+            "score": 0.492
+          },
+          {
+            "capabilityId": "image.resize",
+            "kind": "SemanticShortlistResolver",
+            "value": "Resize an image",
+            "score": 0.491
+          },
+          {
+            "capabilityId": "screen.capture",
+            "kind": "SemanticShortlistResolver",
+            "value": "Take a screenshot",
+            "score": 0.474
+          }
+        ]
+      },
+      {
+        "id": "ambiguous-uk-video-001",
+        "dataset": "ambiguous",
+        "language": "uk",
+        "query": "Зробити відео зручним для надсилання",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["video.compress", "video.convert"],
+        "allowUnknown": true,
+        "category": "video_compress_vs_convert",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "matched",
+        "predictedCapabilityId": "video.compress",
+        "method": "semanticShortlistResolver",
+        "confidence": 0.625,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 844,
+        "semantic": {
+          "semanticRetrievalMs": 147,
+          "queryEmbeddingMs": 131,
+          "qwenResolverMs": 697,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 3,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.625
+        },
+        "matches": [
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticShortlistResolver",
+            "value": "Compress a video",
+            "score": 0.625
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticShortlistResolver",
+            "value": "Convert a video",
+            "score": 0.588
+          },
+          {
+            "capabilityId": "screen.record",
+            "kind": "SemanticShortlistResolver",
+            "value": "Record the screen",
+            "score": 0.555
+          }
+        ]
+      },
+      {
+        "id": "ambiguous-uk-pdf-001",
+        "dataset": "ambiguous",
+        "language": "uk",
+        "query": "Навести лад зі сторінками PDF",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["pdf.merge", "pdf.split"],
+        "allowUnknown": true,
+        "category": "pdf_merge_vs_split",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semanticShortlistResolver",
+        "confidence": 0.781,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 793,
+        "semantic": {
+          "semanticRetrievalMs": 132,
+          "queryEmbeddingMs": 118,
+          "qwenResolverMs": 661,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 5,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.781
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticShortlistResolver",
+            "value": "Merge PDFs",
+            "score": 0.781
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticShortlistResolver",
+            "value": "Split a PDF",
+            "score": 0.778
+          },
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticShortlistResolver",
+            "value": "Extract text from an image",
+            "score": 0.655
+          },
+          {
+            "capabilityId": "video.convert",
+            "kind": "SemanticShortlistResolver",
+            "value": "Convert a video",
+            "score": 0.56
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticShortlistResolver",
+            "value": "Compress a video",
+            "score": 0.534
+          }
+        ]
+      },
+      {
+        "id": "ambiguous-uk-files-001",
+        "dataset": "ambiguous",
+        "language": "uk",
+        "query": "Підготувати ці файли перед відправкою",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["files.batch_rename", "files.archive"],
+        "allowUnknown": true,
+        "category": "rename_vs_archive",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "unknownIntent",
+        "predictedCapabilityId": null,
+        "method": "semanticShortlistResolver",
+        "confidence": 0.468,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 800,
+        "semantic": {
+          "semanticRetrievalMs": 161,
+          "queryEmbeddingMs": 145,
+          "qwenResolverMs": 639,
+          "qwenResolverUsed": true,
+          "resolverCandidateCount": 1,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.468
+        },
+        "matches": [
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticShortlistResolver",
+            "value": "Merge PDFs",
+            "score": 0.468
+          }
+        ]
+      },
+      {
+        "id": "ambiguous-uk-image-text-001",
+        "dataset": "ambiguous",
+        "language": "uk",
+        "query": "Дістати корисне з цього сканованого зображення",
+        "expectedCapabilityId": null,
+        "acceptableCapabilityIds": ["image.ocr", "image.convert"],
+        "allowUnknown": true,
+        "category": "image_ocr_vs_convert",
+        "lexicallyMisleading": false,
+        "engine": "Semantic/local pipeline",
+        "status": "matched",
+        "predictedCapabilityId": "image.ocr",
+        "method": "semantic",
+        "confidence": 0.722,
+        "correct": null,
+        "acceptable": true,
+        "errorCategory": null,
+        "latencyMs": 120,
+        "semantic": {
+          "semanticRetrievalMs": 120,
+          "queryEmbeddingMs": 110,
+          "qwenResolverMs": null,
+          "qwenResolverUsed": false,
+          "resolverCandidateCount": 0,
+          "keywordFallbackUsed": false,
+          "providerError": null,
+          "topSemanticScore": 0.722
+        },
+        "matches": [
+          {
+            "capabilityId": "image.ocr",
+            "kind": "SemanticSimilarity",
+            "value": "Extract text from an image",
+            "score": 0.722
+          },
+          {
+            "capabilityId": "pdf.split",
+            "kind": "SemanticSimilarity",
+            "value": "Split a PDF",
+            "score": 0.588
+          },
+          {
+            "capabilityId": "pdf.merge",
+            "kind": "SemanticSimilarity",
+            "value": "Merge PDFs",
+            "score": 0.581
+          },
+          {
+            "capabilityId": "screen.capture",
+            "kind": "SemanticSimilarity",
+            "value": "Take a screenshot",
+            "score": 0.569
+          },
+          {
+            "capabilityId": "video.compress",
+            "kind": "SemanticSimilarity",
+            "value": "Compress a video",
+            "score": 0.539
+          }
+        ]
+      }
+    ]
+  }
+}
