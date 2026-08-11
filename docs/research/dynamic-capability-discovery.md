@@ -30,8 +30,13 @@ could still choose the nearest available capability for an unrelated task.
 Self-reported confidence is not calibrated and is not enough to separate
 out-of-domain user requests from weak in-domain matches.
 
-This card shifts production intent handling away from unconditional closed-set
-generation and toward semantic retrieval with explicit rejection.
+The initial dynamic-discovery card shifted production intent handling away from
+unconditional closed-set generation and toward semantic retrieval with explicit
+rejection. A later controlled comparison showed that the deterministic Keyword
+Engine is more accurate and much cheaper for the original seeded MVP ontology,
+so production routing now uses keyword classification first and reserves
+semantic retrieval for keyword misses, dynamic capabilities, and uncovered
+paraphrases.
 
 ## Implemented Device Analysis Evolution
 
@@ -157,9 +162,12 @@ The production query path is now:
 ```text
 Natural-language query
 -> normalization
--> query embedding
--> semantic retrieval over canonical capabilities
--> optional Qwen3 1.7B shortlist resolver
+-> Keyword Intent Engine
+-> accepted seeded capability?
+   -> yes: keywordFastPath
+   -> no: query embedding
+          -> semantic retrieval over canonical capabilities
+          -> optional Qwen3 1.7B shortlist resolver
 -> capability or unknownIntent
 -> Candidate Resolver
 -> deterministic ranking/explanation
@@ -167,15 +175,24 @@ Natural-language query
 
 Fast path:
 
-- high semantic score plus clear margin accepts the top capability;
+- accepted Keyword Engine results use `keywordFastPath` only for valid seeded
+  capability IDs;
+- keyword fast-path requests do not call the embedding provider or Qwen
+  shortlist resolver;
+- high semantic score plus clear margin accepts the top capability after a
+  keyword miss;
 - ambiguous high-relevance shortlists use Qwen3 1.7B;
 - low semantic relevance returns `unknownIntent`;
-- embedding/provider infrastructure failure uses the Keyword Intent Engine
-  fallback.
+- embedding/provider infrastructure failure after a keyword miss returns the
+  safest existing fallback state and does not fabricate a capability.
 
 Qwen receives only the query and the retrieved shortlist of 3-5 capability
 IDs/names/descriptions. It cannot create capabilities, see application data, or
 bypass OOD rejection.
+
+Keyword misses do not automatically mean an unsupported request. They are the
+handoff point where the dynamic canonical capability catalog can be searched
+semantically.
 
 ## Candidate Resolution And Ranking Boundaries
 
@@ -204,13 +221,20 @@ Deterministic unit tests cover:
 - nearest semantic retrieval;
 - low-relevance OOD rejection, including `приготувати воду`;
 - shortlist-only resolver input/output;
+- keyword fast-path routing before semantic retrieval;
+- keyword fast-path requests not calling embedding or Qwen providers;
+- seeded 120-query regression through the hybrid router without real Ollama;
+- semantic fallback selecting seeded capabilities missed by keyword rules;
+- semantic fallback selecting a dynamically discovered capability;
 - keyword fallback on semantic infrastructure failure;
 - candidate resolver evidence requirements;
+- keyword confidence not affecting ranking score;
 - deterministic ranking independence from semantic score.
 
-Small explicit real local-AI smoke was run on 2026-08-11 with only
-`qwen3:1.7b` for generation and `qwen3-embedding:0.6b` for embeddings. It used
-three real persisted pgAdmin 4 local HTML documentation sources:
+Before the keyword fast-path routing optimization, a small explicit real
+local-AI smoke was run on 2026-08-11 with only `qwen3:1.7b` for generation and
+`qwen3-embedding:0.6b` for embeddings. It used three real persisted pgAdmin 4
+local HTML documentation sources:
 
 - `add_restore_point_dialog.html`;
 - `backup_and_restore.html`;
@@ -228,9 +252,9 @@ Observed document-analysis result:
 - embeddings written during analysis: 2;
 - elapsed document-analysis time: about 21.6 seconds.
 
-The query smoke used 18 total queries: supported English, supported Ukrainian,
-one dynamic documentation-backed PostgreSQL backup query, and six clearly
-out-of-domain queries. Observed result:
+The semantic-first query smoke used 18 total queries: supported English,
+supported Ukrainian, one dynamic documentation-backed PostgreSQL backup query,
+and six clearly out-of-domain queries. Observed historical result:
 
 - supported/dynamic in-domain queries matched: 12/12;
 - out-of-domain queries returned `unknownIntent`: 6/6;
@@ -244,6 +268,30 @@ out-of-domain queries. Observed result:
 - warm query latencies were roughly 163-1418 ms in this smoke.
 
 This smoke is not a replacement for the later full evaluation-methodology card.
+
+After the keyword fast-path routing optimization, the same ignored smoke was
+run again on 2026-08-11 with `qwen3:1.7b` and `qwen3-embedding:0.6b`. The
+document-analysis setup again copied three pgAdmin 4 local HTML sources,
+analyzed three sources, failed zero sources, accepted three evidence records,
+created two discovered capabilities, reused one seeded capability, wrote two
+embeddings, and took about 15.8 seconds for document analysis.
+
+The optimized query smoke used 11 total queries across keyword fast-path,
+semantic/dynamic fallback, and OOD cases. Observed result:
+
+- keyword fast path handled 6 seeded queries; deterministic provider tests
+  verify that this route does not call embedding or Qwen providers;
+- semantic fast path handled 3 keyword-miss queries;
+- Qwen shortlist resolver handled 2 ambiguous semantic/OOD cases;
+- OOD queries returned `unknownIntent`: 3/3;
+- `приготувати воду` returned `unknownIntent` and did not resolve to
+  `files.archive`;
+- `backup a postgres database` resolved through semantic fallback to
+  `discovered.backup_and_restore_tool` and returned one pgAdmin 4
+  recommendation from persisted local documentation evidence;
+- representative keyword fast-path pipeline observations were roughly 9-42 ms;
+- representative semantic fallback observations were roughly 174-210 ms for
+  clear semantic matches and roughly 924-1614 ms for Qwen-resolved OOD cases.
 
 ## Limitations
 

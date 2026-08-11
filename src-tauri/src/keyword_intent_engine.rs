@@ -8,6 +8,7 @@ use crate::database::models::CapabilityExampleRecord;
 use crate::query_normalization::{normalize_query, NormalizedQuery, QueryLanguage};
 
 pub const KEYWORD_INTENT_METHOD: &str = "keyword";
+pub const KEYWORD_FAST_PATH_INTENT_METHOD: &str = "keywordFastPath";
 pub const UNKNOWN_CONFIDENCE_THRESHOLD: f64 = 0.55;
 
 const ALTERNATIVE_CONFIDENCE_THRESHOLD: f64 = 0.40;

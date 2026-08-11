@@ -377,7 +377,9 @@ Do not include:
 
 Report separately:
 
-- keyword fallback latency;
+- keyword fast-path latency;
+- keyword fallback latency after semantic/local infrastructure failure, where
+  that legacy or error-recovery path is still exercised;
 - semantic fast-path latency;
 - semantic plus Qwen shortlist resolver latency;
 - complete recommendation latency;

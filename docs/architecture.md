@@ -83,16 +83,22 @@ Target MVP pipeline:
 User Query -> Normalization   |
                 |             |
                 v             |
-        Query Embedding       |
-                |             |
-                v             |
-   Semantic Capability Search |
-                |             |
-                v             |
-Optional Qwen Shortlist Resolver
+       Keyword Intent Engine  |
+     accepted seeded?         |
+       | yes      | no        |
+       v          v           |
+ Capability   Query Embedding |
+       |          |           |
+       |          v           |
+       |  Semantic Capability Search
+       |          |
+       |          v
+       |  Optional Qwen Shortlist Resolver
+       |          |
+       +----------+
                 |
                 v
-       Capability / Unknown ---+
+       Capability / Unknown
                 |
                 v
         Candidate Resolver
@@ -125,8 +131,8 @@ Current status of that target:
   capability embeddings, semantic capability retrieval with OOD rejection,
   optional Qwen shortlist resolution, candidate resolution, deterministic
   ranking, deterministic recommendation explanation generation, SQLite-backed
-  scan caching, Ollama local-AI provider integration with keyword fallback,
-  selected-model persistence, and seed catalog data.
+  scan caching, Ollama local-AI provider integration, keyword-fast-path hybrid
+  intent routing, selected-model persistence, and seed catalog data.
 - Planned: system-tool discovery, richer alias data if needed, Windows/Linux
   metadata collectors, application launching, broader calibrated semantic
   evaluation, and optional screen OCR.
@@ -536,7 +542,7 @@ Current implementation:
 
 ## 8. Intent Detection Architecture
 
-Implemented semantic MVP flow:
+Implemented production intent flow:
 
 ```text
 Natural-language query
@@ -545,30 +551,41 @@ Natural-language query
 Normalization
         |
         v
-Query Embedding
+Keyword Intent Engine
         |
         v
-Semantic search over canonical capabilities
-        |
-        v
-High score + clear margin?
-   | yes                 | no / ambiguous
+Accepted seeded capability?
+   | yes                 | no
    v                     v
-Capability       Qwen3 1.7B shortlist resolver
+Keyword fast path        Query Embedding
+   |                     |
+   v                     v
+Capability       Semantic search over canonical capabilities
                          |
                          v
-                  Capability or null
+              High score + clear margin?
+             | yes                 | no / ambiguous
+             v                     v
+        Semantic capability  Qwen3 1.7B shortlist resolver
+                                     |
+                                     v
+                              Capability or null
         |
         v
 Candidate Resolver or UnknownIntent
 ```
 
-The keyword/rule engine remains:
+The keyword/rule engine is:
 
-- Baseline.
-- Deterministic fallback when semantic/embedding infrastructure is unavailable.
+- The primary production fast path for the stable seeded MVP ontology.
+- A model-free path for seeded capabilities when Ollama or embedding
+  infrastructure is unavailable.
+- A deterministic fallback in legacy semantic/local compatibility code.
 - Evaluation comparison.
-- Recovery path for the original seeded MVP capabilities.
+
+Keyword misses do not automatically mean an unsupported task. They mean the
+fixed seeded ontology could not resolve the query, so semantic retrieval may
+still find an evidence-backed discovered capability or an uncovered paraphrase.
 
 Local AI is used for:
 
@@ -633,11 +650,24 @@ Current implementation:
   backend maps the alias back to the persisted `documentation_sources.id` before
   writing evidence, so the model does not need to echo authoritative SQLite
   keys.
-- Production recommendation intent now uses semantic retrieval over canonical
-  `capabilities` first. If embedding infrastructure is unavailable, it falls
-  back to the Keyword Intent Engine. If semantic retrieval is available but the
-  best match is below the relevance threshold, the result is `unknownIntent`
-  instead of forcing the nearest capability.
+- Production recommendation intent now runs the Keyword Intent Engine first.
+  Accepted keyword matches take the `keywordFastPath` only when the matched
+  capability ID exists and belongs to the seeded/reference ontology. That fast
+  path selects only the capability; the Candidate Resolver still requires
+  persisted evidence from real detected applications before any recommendation
+  can be returned.
+- If the Keyword Engine returns unknown, the pipeline runs semantic retrieval
+  over the full canonical `capabilities` table, including discovered
+  capabilities. This preserves dynamic capability support and semantic
+  paraphrase coverage without adding dynamic names to keyword rules.
+- Keyword-supported requests do not require Ollama, do not call the embedding
+  provider, and do not invoke the Qwen shortlist resolver. If a keyword fast
+  path capability has no eligible local candidates, the result is
+  `noCandidates`; the pipeline does not reinterpret the query through semantic
+  retrieval to manufacture another recommendation.
+- If keyword misses and semantic retrieval is available but the best match is
+  below the relevance threshold, the result is `unknownIntent` instead of
+  forcing the nearest capability.
 - The semantic fast path accepts a high-scoring capability only when it has a
   clear margin over the second result. Ambiguous high-relevance shortlists are
   sent to Qwen3 1.7B, but only with the top retrieved capability IDs,
@@ -687,7 +717,8 @@ LocalModelProvider
   multilingual for Ukrainian and English use cases, small enough for an
   optional MVP model, and Apache-2.0 licensed. It is not pulled at startup.
 - Model setup is optional and non-blocking. Application startup does not install
-  Ollama, pull a model, block on AI setup, or prevent keyword intent matching.
+  Ollama, pull a model, block on AI setup, or prevent keyword fast-path intent
+  matching.
 - Explicit model downloads use the provider-backed Ollama pull API after user
   action. The app does not run `ollama pull` as an arbitrary shell command,
   execute installation scripts, request sudo/admin privileges, or silently
@@ -695,11 +726,12 @@ LocalModelProvider
 - The previous unconditional closed-set Qwen classifier over all supported IDs
   remains isolated for benchmark/compatibility code, but it is no longer the
   production recommendation path.
-- Intent provenance is preserved through `method`: `keyword` for the baseline,
-  `semantic` for semantic fast-path retrieval, `semanticShortlistResolver` for
-  Qwen shortlist resolution, `localModel` for legacy closed-set compatibility
-  code, and `keywordFallback` when the semantic path falls back to keyword
-  classification.
+- Intent provenance is preserved through `method`: `keywordFastPath` for
+  accepted seeded production keyword routing, `keyword` for standalone baseline
+  classification, `semantic` for semantic fast-path retrieval,
+  `semanticShortlistResolver` for Qwen shortlist resolution, `localModel` for
+  legacy closed-set compatibility code, and `keywordFallback` when legacy or
+  semantic/local failure handling falls back to keyword classification.
 - Local-model confidence remains an uncalibrated model-reported match strength
   in the legacy path. It must not be presented as a statistical probability.
 - The selected local model is persisted in SQLite application settings under
@@ -880,13 +912,24 @@ Natural Query
 Query Normalization
       |
       v
-Semantic Capability Retrieval
+Keyword Intent Engine
       |
       v
-Optional Qwen shortlist resolver
-      |
-      v
-Keyword fallback only when semantic infrastructure is unavailable
+Accepted seeded capability?
+      | yes                         | no
+      v                             v
+Keyword fast path        Semantic Capability Retrieval
+      |                             |
+      |                             v
+      |                   Clear semantic result
+      |                             |
+      |                             v
+      |                   Optional Qwen shortlist resolver
+      |                             |
+      +-------------+---------------+
+                    |
+                    v
+          Capability / UnknownIntent
       |
       v
 Candidate Resolver
@@ -909,16 +952,18 @@ Current implementation:
 - Input is the raw natural-language query plus the current platform selected by
   the platform adapter at the Tauri command boundary. The frontend does not
   normalize or classify queries before calling the pipeline.
-- The active intent stage is semantic capability retrieval. The pipeline reads
-  canonical `capabilities`, ensures missing/stale capability embeddings only
-  when a query needs semantic search, embeds the normalized query, retrieves a
-  top-five shortlist from SQLite-stored vectors, and accepts only a relevant
-  capability.
-- The pipeline builds the keyword baseline from the SQLite `capabilities`
-  table and seeded `capability_examples`, but uses it only when semantic
-  infrastructure is unavailable. The keyword baseline remains limited to the
-  seeded MVP ontology and is not expanded from dynamically discovered
-  documentation.
+- The active intent stage is hybrid routing. The pipeline normalizes the query,
+  builds the Keyword Engine from seeded capability IDs and seeded
+  `capability_examples`, and accepts an immediate `keywordFastPath` only for a
+  valid seeded capability.
+- The semantic stage runs only after the Keyword Engine cannot resolve the
+  query. It reads the full canonical `capabilities` table, ensures
+  missing/stale capability embeddings only when semantic search is actually
+  needed, embeds the normalized query, retrieves a top-five shortlist from
+  SQLite-stored vectors, and accepts only a relevant capability.
+- The keyword baseline remains limited to the seeded MVP ontology and is not
+  expanded from dynamically discovered documentation. Discovered capabilities
+  remain reachable through semantic retrieval after a keyword miss.
 - Ambiguous semantic shortlists may be resolved by Qwen3 1.7B. The resolver
   receives only the user query plus retrieved capability IDs/names/descriptions
   and may return one shortlist ID or `null`.
@@ -1450,7 +1495,8 @@ the current MVP foundation.
 | Capability embedding cache               | Implemented in SQLite                         |
 | Query normalization                      | Implemented                                   |
 | Keyword intent baseline                  | Implemented                                   |
-| Semantic intent retrieval                | Implemented with keyword fallback             |
+| Semantic intent retrieval                | Implemented as keyword-miss fallback          |
+| Hybrid intent routing                    | Implemented with seeded keyword fast path     |
 | Lightweight local model                  | Implemented with Ollama provider              |
 | Legacy closed-set local intent           | Isolated for benchmark/compatibility          |
 | Candidate resolver                       | Implemented                                   |
@@ -1525,7 +1571,7 @@ Rust/Tauri:
   changing ranking semantics.
 - `src-tauri/src/recommendation_pipeline.rs`: application-level orchestration
   service that accepts a raw query, normalizes it, runs the hybrid
-  local-model-with-keyword-fallback intent stage, resolves detected local
+  keyword-fast-path-with-semantic-fallback intent stage, resolves detected local
   candidates, ranks them, generates structured explanations, and returns an
   explicit structured pipeline status.
 - `src-tauri/src/evaluation_methodology.rs`: test-only validation for
@@ -1591,12 +1637,13 @@ Implemented Tauri commands:
   factors. The command is read-only and does not launch, infer, fuzzy-match, use
   an LLM, or fabricate candidates.
 - `get_recommendations_for_query`: accepts one raw natural-language query,
-  normalizes it, attempts local-model intent classification through the provider
-  boundary, falls back to the Keyword Intent Engine when needed, resolves
-  detected local candidates, ranks them, generates deterministic structured
-  explanation reasons, and returns a structured `RecommendationPipelineResult`.
-  Unknown intent and known intent with no local candidates are explicit
-  non-error result statuses and do not fabricate recommendation explanations.
+  normalizes it, runs the Keyword Intent Engine first for accepted seeded
+  capabilities, uses semantic retrieval and optional Qwen shortlist resolution
+  only after a keyword miss, resolves detected local candidates, ranks them,
+  generates deterministic structured explanation reasons, and returns a
+  structured `RecommendationPipelineResult`. Unknown intent and known intent
+  with no local candidates are explicit non-error result statuses and do not
+  fabricate recommendation explanations.
 - `get_local_model_runtime_status`: reads optional Local AI provider state from
   the backend, including Ollama availability, local model list, evaluated
   compatibility, selected/recommended model, readiness, version, and non-fatal

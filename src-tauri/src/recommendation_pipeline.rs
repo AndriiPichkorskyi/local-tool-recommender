@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 
@@ -5,13 +6,13 @@ use serde::Serialize;
 
 use crate::candidate_resolution::{self, CandidateResolutionError};
 use crate::capability_discovery::{
-    self, CapabilityEmbeddingProvider, SemanticShortlistResolverProvider,
+    self, CapabilityEmbeddingProvider, SemanticShortlistResolverProvider, SEEDED_CAPABILITY_ORIGIN,
 };
 use crate::database::models::{CapabilityExampleRecord, CapabilityRecord};
 use crate::database::Repository;
 use crate::keyword_intent_engine::{
     IntentClassification, IntentClassificationStatus, IntentExample, KeywordIntentEngine,
-    KeywordIntentEngineError,
+    KeywordIntentEngineError, KEYWORD_FAST_PATH_INTENT_METHOD,
 };
 use crate::local_model_intent::OllamaProvider;
 use crate::query_normalization::{normalize_query, QueryLanguage};
@@ -103,13 +104,12 @@ where
 {
     let normalized_query = normalize_query(query);
     let capabilities = repository.list_capabilities()?;
-    let intent_engine = keyword_intent_engine_from_repository(repository, &capabilities)?;
-    let intent = capability_discovery::classify_intent_with_semantic_retrieval(
+    let keyword_engine = keyword_intent_engine_from_repository(repository)?;
+    let intent = resolve_intent(
         repository,
         &normalized_query,
         &capabilities,
-        &intent_engine,
-        local_model_provider,
+        &keyword_engine,
         local_model_provider,
     );
 
@@ -169,21 +169,85 @@ where
     })
 }
 
+struct SeededKeywordIntentEngine {
+    engine: KeywordIntentEngine,
+    seeded_capability_ids: BTreeSet<String>,
+}
+
 fn keyword_intent_engine_from_repository(
     repository: &Repository,
-    capabilities: &[CapabilityRecord],
-) -> RecommendationPipelineResultValue<KeywordIntentEngine> {
-    let capability_ids = capabilities
+) -> RecommendationPipelineResultValue<SeededKeywordIntentEngine> {
+    let seeded_capability_ids = repository
+        .list_capability_details()?
         .iter()
+        .filter(|capability| capability.origin == SEEDED_CAPABILITY_ORIGIN)
         .map(|capability| capability.id.clone())
-        .collect::<Vec<_>>();
+        .collect::<BTreeSet<_>>();
     let examples = repository
         .list_capability_examples()?
         .into_iter()
+        .filter(|record| seeded_capability_ids.contains(&record.capability_id))
         .map(intent_example_from_record)
         .collect::<Vec<_>>();
 
-    Ok(KeywordIntentEngine::new(capability_ids, examples)?)
+    Ok(SeededKeywordIntentEngine {
+        engine: KeywordIntentEngine::new(seeded_capability_ids.iter().cloned(), examples)?,
+        seeded_capability_ids,
+    })
+}
+
+fn resolve_intent<P>(
+    repository: &Repository,
+    normalized_query: &crate::query_normalization::NormalizedQuery,
+    capabilities: &[CapabilityRecord],
+    keyword_engine: &SeededKeywordIntentEngine,
+    local_model_provider: &P,
+) -> IntentClassification
+where
+    P: CapabilityEmbeddingProvider + SemanticShortlistResolverProvider,
+{
+    let keyword_intent = keyword_engine.engine.classify(normalized_query);
+
+    if keyword_fast_path_is_eligible(
+        &keyword_intent,
+        capabilities,
+        &keyword_engine.seeded_capability_ids,
+    ) {
+        return keyword_fast_path_intent(keyword_intent);
+    }
+
+    capability_discovery::classify_intent_with_semantic_retrieval(
+        repository,
+        normalized_query,
+        capabilities,
+        &keyword_engine.engine,
+        local_model_provider,
+        local_model_provider,
+    )
+}
+
+fn keyword_fast_path_is_eligible(
+    intent: &IntentClassification,
+    capabilities: &[CapabilityRecord],
+    seeded_capability_ids: &BTreeSet<String>,
+) -> bool {
+    if intent.status != IntentClassificationStatus::Matched {
+        return false;
+    }
+
+    let Some(capability_id) = intent.capability_id.as_deref() else {
+        return false;
+    };
+
+    seeded_capability_ids.contains(capability_id)
+        && capabilities
+            .iter()
+            .any(|capability| capability.id == capability_id)
+}
+
+fn keyword_fast_path_intent(mut intent: IntentClassification) -> IntentClassification {
+    intent.method = KEYWORD_FAST_PATH_INTENT_METHOD.to_string();
+    intent
 }
 
 fn intent_example_from_record(record: CapabilityExampleRecord) -> IntentExample {
@@ -197,19 +261,23 @@ fn intent_example_from_record(record: CapabilityExampleRecord) -> IntentExample 
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     #[cfg(target_os = "macos")]
     use std::path::PathBuf;
+
+    use serde::Deserialize;
 
     use crate::capability_discovery::{
         CapabilityDiscoveryError, CapabilityDiscoveryResult, CapabilityEmbeddingBatch,
         CapabilityEmbeddingProvider, CapabilityEmbeddingRequest, SemanticShortlistResolverProvider,
         SemanticShortlistResolverRequest, SemanticShortlistResolverResponse,
-        SEMANTIC_INTENT_METHOD, SEMANTIC_SHORTLIST_RESOLVER_METHOD,
+        DISCOVERED_CAPABILITY_ORIGIN, SEMANTIC_INTENT_METHOD, SEMANTIC_SHORTLIST_RESOLVER_METHOD,
     };
     use crate::database::models::{
         CapabilityEvidenceRecord, CapabilityRecord, DetectedApplicationRecord,
     };
     use crate::database::{seed_initial_data, DatabaseResult, Repository};
+    use crate::keyword_intent_engine::KEYWORD_FAST_PATH_INTENT_METHOD;
     use crate::local_model_intent::{
         self, LocalModelClassification, LocalModelClassificationRequest, LocalModelInfo,
         LocalModelProvider, LocalModelProviderError, LocalModelProviderResult,
@@ -235,6 +303,19 @@ mod tests {
         "files.archive",
         "system.info",
     ];
+    const SUPPORTED_INTENT_DATASET_JSON: &str =
+        include_str!("../../evaluation/intent-dataset/queries.json");
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct SupportedIntentRecord {
+        #[serde(rename = "id")]
+        _id: String,
+        #[serde(rename = "language")]
+        _language: String,
+        query: String,
+        capability_id: String,
+    }
 
     #[test]
     fn recognizable_query_returns_ranked_recommendations() -> DatabaseResult<()> {
@@ -306,6 +387,82 @@ mod tests {
         assert_eq!(
             result.recommendations[0].explanation.language,
             QueryLanguage::English
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn keyword_fast_path_does_not_call_embedding_or_qwen() -> DatabaseResult<()> {
+        let repository = seeded_repository_with_candidate(
+            "detected-screenshot",
+            "Screenshot",
+            Some("macos-screenshot"),
+            "screen.capture",
+            0.95,
+        )?;
+        let provider = PanicSemanticProvider;
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "зробити скріншот",
+            &provider,
+        )?;
+
+        assert_eq!(result.intent.method, KEYWORD_FAST_PATH_INTENT_METHOD);
+        assert_eq!(
+            result.intent.capability_id.as_deref(),
+            Some("screen.capture")
+        );
+        assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
+        assert_eq!(result.candidate_count, 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn keyword_fast_path_with_no_candidates_does_not_reinterpret_semantically() -> DatabaseResult<()>
+    {
+        let repository = seeded_repository()?;
+        let provider = PanicSemanticProvider;
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "compress video",
+            &provider,
+        )?;
+
+        assert_eq!(result.intent.method, KEYWORD_FAST_PATH_INTENT_METHOD);
+        assert_eq!(
+            result.intent.capability_id.as_deref(),
+            Some("video.compress")
+        );
+        assert_eq!(result.status, RecommendationPipelineStatus::NoCandidates);
+        assert_eq!(result.candidate_count, 0);
+        assert!(result.recommendations.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn local_ai_unavailable_does_not_break_keyword_supported_queries() -> DatabaseResult<()> {
+        let repository = seeded_repository_with_candidate(
+            "detected-screenshot",
+            "Screenshot",
+            Some("macos-screenshot"),
+            "screen.capture",
+            0.95,
+        )?;
+
+        let result = run_pipeline(&repository, "take a screenshot")?;
+
+        assert_eq!(result.intent.method, KEYWORD_FAST_PATH_INTENT_METHOD);
+        assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
+        assert_eq!(
+            result.intent.capability_id.as_deref(),
+            Some("screen.capture")
         );
 
         Ok(())
@@ -384,7 +541,7 @@ mod tests {
 
         let result = run_pipeline(&repository, "take a screenshot")?;
 
-        assert_eq!(result.intent.method, KEYWORD_FALLBACK_INTENT_METHOD);
+        assert_eq!(result.intent.method, KEYWORD_FAST_PATH_INTENT_METHOD);
         assert!(result.intent.confidence > 0.0);
         assert_eq!(
             result.intent.capability_id.as_deref(),
@@ -523,7 +680,41 @@ mod tests {
     }
 
     #[test]
-    fn semantic_intent_enters_normal_candidate_and_ranking_pipeline() -> DatabaseResult<()> {
+    fn hybrid_router_keeps_seeded_dataset_on_keyword_fast_path() -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        let provider = PanicSemanticProvider;
+        let records =
+            serde_json::from_str::<Vec<SupportedIntentRecord>>(SUPPORTED_INTENT_DATASET_JSON)
+                .expect("supported intent fixture should parse");
+
+        assert_eq!(records.len(), 120);
+
+        for record in records {
+            let result = get_recommendations_for_query_with_provider(
+                &repository,
+                PLATFORM,
+                &record.query,
+                &provider,
+            )?;
+
+            assert_eq!(
+                result.intent.method, KEYWORD_FAST_PATH_INTENT_METHOD,
+                "seeded query should use keyword fast path: {}",
+                record.query
+            );
+            assert_eq!(
+                result.intent.capability_id.as_deref(),
+                Some(record.capability_id.as_str()),
+                "seeded query mapped unexpectedly: {}",
+                record.query
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn semantic_fallback_enters_normal_candidate_and_ranking_pipeline() -> DatabaseResult<()> {
         let repository = seeded_repository_with_candidate(
             "detected-preview",
             "Preview",
@@ -536,7 +727,7 @@ mod tests {
         let result = get_recommendations_for_query_with_provider(
             &repository,
             PLATFORM,
-            "merge pdf documents",
+            "staple these documents together",
             &provider,
         )?;
 
@@ -548,6 +739,8 @@ mod tests {
             "detected-preview"
         );
         assert!(result.recommendations[0].ranking_score > 0.0);
+        assert!(provider.embedding_calls.get() > 0);
+        assert_eq!(provider.resolver_calls.get(), 0);
 
         Ok(())
     }
@@ -578,6 +771,181 @@ mod tests {
         assert_eq!(result.status, RecommendationPipelineStatus::NoCandidates);
         assert_eq!(result.candidate_count, 0);
         assert!(result.recommendations.is_empty());
+        assert!(provider.embedding_calls.get() > 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn semantic_fallback_can_select_discovered_capability_without_keyword_rule(
+    ) -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        repository.upsert_capability_with_origin(
+            &CapabilityRecord {
+                id: "discovered.database_backup".to_string(),
+                name: "Database backup".to_string(),
+                description: "Create a backup of a PostgreSQL database.".to_string(),
+            },
+            DISCOVERED_CAPABILITY_ORIGIN,
+        )?;
+        repository.upsert_detected_application(&detected_application(
+            "detected-pgadmin",
+            "pgAdmin 4",
+            None,
+        ))?;
+        repository.upsert_capability_evidence(&capability_evidence(
+            "evidence-pgadmin-database-backup",
+            "detected-pgadmin",
+            "discovered.database_backup",
+            0.72,
+        ))?;
+        let keyword_engine = keyword_intent_engine_from_repository(&repository)?;
+        let keyword_result = keyword_engine
+            .engine
+            .classify(&normalize_query("backup a postgres database"));
+        let provider = FixtureSemanticProvider::default();
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "backup a postgres database",
+            &provider,
+        )?;
+
+        assert_eq!(keyword_result.status, IntentClassificationStatus::Unknown);
+        assert_eq!(result.intent.method, SEMANTIC_INTENT_METHOD);
+        assert_eq!(
+            result.intent.capability_id.as_deref(),
+            Some("discovered.database_backup")
+        );
+        assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
+        assert_eq!(
+            result.recommendations[0].candidate.detected_application.id,
+            "detected-pgadmin"
+        );
+        assert!(provider.embedding_calls.get() > 0);
+        assert_eq!(provider.resolver_calls.get(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn ambiguous_semantic_fallback_invokes_qwen_shortlist_resolver() -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        let provider = AmbiguousPdfSemanticProvider::returning(Some("pdf.split"));
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "pdf pages",
+            &provider,
+        )?;
+
+        assert_eq!(result.intent.method, SEMANTIC_SHORTLIST_RESOLVER_METHOD);
+        assert_eq!(result.intent.capability_id.as_deref(), Some("pdf.split"));
+        assert_eq!(provider.embedding_calls.get(), 2);
+        assert_eq!(provider.resolver_calls.get(), 1);
+        assert_eq!(result.status, RecommendationPipelineStatus::NoCandidates);
+
+        Ok(())
+    }
+
+    #[test]
+    fn low_relevance_semantic_fallback_returns_unknown_intent() -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        let provider = LowRelevanceSemanticProvider::default();
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "приготувати воду",
+            &provider,
+        )?;
+
+        assert_eq!(result.status, RecommendationPipelineStatus::UnknownIntent);
+        assert_eq!(result.intent.method, SEMANTIC_INTENT_METHOD);
+        assert_eq!(result.intent.capability_id, None);
+        assert_ne!(
+            result.intent.capability_id.as_deref(),
+            Some("files.archive")
+        );
+        assert_eq!(provider.resolver_calls.get(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn semantic_infrastructure_failure_after_keyword_miss_does_not_recommend() -> DatabaseResult<()>
+    {
+        let repository = seeded_repository()?;
+        repository.upsert_capability_with_origin(
+            &CapabilityRecord {
+                id: "discovered.database_backup".to_string(),
+                name: "Database backup".to_string(),
+                description: "Create a backup of a PostgreSQL database.".to_string(),
+            },
+            DISCOVERED_CAPABILITY_ORIGIN,
+        )?;
+        repository.upsert_detected_application(&detected_application(
+            "detected-pgadmin",
+            "pgAdmin 4",
+            None,
+        ))?;
+        repository.upsert_capability_evidence(&capability_evidence(
+            "evidence-pgadmin-database-backup",
+            "detected-pgadmin",
+            "discovered.database_backup",
+            0.72,
+        ))?;
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "backup a postgres database",
+            &UnavailableLocalModelProvider,
+        )?;
+
+        assert_eq!(result.status, RecommendationPipelineStatus::UnknownIntent);
+        assert_eq!(result.intent.method, KEYWORD_FALLBACK_INTENT_METHOD);
+        assert_eq!(result.intent.capability_id, None);
+        assert_eq!(result.candidate_count, 0);
+        assert!(result.recommendations.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn keyword_confidence_does_not_affect_ranking_score() -> DatabaseResult<()> {
+        let repository = seeded_repository_with_candidate(
+            "detected-screenshot",
+            "Screenshot",
+            Some("macos-screenshot"),
+            "screen.capture",
+            0.95,
+        )?;
+        let provider = PanicSemanticProvider;
+
+        let phrase_result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "screenshot",
+            &provider,
+        )?;
+        let token_result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "grab a screen image",
+            &provider,
+        )?;
+
+        assert_ne!(
+            phrase_result.intent.confidence,
+            token_result.intent.confidence
+        );
+        assert_eq!(
+            phrase_result.recommendations[0].ranking_score,
+            token_result.recommendations[0].ranking_score
+        );
 
         Ok(())
     }
@@ -619,7 +987,9 @@ mod tests {
 
         repository.upsert_application_setting(LOCAL_MODEL_SELECTED_SETTING_KEY, &selected_model)?;
 
+        let mut keyword_fast_path_results = 0;
         let mut semantic_results = 0;
+        let mut unknown_results = 0;
         for query in [
             "record my screen",
             "merge several pdf files",
@@ -639,16 +1009,26 @@ mod tests {
                 result.intent.confidence
             );
 
-            if result.intent.method == SEMANTIC_INTENT_METHOD
-                || result.intent.method == SEMANTIC_SHORTLIST_RESOLVER_METHOD
-            {
-                semantic_results += 1;
+            match result.intent.method.as_str() {
+                KEYWORD_FAST_PATH_INTENT_METHOD => keyword_fast_path_results += 1,
+                SEMANTIC_INTENT_METHOD | SEMANTIC_SHORTLIST_RESOLVER_METHOD => {
+                    semantic_results += 1
+                }
+                _ => {}
+            }
+
+            if result.status == RecommendationPipelineStatus::UnknownIntent {
+                unknown_results += 1;
             }
         }
 
         assert!(
-            semantic_results > 0,
-            "at least one representative query should complete through semantic retrieval"
+            keyword_fast_path_results >= 7,
+            "seeded representative queries should use the keyword fast path"
+        );
+        assert!(
+            semantic_results + unknown_results > 0,
+            "keyword-miss/OOD query should still exercise the fallback side of the router"
         );
 
         Ok(())
@@ -848,13 +1228,17 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FixtureSemanticProvider;
+    struct FixtureSemanticProvider {
+        embedding_calls: Cell<usize>,
+        resolver_calls: Cell<usize>,
+    }
 
     impl CapabilityEmbeddingProvider for FixtureSemanticProvider {
         fn embed_texts(
             &self,
             request: CapabilityEmbeddingRequest,
         ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+            self.embedding_calls.set(self.embedding_calls.get() + 1);
             Ok(CapabilityEmbeddingBatch {
                 model_version: request.model_id,
                 embeddings: request
@@ -872,6 +1256,7 @@ mod tests {
             &self,
             request: SemanticShortlistResolverRequest,
         ) -> CapabilityDiscoveryResult<SemanticShortlistResolverResponse> {
+            self.resolver_calls.set(self.resolver_calls.get() + 1);
             Ok(SemanticShortlistResolverResponse {
                 capability_id: request
                     .candidates
@@ -882,28 +1267,140 @@ mod tests {
         }
     }
 
+    struct PanicSemanticProvider;
+
+    impl CapabilityEmbeddingProvider for PanicSemanticProvider {
+        fn embed_texts(
+            &self,
+            _request: CapabilityEmbeddingRequest,
+        ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+            panic!("keyword fast path should not request embeddings");
+        }
+    }
+
+    impl SemanticShortlistResolverProvider for PanicSemanticProvider {
+        fn resolve_semantic_shortlist(
+            &self,
+            _request: SemanticShortlistResolverRequest,
+        ) -> CapabilityDiscoveryResult<SemanticShortlistResolverResponse> {
+            panic!("keyword fast path should not invoke Qwen shortlist resolution");
+        }
+    }
+
+    #[derive(Default)]
+    struct LowRelevanceSemanticProvider {
+        resolver_calls: Cell<usize>,
+    }
+
+    impl CapabilityEmbeddingProvider for LowRelevanceSemanticProvider {
+        fn embed_texts(
+            &self,
+            request: CapabilityEmbeddingRequest,
+        ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+            Ok(CapabilityEmbeddingBatch {
+                model_version: request.model_id,
+                embeddings: request.texts.iter().map(|_| vec![0.0; 6]).collect(),
+                elapsed_ms: 1,
+            })
+        }
+    }
+
+    impl SemanticShortlistResolverProvider for LowRelevanceSemanticProvider {
+        fn resolve_semantic_shortlist(
+            &self,
+            _request: SemanticShortlistResolverRequest,
+        ) -> CapabilityDiscoveryResult<SemanticShortlistResolverResponse> {
+            self.resolver_calls.set(self.resolver_calls.get() + 1);
+            Ok(SemanticShortlistResolverResponse {
+                capability_id: None,
+                metrics: None,
+            })
+        }
+    }
+
+    struct AmbiguousPdfSemanticProvider {
+        selected_capability_id: Option<String>,
+        embedding_calls: Cell<usize>,
+        resolver_calls: Cell<usize>,
+    }
+
+    impl AmbiguousPdfSemanticProvider {
+        fn returning(selected_capability_id: Option<&str>) -> Self {
+            Self {
+                selected_capability_id: selected_capability_id.map(str::to_string),
+                embedding_calls: Cell::new(0),
+                resolver_calls: Cell::new(0),
+            }
+        }
+    }
+
+    impl CapabilityEmbeddingProvider for AmbiguousPdfSemanticProvider {
+        fn embed_texts(
+            &self,
+            request: CapabilityEmbeddingRequest,
+        ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+            self.embedding_calls.set(self.embedding_calls.get() + 1);
+            Ok(CapabilityEmbeddingBatch {
+                model_version: request.model_id,
+                embeddings: request
+                    .texts
+                    .iter()
+                    .map(|text| {
+                        let normalized = text.to_ascii_lowercase();
+                        if normalized.contains("merge pdf") || normalized.contains("merge pdfs") {
+                            vec![1.0, 0.0, 0.0]
+                        } else if normalized.contains("split a pdf")
+                            || normalized.contains("split pdf")
+                        {
+                            vec![0.996, 0.004, 0.0]
+                        } else if normalized.contains("pdf pages") {
+                            vec![1.0, 0.0, 0.0]
+                        } else {
+                            vec![0.0, 0.0, 1.0]
+                        }
+                    })
+                    .collect(),
+                elapsed_ms: 1,
+            })
+        }
+    }
+
+    impl SemanticShortlistResolverProvider for AmbiguousPdfSemanticProvider {
+        fn resolve_semantic_shortlist(
+            &self,
+            _request: SemanticShortlistResolverRequest,
+        ) -> CapabilityDiscoveryResult<SemanticShortlistResolverResponse> {
+            self.resolver_calls.set(self.resolver_calls.get() + 1);
+            Ok(SemanticShortlistResolverResponse {
+                capability_id: self.selected_capability_id.clone(),
+                metrics: None,
+            })
+        }
+    }
+
     fn fixture_embedding(text: &str) -> Vec<f32> {
         let normalized = text.to_ascii_lowercase();
 
         if normalized.contains("screenshot") || normalized.contains("screen capture") {
-            return vec![1.0, 0.0, 0.0, 0.0, 0.0];
+            return vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         }
 
         if normalized.contains("record") && normalized.contains("screen") {
-            return vec![0.0, 1.0, 0.0, 0.0, 0.0];
+            return vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
         }
 
         if normalized.contains("extract text")
             || normalized.contains("recognize readable text")
             || normalized.contains("ocr")
         {
-            return vec![0.0, 0.0, 1.0, 0.0, 0.0];
+            return vec![0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
         }
 
         if (normalized.contains("merge") || normalized.contains("combine"))
             && normalized.contains("pdf")
+            || normalized.contains("staple these documents together")
         {
-            return vec![0.0, 0.0, 0.0, 1.0, 0.0];
+            return vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         }
 
         if normalized.contains("video")
@@ -912,10 +1409,17 @@ mod tests {
                 || normalized.contains("smaller"))
             || normalized.contains("make this file smaller")
         {
-            return vec![0.0, 0.0, 0.0, 0.0, 1.0];
+            return vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
         }
 
-        vec![0.01, 0.01, 0.01, 0.01, 0.01]
+        if normalized.contains("database backup")
+            || normalized.contains("postgres")
+            || normalized.contains("postgresql")
+        {
+            return vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        }
+
+        vec![0.01, 0.01, 0.01, 0.01, 0.01, 0.01]
     }
 
     #[cfg(target_os = "macos")]

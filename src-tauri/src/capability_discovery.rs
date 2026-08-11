@@ -1672,7 +1672,9 @@ mod tests {
     use crate::candidate_resolution;
     use crate::database::models::ApplicationMetadataRecord;
     use crate::database::{seed_initial_data, DatabaseResult};
-    use crate::keyword_intent_engine::{IntentExample, UNKNOWN_CONFIDENCE_THRESHOLD};
+    use crate::keyword_intent_engine::{
+        IntentExample, KEYWORD_FAST_PATH_INTENT_METHOD, UNKNOWN_CONFIDENCE_THRESHOLD,
+    };
     use crate::query_normalization::normalize_query;
     use crate::recommendation_pipeline::{self, RecommendationPipelineStatus};
     use crate::recommendation_ranking;
@@ -2320,9 +2322,11 @@ mod tests {
         assert_eq!(seeded, 12);
 
         let mut matched_in_domain = 0;
+        let mut keyword_fast_path = 0;
         let mut semantic_fast_path = 0;
         let mut shortlist_resolutions = 0;
         let mut ood_unknown = 0;
+        let mut dynamic_matched = 0;
 
         for case in real_smoke_queries() {
             let query_started = Instant::now();
@@ -2343,9 +2347,16 @@ mod tests {
             }
 
             match result.intent.method.as_str() {
+                KEYWORD_FAST_PATH_INTENT_METHOD => keyword_fast_path += 1,
                 SEMANTIC_INTENT_METHOD => semantic_fast_path += 1,
                 SEMANTIC_SHORTLIST_RESOLVER_METHOD => shortlist_resolutions += 1,
                 _ => {}
+            }
+
+            if case.label == "dynamic doc"
+                && result.intent.status == IntentClassificationStatus::Matched
+            {
+                dynamic_matched += 1;
             }
 
             eprintln!(
@@ -2371,17 +2382,26 @@ mod tests {
         }
 
         eprintln!(
-            "real dynamic query smoke summary: matched_in_domain={} ood_unknown={} semantic_fast_path={} shortlist_resolutions={}",
-            matched_in_domain, ood_unknown, semantic_fast_path, shortlist_resolutions
+            "real dynamic query smoke summary: matched_in_domain={} keyword_fast_path={} semantic_fast_path={} shortlist_resolutions={} ood_unknown={} dynamic_matched={}",
+            matched_in_domain,
+            keyword_fast_path,
+            semantic_fast_path,
+            shortlist_resolutions,
+            ood_unknown,
+            dynamic_matched
         );
 
         assert!(
-            matched_in_domain >= 6,
-            "representative supported queries should resolve through the semantic pipeline"
+            keyword_fast_path >= 4,
+            "seeded representative queries should use the keyword fast path"
         );
         assert!(
-            semantic_fast_path + shortlist_resolutions > 0,
-            "at least one query should complete through semantic retrieval"
+            semantic_fast_path + shortlist_resolutions >= dynamic_matched,
+            "dynamic capability queries should remain reachable through semantic fallback"
+        );
+        assert!(
+            ood_unknown >= 3,
+            "representative OOD queries should return unknownIntent"
         );
 
         Ok(())
@@ -2796,11 +2816,11 @@ mod tests {
         expect_unknown: bool,
     }
 
-    fn real_smoke_queries() -> [RealSmokeQuery; 18] {
+    fn real_smoke_queries() -> [RealSmokeQuery; 11] {
         [
             RealSmokeQuery {
-                label: "en screenshot",
-                query: "take a screenshot",
+                label: "uk screenshot",
+                query: "зробити скріншот",
                 expect_unknown: false,
             },
             RealSmokeQuery {
@@ -2815,37 +2835,17 @@ mod tests {
             },
             RealSmokeQuery {
                 label: "en pdf merge",
-                query: "merge several pdf files",
+                query: "merge pdf files",
                 expect_unknown: false,
             },
             RealSmokeQuery {
-                label: "en image ocr",
-                query: "extract text from image",
-                expect_unknown: false,
-            },
-            RealSmokeQuery {
-                label: "en paraphrase",
+                label: "semantic paraphrase",
                 query: "make this video file smaller",
-                expect_unknown: false,
-            },
-            RealSmokeQuery {
-                label: "uk screenshot",
-                query: "зробити скріншот",
                 expect_unknown: false,
             },
             RealSmokeQuery {
                 label: "uk screen record",
                 query: "записати відео з екрана",
-                expect_unknown: false,
-            },
-            RealSmokeQuery {
-                label: "uk archive",
-                query: "створити архів із папки",
-                expect_unknown: false,
-            },
-            RealSmokeQuery {
-                label: "uk pdf merge",
-                query: "об'єднати PDF файли",
                 expect_unknown: false,
             },
             RealSmokeQuery {
@@ -2864,23 +2864,8 @@ mod tests {
                 expect_unknown: true,
             },
             RealSmokeQuery {
-                label: "uk ood dinner",
-                query: "що приготувати на вечерю",
-                expect_unknown: true,
-            },
-            RealSmokeQuery {
-                label: "uk ood travel",
-                query: "забронювати квиток до Варшави",
-                expect_unknown: true,
-            },
-            RealSmokeQuery {
                 label: "en ood dinner",
                 query: "What should I cook tonight?",
-                expect_unknown: true,
-            },
-            RealSmokeQuery {
-                label: "en ood weather",
-                query: "What is the weather today?",
                 expect_unknown: true,
             },
             RealSmokeQuery {

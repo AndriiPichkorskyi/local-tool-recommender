@@ -1713,7 +1713,7 @@ fn render_markdown_report(
 
 ## Goal
 
-Compare the deterministic Keyword Intent Engine with the current production semantic/local intent pipeline for the Local Tool Recommender MVP. This report measures intent classification only; recommendation Top-1/Top-3 ranking is out of scope.
+Compare the deterministic Keyword Intent Engine with the then-current production semantic/local intent pipeline for the Local Tool Recommender MVP. This report measures intent classification only; recommendation Top-1/Top-3 ranking is out of scope.
 
 ## Compared Systems
 
@@ -1838,6 +1838,14 @@ Dynamic capability support is semantic-only capability coverage. It is not count
 ## Final Conclusion
 
 Prefer semantic/local intent when the system needs paraphrase tolerance, dynamic capabilities, or semantic OOD rejection and when the local Ollama runtime is available. Retain the Keyword Engine because it is deterministic, fast, model-free, and provides a recovery path when embeddings or Qwen are unavailable or fail.
+
+## Follow-Up Engineering Decision
+
+The comparison above measured the semantic-first production architecture that existed at the time of the run. Those historical measurements are preserved unchanged.
+
+The measured trade-off motivates a production routing change: use the deterministic Keyword Engine first for the original seeded MVP capability ontology, then invoke semantic retrieval only when keyword classification returns unknown. Accepted seeded keyword matches now take a `keywordFastPath` route directly to the Candidate Resolver. Semantic retrieval remains in production as the extension path for dynamically discovered capabilities and uncovered paraphrases, and Qwen3 1.7B remains limited to ambiguous semantic shortlists.
+
+This decision uses the cheapest reliable mechanism first. The Keyword Engine had stronger seeded-domain accuracy in this controlled comparison, avoided local model latency, avoided the roughly 3.32 GB Ollama-reported combined model memory observed here, and avoided the high semantic-first Qwen resolver call count. Semantic/local inference is still justified where the fixed keyword ontology is insufficient.
 
 ## Limitations
 
