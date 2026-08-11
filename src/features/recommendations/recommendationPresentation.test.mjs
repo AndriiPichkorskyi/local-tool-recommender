@@ -3,11 +3,20 @@ import test from "node:test";
 
 import {
   actionAvailability,
+  capabilityDisplayName,
   availabilityBadges,
   capabilityLabel,
+  errorStatePresentation,
   formatMatchStrength,
+  idleStatePresentation,
+  loadingStateForQuery,
+  loadingStatePresentation,
+  noCandidatesPresentation,
+  semanticUnavailablePresentation,
   shouldSubmitQuery,
+  shouldRenderRecommendationUi,
   splitRecommendations,
+  unknownIntentPresentation,
   visibleExplanationReasons,
 } from "./recommendationPresentation.js";
 
@@ -19,6 +28,10 @@ test("empty primary query does not submit", () => {
 test("capability labels are user-readable in English and Ukrainian", () => {
   assert.equal(capabilityLabel("screen.record", "en"), "Screen recording");
   assert.equal(capabilityLabel("screen.record", "uk"), "Запис екрана");
+  assert.equal(
+    capabilityDisplayName(capability("discovered.database_backup", "Database backup"), null, "en"),
+    "Database backup",
+  );
 });
 
 test("match strength is not presented as probability", () => {
@@ -89,6 +102,75 @@ test("unsupported launch action is not presented as functional", () => {
   assert.equal(action.label, "Open unavailable");
 });
 
+test("idle and loading states have distinct presentation and loading clears stale result", () => {
+  const idle = idleStatePresentation();
+  const loading = loadingStateForQuery("  merge pdfs  ");
+  const loadingCopy = loadingStatePresentation(loading.query);
+
+  assert.equal(idle.title, "Describe what you want to do");
+  assert.deepEqual(loading, { query: "merge pdfs", status: "loading" });
+  assert.equal("result" in loading, false);
+  assert.equal(loadingCopy.title, "Finding recommendations");
+  assert.equal(loadingCopy.description.includes("merge pdfs"), true);
+});
+
+test("recommendation state is the only state that renders recommendation UI", () => {
+  const recommended = pipelineResult("recommendations", "screen.capture", [
+    recommendation("screenshot", "Screenshot", "screen.capture"),
+  ]);
+  const unknown = pipelineResult("unknownIntent", null, []);
+  const noCandidates = pipelineResult("noCandidates", "image.ocr", []);
+  const semanticUnavailable = pipelineResult("semanticUnavailable", null, []);
+
+  assert.equal(shouldRenderRecommendationUi(recommended), true);
+  assert.equal(shouldRenderRecommendationUi(unknown), false);
+  assert.equal(shouldRenderRecommendationUi(noCandidates), false);
+  assert.equal(shouldRenderRecommendationUi(semanticUnavailable), false);
+});
+
+test("unknown intent presentation does not imply a missing application", () => {
+  const presentation = unknownIntentPresentation(pipelineResult("unknownIntent", null, []));
+
+  assert.equal(presentation.title, "Supported local task not recognized");
+  assert.equal(presentation.description.includes("supported local task"), true);
+  assert.equal(presentation.description.includes("install"), false);
+});
+
+test("no-candidates presentation preserves capability meaning", () => {
+  const presentation = noCandidatesPresentation(
+    pipelineResult("noCandidates", "image.ocr", [], capability("image.ocr", "Image OCR")),
+  );
+
+  assert.equal(presentation.eyebrow, "Intent detected");
+  assert.equal(presentation.title, "Image text extraction");
+  assert.equal(presentation.description.includes("No detected local tool"), true);
+  assert.equal(presentation.meta.includes("image.ocr"), true);
+});
+
+test("dynamic no-candidates presentation uses backend capability context", () => {
+  const presentation = noCandidatesPresentation(
+    pipelineResult(
+      "noCandidates",
+      "discovered.database_backup",
+      [],
+      capability("discovered.database_backup", "Database backup"),
+    ),
+  );
+
+  assert.equal(presentation.title, "Database backup");
+  assert.equal(presentation.capabilityDescription, "Create a backup of a PostgreSQL database.");
+});
+
+test("semantic-unavailable and unexpected-error states are separate", () => {
+  const semantic = semanticUnavailablePresentation(pipelineResult("semanticUnavailable", null, []));
+  const error = errorStatePresentation("Database failed");
+
+  assert.equal(semantic.title, "Semantic matching unavailable");
+  assert.equal(semantic.description.includes("Keyword-supported tasks still work"), true);
+  assert.equal(error.title, "Recommendation search failed");
+  assert.equal(error.description, "Database failed");
+});
+
 /**
  * @param {string} id
  * @param {string} name
@@ -147,5 +229,37 @@ function recommendation(id, name, capabilityId, reasonTexts = ["Backend reason"]
     },
     factors: [],
     rankingScore: 91.5,
+  };
+}
+
+function pipelineResult(status, capabilityId, recommendations, capabilityRecord = null) {
+  return {
+    candidateCount: recommendations.length,
+    capability: capabilityRecord,
+    intent: {
+      alternatives: [],
+      capabilityId,
+      confidence: capabilityId ? 0.86 : 0,
+      matches: [],
+      method: status === "semanticUnavailable" ? "keywordFallback" : "semantic",
+      status: capabilityId ? "matched" : "unknown",
+    },
+    language: "en",
+    normalizedQuery: "fixture query",
+    originalQuery: "fixture query",
+    recommendations,
+    status,
+    tokens: ["fixture", "query"],
+  };
+}
+
+function capability(id, name) {
+  return {
+    description:
+      id === "discovered.database_backup"
+        ? "Create a backup of a PostgreSQL database."
+        : `${name} capability.`,
+    id,
+    name,
   };
 }

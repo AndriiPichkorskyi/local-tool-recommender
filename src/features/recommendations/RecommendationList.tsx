@@ -1,6 +1,6 @@
 import type { RecommendationPipelineResult } from "../../types/ipc";
 import {
-  capabilityLabel,
+  capabilityDisplayName,
   formatMatchStrength,
   splitRecommendations,
 } from "./recommendationPresentation";
@@ -26,7 +26,7 @@ export default function RecommendationList({ result }: RecommendationListProps) 
       <div className="recommendation-list__header">
         <div>
           <p className="command-palette__eyebrow">Recommendation results</p>
-          <h2>{capabilityLabel(capabilityId, result.language)}</h2>
+          <h2>{capabilityDisplayName(result.capability, capabilityId, result.language)}</h2>
           <p>
             {result.language === "uk" ? "Сила збігу" : "Match strength"}:{" "}
             {formatMatchStrength(result.intent.confidence, result.language)}

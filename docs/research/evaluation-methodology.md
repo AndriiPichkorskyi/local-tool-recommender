@@ -37,6 +37,29 @@ runs should be performed and reported.
 - Recommendation scenario: a frozen device-state fixture evaluated after intent
   has already resolved to a capability.
 
+## Negative Result Semantics
+
+End-to-end recommendation evaluation must keep intent recognition separate from
+local application availability.
+
+`unknownIntent` means the system could not identify a sufficiently relevant
+supported capability after keyword routing and any available semantic checks.
+For example, `приготувати воду` should remain unknown and must not be coerced
+to `files.archive` or any other nearby local-tool capability.
+
+`noCandidates` means the intent was understood and a canonical capability was
+accepted, but the Candidate Resolver found no detected local application with
+persisted evidence for that capability. For example, `image.ocr` can be a valid
+understood capability even when the current device has zero eligible local tools
+with confirmed OCR evidence. This is a recommendation availability result, not
+an intent failure, and it must not trigger semantic reinterpretation.
+
+`semanticUnavailable` means the seeded Keyword Engine could not resolve the
+query and optional Local AI semantic infrastructure could not complete. This is
+different from both OOD rejection and no local candidate availability: the
+system could not perform the semantic check needed to decide whether a
+keyword-miss query maps to a supported capability.
+
 ## Datasets
 
 The current evaluation fixtures are:
@@ -378,8 +401,10 @@ Do not include:
 Report separately:
 
 - keyword fast-path latency;
-- keyword fallback latency after semantic/local infrastructure failure, where
-  that legacy or error-recovery path is still exercised;
+- recoverable `semanticUnavailable` latency after keyword miss and
+  semantic/local infrastructure failure;
+- keyword fallback latency where legacy or compatibility paths still exercise
+  it;
 - semantic fast-path latency;
 - semantic plus Qwen shortlist resolver latency;
 - complete recommendation latency;

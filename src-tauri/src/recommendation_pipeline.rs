@@ -29,6 +29,7 @@ pub struct RecommendationPipelineResult {
     pub language: QueryLanguage,
     pub tokens: Vec<String>,
     pub intent: IntentClassification,
+    pub capability: Option<CapabilityRecord>,
     pub status: RecommendationPipelineStatus,
     pub candidate_count: usize,
     pub recommendations: Vec<ExplainedRecommendation>,
@@ -40,6 +41,7 @@ pub enum RecommendationPipelineStatus {
     Recommendations,
     UnknownIntent,
     NoCandidates,
+    SemanticUnavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,13 +107,14 @@ where
     let normalized_query = normalize_query(query);
     let capabilities = repository.list_capabilities()?;
     let keyword_engine = keyword_intent_engine_from_repository(repository)?;
-    let intent = resolve_intent(
+    let resolved_intent = resolve_intent(
         repository,
         &normalized_query,
         &capabilities,
         &keyword_engine,
         local_model_provider,
     );
+    let intent = resolved_intent.intent;
 
     if intent.status == IntentClassificationStatus::Unknown {
         return Ok(RecommendationPipelineResult {
@@ -120,7 +123,12 @@ where
             language: normalized_query.language,
             tokens: normalized_query.tokens,
             intent,
-            status: RecommendationPipelineStatus::UnknownIntent,
+            capability: None,
+            status: if resolved_intent.semantic_unavailable {
+                RecommendationPipelineStatus::SemanticUnavailable
+            } else {
+                RecommendationPipelineStatus::UnknownIntent
+            },
             candidate_count: 0,
             recommendations: Vec::new(),
         });
@@ -130,6 +138,7 @@ where
         .capability_id
         .as_deref()
         .expect("matched intent includes a capability id");
+    let capability = capability_context(&capabilities, capability_id);
     let candidates = candidate_resolution::resolve_candidates(repository, platform, capability_id)?;
     let candidate_count = candidates.len();
 
@@ -140,6 +149,7 @@ where
             language: normalized_query.language,
             tokens: normalized_query.tokens,
             intent,
+            capability,
             status: RecommendationPipelineStatus::NoCandidates,
             candidate_count,
             recommendations: Vec::new(),
@@ -163,10 +173,17 @@ where
         language: normalized_query.language,
         tokens: normalized_query.tokens,
         intent,
+        capability,
         status,
         candidate_count,
         recommendations,
     })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ResolvedIntent {
+    intent: IntentClassification,
+    semantic_unavailable: bool,
 }
 
 struct SeededKeywordIntentEngine {
@@ -202,7 +219,7 @@ fn resolve_intent<P>(
     capabilities: &[CapabilityRecord],
     keyword_engine: &SeededKeywordIntentEngine,
     local_model_provider: &P,
-) -> IntentClassification
+) -> ResolvedIntent
 where
     P: CapabilityEmbeddingProvider + SemanticShortlistResolverProvider,
 {
@@ -213,17 +230,35 @@ where
         capabilities,
         &keyword_engine.seeded_capability_ids,
     ) {
-        return keyword_fast_path_intent(keyword_intent);
+        return ResolvedIntent {
+            intent: keyword_fast_path_intent(keyword_intent),
+            semantic_unavailable: false,
+        };
     }
 
-    capability_discovery::classify_intent_with_semantic_retrieval(
+    let outcome = capability_discovery::classify_intent_with_semantic_retrieval_outcome(
         repository,
         normalized_query,
         capabilities,
         &keyword_engine.engine,
         local_model_provider,
         local_model_provider,
-    )
+    );
+
+    ResolvedIntent {
+        intent: outcome.intent,
+        semantic_unavailable: outcome.semantic_unavailable,
+    }
+}
+
+fn capability_context(
+    capabilities: &[CapabilityRecord],
+    capability_id: &str,
+) -> Option<CapabilityRecord> {
+    capabilities
+        .iter()
+        .find(|capability| capability.id == capability_id)
+        .cloned()
 }
 
 fn keyword_fast_path_is_eligible(
@@ -471,12 +506,45 @@ mod tests {
     #[test]
     fn unknown_query_returns_unknown_intent_without_recommendations() -> DatabaseResult<()> {
         let repository = seeded_repository()?;
+        let provider = LowRelevanceSemanticProvider::default();
 
-        let result = run_pipeline(&repository, "What should I cook tonight?")?;
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "What should I cook tonight?",
+            &provider,
+        )?;
 
         assert_eq!(result.status, RecommendationPipelineStatus::UnknownIntent);
         assert_eq!(result.intent.status, IntentClassificationStatus::Unknown);
         assert_eq!(result.intent.capability_id, None);
+        assert_eq!(result.capability, None);
+        assert_eq!(result.candidate_count, 0);
+        assert!(result.recommendations.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn cooking_water_regression_returns_unknown_intent() -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        let provider = LowRelevanceSemanticProvider::default();
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "приготувати воду",
+            &provider,
+        )?;
+
+        assert_eq!(result.status, RecommendationPipelineStatus::UnknownIntent);
+        assert_eq!(result.intent.status, IntentClassificationStatus::Unknown);
+        assert_eq!(result.intent.capability_id, None);
+        assert_ne!(
+            result.intent.capability_id.as_deref(),
+            Some("files.archive")
+        );
+        assert_eq!(result.capability, None);
         assert_eq!(result.candidate_count, 0);
         assert!(result.recommendations.is_empty());
 
@@ -493,6 +561,13 @@ mod tests {
         assert_eq!(result.status, RecommendationPipelineStatus::NoCandidates);
         assert_eq!(
             result.intent.capability_id.as_deref(),
+            Some("video.compress")
+        );
+        assert_eq!(
+            result
+                .capability
+                .as_ref()
+                .map(|capability| capability.id.as_str()),
             Some("video.compress")
         );
         assert_eq!(result.candidate_count, 0);
@@ -607,15 +682,30 @@ mod tests {
     fn unknown_and_no_candidate_pipeline_states_do_not_fabricate_explanations() -> DatabaseResult<()>
     {
         let repository = seeded_repository()?;
+        let provider = LowRelevanceSemanticProvider::default();
 
-        let unknown = run_pipeline(&repository, "What should I cook tonight?")?;
+        let unknown = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "What should I cook tonight?",
+            &provider,
+        )?;
         let no_candidates = run_pipeline(&repository, "compress video")?;
 
         assert_eq!(unknown.status, RecommendationPipelineStatus::UnknownIntent);
+        assert_eq!(unknown.intent.capability_id, None);
+        assert_eq!(unknown.capability, None);
         assert!(unknown.recommendations.is_empty());
         assert_eq!(
             no_candidates.status,
             RecommendationPipelineStatus::NoCandidates
+        );
+        assert_eq!(
+            no_candidates
+                .capability
+                .as_ref()
+                .map(|capability| capability.id.as_str()),
+            Some("video.compress")
         );
         assert!(no_candidates.recommendations.is_empty());
 
@@ -769,9 +859,59 @@ mod tests {
             Some("video.compress")
         );
         assert_eq!(result.status, RecommendationPipelineStatus::NoCandidates);
+        assert_eq!(
+            result
+                .capability
+                .as_ref()
+                .map(|capability| capability.id.as_str()),
+            Some("video.compress")
+        );
         assert_eq!(result.candidate_count, 0);
         assert!(result.recommendations.is_empty());
-        assert!(provider.embedding_calls.get() > 0);
+        assert_eq!(provider.embedding_calls.get(), 2);
+        assert_eq!(provider.resolver_calls.get(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn semantic_discovered_capability_without_candidates_returns_no_candidates(
+    ) -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        repository.upsert_capability_with_origin(
+            &CapabilityRecord {
+                id: "discovered.database_backup".to_string(),
+                name: "Database backup".to_string(),
+                description: "Create a backup of a PostgreSQL database.".to_string(),
+            },
+            DISCOVERED_CAPABILITY_ORIGIN,
+        )?;
+        let provider = FixtureSemanticProvider::default();
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "backup a postgres database",
+            &provider,
+        )?;
+
+        assert_eq!(result.intent.method, SEMANTIC_INTENT_METHOD);
+        assert_eq!(
+            result.intent.capability_id.as_deref(),
+            Some("discovered.database_backup")
+        );
+        assert_eq!(result.status, RecommendationPipelineStatus::NoCandidates);
+        assert_eq!(
+            result
+                .capability
+                .as_ref()
+                .map(|capability| capability.name.as_str()),
+            Some("Database backup")
+        );
+        assert_eq!(result.candidate_count, 0);
+        assert!(result.recommendations.is_empty());
+        assert_eq!(provider.embedding_calls.get(), 2);
+        assert_eq!(provider.resolver_calls.get(), 0);
 
         Ok(())
     }
@@ -905,9 +1045,13 @@ mod tests {
             &UnavailableLocalModelProvider,
         )?;
 
-        assert_eq!(result.status, RecommendationPipelineStatus::UnknownIntent);
+        assert_eq!(
+            result.status,
+            RecommendationPipelineStatus::SemanticUnavailable
+        );
         assert_eq!(result.intent.method, KEYWORD_FALLBACK_INTENT_METHOD);
         assert_eq!(result.intent.capability_id, None);
+        assert_eq!(result.capability, None);
         assert_eq!(result.candidate_count, 0);
         assert!(result.recommendations.is_empty());
 

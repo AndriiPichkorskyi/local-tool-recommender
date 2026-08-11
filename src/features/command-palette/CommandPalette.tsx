@@ -10,9 +10,14 @@ import ScanDiagnosticsPanel from "../diagnostics/ScanDiagnosticsPanel";
 import LocalModelStatusPanel from "../local-model/LocalModelStatusPanel";
 import RecommendationList from "../recommendations/RecommendationList";
 import {
-  capabilityLabel,
-  formatMatchStrength,
+  errorStatePresentation,
+  idleStatePresentation,
+  loadingStateForQuery,
+  loadingStatePresentation,
+  noCandidatesPresentation,
+  semanticUnavailablePresentation,
   shouldSubmitQuery,
+  unknownIntentPresentation,
 } from "../recommendations/recommendationPresentation";
 
 type RecommendationUiState =
@@ -21,6 +26,7 @@ type RecommendationUiState =
   | { result: RecommendationPipelineResult; status: "recommendations" }
   | { result: RecommendationPipelineResult; status: "unknownIntent" }
   | { result: RecommendationPipelineResult; status: "noCandidates" }
+  | { result: RecommendationPipelineResult; status: "semanticUnavailable" }
   | { message: string; query: string; status: "error" };
 
 /**
@@ -45,7 +51,7 @@ export default function CommandPalette() {
 
     const requestId = requestSequence.current + 1;
     requestSequence.current = requestId;
-    setState({ query: trimmedQuery, status: "loading" });
+    setState(loadingStateForQuery(trimmedQuery));
 
     try {
       const result = await getRecommendationsForQuery(trimmedQuery);
@@ -70,12 +76,9 @@ export default function CommandPalette() {
 
   function renderBody() {
     if (state.status === "loading") {
-      return (
-        <LoadingState
-          description={`Checking "${state.query}" against detected local tools.`}
-          title="Finding recommendations"
-        />
-      );
+      const presentation = loadingStatePresentation(state.query);
+
+      return <LoadingState description={presentation.description} title={presentation.title} />;
     }
 
     if (state.status === "recommendations") {
@@ -90,24 +93,27 @@ export default function CommandPalette() {
       return <NoCandidatesState result={state.result} />;
     }
 
+    if (state.status === "semanticUnavailable") {
+      return <SemanticUnavailableState result={state.result} />;
+    }
+
     if (state.status === "error") {
+      const presentation = errorStatePresentation(state.message);
+
       return (
         <ErrorState
-          description={state.message || "Could not run the recommendation pipeline."}
+          description={presentation.description}
           onRetry={() => {
             void submitQuery(state.query);
           }}
-          title="Recommendation search failed"
+          title={presentation.title}
         />
       );
     }
 
-    return (
-      <EmptyState
-        description="Use the primary input above for natural-language tasks. Device Analysis below is only for inspecting detected applications."
-        title="Describe what you want to do"
-      />
-    );
+    const presentation = idleStatePresentation();
+
+    return <EmptyState description={presentation.description} title={presentation.title} />;
   }
 
   return (
@@ -156,24 +162,13 @@ export default function CommandPalette() {
 }
 
 function UnknownIntentState({ result }: { result: RecommendationPipelineResult }) {
-  const isUkrainian = result.language === "uk";
+  const presentation = unknownIntentPresentation(result);
 
-  return (
-    <EmptyState
-      description={
-        isUkrainian
-          ? `Спробуйте описати задачу іншими словами. Запит: "${result.originalQuery}".`
-          : `Try describing the task another way. Query: "${result.originalQuery}".`
-      }
-      title={isUkrainian ? "Не вдалося визначити задачу" : "Task not recognized"}
-    />
-  );
+  return <EmptyState description={presentation.description} title={presentation.title} />;
 }
 
 function NoCandidatesState({ result }: { result: RecommendationPipelineResult }) {
-  const capabilityId = result.intent.capabilityId;
-  const label = capabilityLabel(capabilityId, result.language);
-  const isUkrainian = result.language === "uk";
+  const presentation = noCandidatesPresentation(result);
 
   return (
     <section className="state-panel state-panel--quiet">
@@ -181,21 +176,18 @@ function NoCandidatesState({ result }: { result: RecommendationPipelineResult })
         0
       </div>
       <div className="state-panel__content">
-        <p className="command-palette__eyebrow">
-          {isUkrainian ? "Задачу визначено" : "Intent detected"}
-        </p>
-        <h2>{label}</h2>
-        <p>
-          {isUkrainian
-            ? "На цьому пристрої не знайдено локального інструмента з підтвердженою підтримкою цієї можливості."
-            : "No detected local tool has confirmed evidence for this capability on this device."}
-        </p>
-        <p className="recommendation-result__meta">
-          {isUkrainian ? "Сила збігу" : "Match strength"}:{" "}
-          {formatMatchStrength(result.intent.confidence, result.language)}
-          {capabilityId ? <span> · {capabilityId}</span> : null}
-        </p>
+        <p className="command-palette__eyebrow">{presentation.eyebrow}</p>
+        <h2>{presentation.title}</h2>
+        <p>{presentation.description}</p>
+        {presentation.capabilityDescription ? <p>{presentation.capabilityDescription}</p> : null}
+        <p className="recommendation-result__meta">{presentation.meta}</p>
       </div>
     </section>
   );
+}
+
+function SemanticUnavailableState({ result }: { result: RecommendationPipelineResult }) {
+  const presentation = semanticUnavailablePresentation(result);
+
+  return <EmptyState description={presentation.description} title={presentation.title} />;
 }

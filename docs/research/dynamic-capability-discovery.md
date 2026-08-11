@@ -183,8 +183,9 @@ Fast path:
   keyword miss;
 - ambiguous high-relevance shortlists use Qwen3 1.7B;
 - low semantic relevance returns `unknownIntent`;
-- embedding/provider infrastructure failure after a keyword miss returns the
-  safest existing fallback state and does not fabricate a capability.
+- embedding/provider infrastructure failure after a keyword miss returns
+  `semanticUnavailable`, not `unknownIntent`, because semantic retrieval did
+  not actually complete and reject the query.
 
 Qwen receives only the query and the retrieved shortlist of 3-5 capability
 IDs/names/descriptions. It cannot create capabilities, see application data, or
@@ -199,6 +200,15 @@ semantically.
 Candidate Resolver still receives only a canonical capability ID. It returns
 only detected local applications with persisted `capability_evidence` for that
 capability.
+
+Negative recommendation states are intentionally separated. `unknownIntent`
+means no sufficiently relevant capability was accepted after keyword and
+available semantic checks. `noCandidates` means a canonical capability was
+accepted, but no detected local application has persisted evidence for it; the
+pipeline does not rerun semantic retrieval or reinterpret the query after this
+candidate miss. `semanticUnavailable` means the query missed the seeded keyword
+fast path and optional Local AI semantic infrastructure could not complete, so
+the system cannot honestly decide whether the task is unsupported.
 
 Ranking remains deterministic. Embedding score and Qwen output do not modify
 ranking score or ranking order. `local_ai_documentation` evidence contributes
@@ -226,8 +236,13 @@ Deterministic unit tests cover:
 - seeded 120-query regression through the hybrid router without real Ollama;
 - semantic fallback selecting seeded capabilities missed by keyword rules;
 - semantic fallback selecting a dynamically discovered capability;
-- keyword fallback on semantic infrastructure failure;
+- recoverable `semanticUnavailable` after keyword miss and semantic
+  infrastructure failure;
+- keyword-supported requests staying usable when semantic infrastructure is
+  unavailable;
 - candidate resolver evidence requirements;
+- `noCandidates` retaining capability context and remaining separate from
+  `unknownIntent`;
 - keyword confidence not affecting ranking score;
 - deterministic ranking independence from semantic score.
 

@@ -731,7 +731,9 @@ LocalModelProvider
   classification, `semantic` for semantic fast-path retrieval,
   `semanticShortlistResolver` for Qwen shortlist resolution, `localModel` for
   legacy closed-set compatibility code, and `keywordFallback` when legacy or
-  semantic/local failure handling falls back to keyword classification.
+  semantic/local failure handling falls back to keyword classification. In the
+  production pipeline, a keyword miss followed by semantic infrastructure
+  failure is surfaced as `semanticUnavailable` rather than `unknownIntent`.
 - Local-model confidence remains an uncalibrated model-reported match strength
   in the legacy path. It must not be presented as a statistical probability.
 - The selected local model is persisted in SQLite application settings under
@@ -976,10 +978,11 @@ Current implementation:
   not know which intent provider produced them.
 - Output is `RecommendationPipelineResult`, containing the original query,
   normalized query text, detected query language, normalized tokens, full
-  `IntentClassification`, status, candidate count, and explained ranked
-  recommendations.
+  `IntentClassification`, optional matched capability context, status,
+  candidate count, and explained ranked recommendations.
 - Result status values are explicit:
-  `recommendations`, `unknownIntent`, and `noCandidates`.
+  `recommendations`, `unknownIntent`, `noCandidates`, and
+  `semanticUnavailable`.
 - `recommendations` means intent matched a supported capability, local
   candidates were resolved from persisted detected-app evidence, and ranking
   returned one to three `ExplainedRecommendation` values with structured
@@ -990,10 +993,16 @@ Current implementation:
 - `noCandidates` is a normal non-error outcome. The capability is preserved, but
   the Candidate Resolver found no detected local applications with persisted
   supporting evidence. The pipeline does not return curated-only applications,
-  search the web, or fabricate recommendations.
+  search the web, fabricate recommendations, or rerun semantic intent
+  resolution to reinterpret the query.
+- `semanticUnavailable` is a normal recoverable outcome after the Keyword Engine
+  cannot resolve a query and optional semantic retrieval or shortlist
+  resolution cannot run. It does not mean the task was proven unsupported. It
+  returns no capability, no candidates, and no recommendations; seeded keyword
+  fast-path queries remain usable without Local AI.
 - Infrastructure/domain failures still use structured IPC errors through the
-  existing command error model. Unknown intent and no candidates are not thrown
-  as application exceptions.
+  existing command error model. Unknown intent, no candidates, and recoverable
+  semantic unavailability are not thrown as application exceptions.
 - `get_recommendations_for_query` is the typed read-only Tauri command for the
   complete flow. It does not expose internal database operations, launch tools,
   search the web, install software, store query history, or learn user
@@ -1002,9 +1011,9 @@ Current implementation:
 - `src/services/tauri.ts` exposes a typed `getRecommendationsForQuery` wrapper,
   and `src/types/ipc.ts` contains the corresponding TypeScript result models.
 - The visible `CommandPalette` displays the full pipeline result states:
-  loading, recommendations, unknown intent, no candidates, and infrastructure
-  errors. Backend-generated explanation reasons are rendered directly; React
-  does not generate recommendation prose.
+  loading, recommendations, unknown intent, no candidates, recoverable semantic
+  unavailability, and infrastructure errors. Backend-generated explanation
+  reasons are rendered directly; React does not generate recommendation prose.
 
 ## 11. Explainable Recommendations
 

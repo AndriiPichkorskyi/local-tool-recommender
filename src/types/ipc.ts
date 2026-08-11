@@ -63,6 +63,12 @@ export type CapabilityEvidenceRecord = {
   sourceType: string;
 };
 
+export type CapabilityRecord = {
+  description: string;
+  id: string;
+  name: string;
+};
+
 export type CatalogMatchStatus = "matched" | "ambiguous" | "unmatched";
 
 export type DetectedApplicationDiagnostic = {
@@ -258,10 +264,12 @@ export type IntentClassification = {
   status: IntentClassificationStatus;
 };
 
-export type RecommendationPipelineStatus = "recommendations" | "unknownIntent" | "noCandidates";
+export type RecommendationPipelineStatus =
+  "recommendations" | "unknownIntent" | "noCandidates" | "semanticUnavailable";
 
 export type RecommendationPipelineResult = {
   candidateCount: number;
+  capability: CapabilityRecord | null;
   intent: IntentClassification;
   language: QueryLanguage;
   normalizedQuery: string;

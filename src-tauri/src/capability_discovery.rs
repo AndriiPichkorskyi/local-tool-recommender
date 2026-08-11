@@ -173,6 +173,12 @@ pub(crate) struct TracedSemanticIntentClassification {
     pub provider_error: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SemanticIntentClassificationOutcome {
+    pub intent: IntentClassification,
+    pub semantic_unavailable: bool,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapabilityAnalysisSummary {
@@ -506,7 +512,8 @@ where
     })
 }
 
-pub fn classify_intent_with_semantic_retrieval<M, R>(
+#[cfg(test)]
+pub(crate) fn classify_intent_with_semantic_retrieval<M, R>(
     repository: &Repository,
     query: &NormalizedQuery,
     capabilities: &[CapabilityRecord],
@@ -518,18 +525,43 @@ where
     M: CapabilityEmbeddingProvider,
     R: SemanticShortlistResolverProvider,
 {
+    classify_intent_with_semantic_retrieval_outcome(
+        repository,
+        query,
+        capabilities,
+        keyword_engine,
+        embedder,
+        resolver,
+    )
+    .intent
+}
+
+pub(crate) fn classify_intent_with_semantic_retrieval_outcome<M, R>(
+    repository: &Repository,
+    query: &NormalizedQuery,
+    capabilities: &[CapabilityRecord],
+    keyword_engine: &KeywordIntentEngine,
+    embedder: &M,
+    resolver: &R,
+) -> SemanticIntentClassificationOutcome
+where
+    M: CapabilityEmbeddingProvider,
+    R: SemanticShortlistResolverProvider,
+{
     let semantic = semantic_retrieve(repository, query, capabilities, embedder);
     let matches = match semantic {
         Ok(matches) => matches,
-        Err(_) => return keyword_fallback_intent(keyword_engine, query),
+        Err(error) => {
+            return semantic_unavailable_outcome(keyword_engine, query, error);
+        }
     };
 
     let Some(top) = matches.first() else {
-        return unknown_semantic_intent();
+        return semantic_available_outcome(unknown_semantic_intent());
     };
 
     if top.score < SEMANTIC_MIN_SCORE {
-        return unknown_semantic_intent_with_matches(matches);
+        return semantic_available_outcome(unknown_semantic_intent_with_matches(matches));
     }
 
     let second_score = matches
@@ -539,7 +571,7 @@ where
     let clear_margin = top.score - second_score >= SEMANTIC_CLEAR_MARGIN;
 
     if top.score >= SEMANTIC_FAST_PATH_SCORE && clear_margin {
-        return matched_semantic_intent(top.clone(), matches);
+        return semantic_available_outcome(matched_semantic_intent(top.clone(), matches));
     }
 
     let candidates = matches
@@ -550,7 +582,7 @@ where
         .collect::<Vec<_>>();
 
     if candidates.is_empty() {
-        return unknown_semantic_intent();
+        return semantic_available_outcome(unknown_semantic_intent());
     }
 
     match resolver.resolve_semantic_shortlist(SemanticShortlistResolverRequest {
@@ -560,19 +592,19 @@ where
     }) {
         Ok(response) => {
             let Some(capability_id) = response.capability_id else {
-                return unknown_shortlist_intent(candidates);
+                return semantic_available_outcome(unknown_shortlist_intent(candidates));
             };
             let Some(selected) = candidates
                 .iter()
                 .find(|candidate| candidate.capability_id == capability_id)
                 .cloned()
             else {
-                return unknown_shortlist_intent(candidates);
+                return semantic_available_outcome(unknown_shortlist_intent(candidates));
             };
 
-            matched_shortlist_intent(selected, candidates)
+            semantic_available_outcome(matched_shortlist_intent(selected, candidates))
         }
-        Err(_) => keyword_fallback_intent(keyword_engine, query),
+        Err(error) => semantic_unavailable_outcome(keyword_engine, query, error),
     }
 }
 
@@ -1035,6 +1067,24 @@ fn keyword_fallback_intent(
     let mut intent = keyword_engine.classify(query);
     intent.method = KEYWORD_FALLBACK_INTENT_METHOD.to_string();
     intent
+}
+
+fn semantic_available_outcome(intent: IntentClassification) -> SemanticIntentClassificationOutcome {
+    SemanticIntentClassificationOutcome {
+        intent,
+        semantic_unavailable: false,
+    }
+}
+
+fn semantic_unavailable_outcome(
+    keyword_engine: &KeywordIntentEngine,
+    query: &NormalizedQuery,
+    _error: CapabilityDiscoveryError,
+) -> SemanticIntentClassificationOutcome {
+    SemanticIntentClassificationOutcome {
+        intent: keyword_fallback_intent(keyword_engine, query),
+        semantic_unavailable: true,
+    }
 }
 
 fn matched_semantic_intent(

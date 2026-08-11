@@ -1,6 +1,8 @@
 // @ts-check
 
+/** @typedef {import("../../types/ipc").CapabilityRecord} CapabilityRecord */
 /** @typedef {import("../../types/ipc").ExplainedRecommendation} ExplainedRecommendation */
+/** @typedef {import("../../types/ipc").RecommendationPipelineResult} RecommendationPipelineResult */
 /** @typedef {import("../../types/ipc").QueryLanguage} QueryLanguage */
 
 /** @type {Record<string, string>} */
@@ -47,6 +49,22 @@ export function capabilityLabel(capabilityId, language) {
   const labels = language === "uk" ? UKRAINIAN_CAPABILITY_LABELS : ENGLISH_CAPABILITY_LABELS;
 
   return labels[capabilityId] ?? capabilityId;
+}
+
+/**
+ * @param {CapabilityRecord | null | undefined} capability
+ * @param {string | null | undefined} capabilityId
+ * @param {QueryLanguage} language
+ */
+export function capabilityDisplayName(capability, capabilityId, language) {
+  const id = capabilityId ?? capability?.id ?? null;
+  const label = capabilityLabel(id, language);
+
+  if (id && label !== id) {
+    return label;
+  }
+
+  return capability?.name ?? label;
 }
 
 /**
@@ -132,4 +150,102 @@ export function actionAvailability(recommendation) {
  */
 export function shouldSubmitQuery(query) {
   return query.trim().length > 0;
+}
+
+export function idleStatePresentation() {
+  return {
+    description:
+      "Use the primary input above for natural-language tasks. Device Analysis below is only for inspecting detected applications.",
+    title: "Describe what you want to do",
+  };
+}
+
+/**
+ * @param {string} query
+ * @returns {{ query: string; status: "loading" }}
+ */
+export function loadingStateForQuery(query) {
+  return {
+    query: query.trim(),
+    status: "loading",
+  };
+}
+
+/**
+ * @param {string} query
+ */
+export function loadingStatePresentation(query) {
+  return {
+    description: `Checking "${query}" against detected local tools.`,
+    title: "Finding recommendations",
+  };
+}
+
+/**
+ * @param {string} message
+ */
+export function errorStatePresentation(message) {
+  return {
+    description: message || "Could not run the recommendation pipeline.",
+    title: "Recommendation search failed",
+  };
+}
+
+/**
+ * @param {RecommendationPipelineResult} result
+ */
+export function unknownIntentPresentation(result) {
+  const isUkrainian = result.language === "uk";
+
+  return {
+    description: isUkrainian
+      ? `Спробуйте описати підтримувану локальну задачу конкретніше. Запит: "${result.originalQuery}".`
+      : `Try describing a supported local task more specifically. Query: "${result.originalQuery}".`,
+    title: isUkrainian
+      ? "Не вдалося визначити підтримувану локальну задачу"
+      : "Supported local task not recognized",
+  };
+}
+
+/**
+ * @param {RecommendationPipelineResult} result
+ */
+export function noCandidatesPresentation(result) {
+  const isUkrainian = result.language === "uk";
+  const capabilityId = result.intent.capabilityId ?? result.capability?.id ?? null;
+  const capabilityName = capabilityDisplayName(result.capability, capabilityId, result.language);
+
+  return {
+    capabilityDescription: result.capability?.description ?? null,
+    description: isUkrainian
+      ? "На цьому пристрої не знайдено локального інструмента з підтвердженими доказами для цієї можливості."
+      : "No detected local tool has confirmed evidence for this capability on this device.",
+    eyebrow: isUkrainian ? "Задачу визначено" : "Intent detected",
+    meta: `${isUkrainian ? "Сила збігу" : "Match strength"}: ${formatMatchStrength(
+      result.intent.confidence,
+      result.language,
+    )}${capabilityId ? ` · ${capabilityId}` : ""}`,
+    title: capabilityName,
+  };
+}
+
+/**
+ * @param {RecommendationPipelineResult} result
+ */
+export function semanticUnavailablePresentation(result) {
+  const isUkrainian = result.language === "uk";
+
+  return {
+    description: isUkrainian
+      ? `Базові задачі з ключовими словами усе ще працюють. Семантичний пошук зараз недоступний; запустіть або налаштуйте Local AI нижче, щоб перевірити ширші запити. Запит: "${result.originalQuery}".`
+      : `Keyword-supported tasks still work. Semantic matching is unavailable right now; start or set up Local AI below to check broader requests. Query: "${result.originalQuery}".`,
+    title: isUkrainian ? "Семантичний пошук недоступний" : "Semantic matching unavailable",
+  };
+}
+
+/**
+ * @param {RecommendationPipelineResult} result
+ */
+export function shouldRenderRecommendationUi(result) {
+  return result.status === "recommendations" && result.recommendations.length > 0;
 }
