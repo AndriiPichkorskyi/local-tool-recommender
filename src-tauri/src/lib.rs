@@ -3,18 +3,27 @@ mod application_evidence_collection;
 mod application_matching;
 mod candidate_resolution;
 mod capability_discovery;
+#[cfg(test)]
+#[path = "../tests/evaluation/capability_discovery_real_smoke.rs"]
+mod capability_discovery_real_smoke;
 mod commands;
 mod database;
 mod detected_application_sync;
 mod device_analysis;
 #[cfg(test)]
+#[path = "../tests/evaluation/evaluation_methodology.rs"]
 mod evaluation_methodology;
 #[cfg(test)]
+#[path = "../tests/evaluation/intent_engine_comparison.rs"]
 mod intent_engine_comparison;
 #[cfg(test)]
+#[path = "../tests/evaluation/intent_evaluation_dataset.rs"]
 mod intent_evaluation_dataset;
 pub mod keyword_intent_engine;
-mod local_model_intent;
+#[cfg(test)]
+#[path = "../tests/evaluation/legacy_closed_set_intent.rs"]
+mod legacy_closed_set_intent;
+mod local_ai;
 pub mod platform;
 pub mod query_normalization;
 mod recommendation_explanation;

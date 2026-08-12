@@ -1,0 +1,411 @@
+use std::error::Error;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use crate::capability_discovery::{
+    analyze_dynamic_capabilities_for_platform, bounded_documentation_text,
+    CAPABILITY_EMBEDDING_MODEL_ID, CAPABILITY_EXTRACTION_MODEL_ID, DISCOVERED_CAPABILITY_ORIGIN,
+    SEEDED_CAPABILITY_ORIGIN, SEMANTIC_INTENT_METHOD, SEMANTIC_SHORTLIST_RESOLVER_METHOD,
+};
+use crate::database::models::{DocumentationSourceRecord, PersistedDetectedApplicationRecord};
+use crate::database::{seed_initial_data, DatabaseResult, Repository};
+use crate::keyword_intent_engine::{IntentClassificationStatus, KEYWORD_FAST_PATH_INTENT_METHOD};
+use crate::local_ai::OllamaProvider;
+use crate::recommendation_pipeline::{self, RecommendationPipelineStatus};
+
+const PLATFORM: &str = "macos";
+
+fn seeded_repository() -> DatabaseResult<Repository> {
+    let repository = Repository::open_in_memory()?;
+    seed_initial_data(&repository)?;
+
+    Ok(repository)
+}
+
+#[ignore = "requires a running local Ollama service, qwen3:1.7b, and qwen3-embedding:0.6b"]
+#[test]
+fn real_ollama_dynamic_capability_discovery_smoke() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let Some(database_path) = runtime_database_path() else {
+        eprintln!("real dynamic capability smoke skipped: HOME is not set");
+        return Ok(());
+    };
+
+    if !database_path.exists() {
+        eprintln!(
+            "real dynamic capability smoke skipped: runtime database does not exist at {}",
+            database_path.display()
+        );
+        return Ok(());
+    }
+
+    let runtime_repository = match Repository::open_existing_read_only(&database_path) {
+        Ok(repository) => repository,
+        Err(error) => {
+            eprintln!(
+                "real dynamic capability smoke skipped: could not open {} read-only: {error}",
+                database_path.display()
+            );
+            return Ok(());
+        }
+    };
+    let repository = seeded_repository()?;
+    let copied_sources = copy_runtime_documentation_subset(&runtime_repository, &repository, 3)?;
+
+    if copied_sources == 0 {
+        eprintln!("real dynamic capability smoke skipped: no readable runtime documentation");
+        return Ok(());
+    }
+
+    let provider = OllamaProvider::default();
+    let status = match crate::local_ai::local_model_runtime_status(&repository, &provider) {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("real dynamic capability smoke skipped: Ollama status failed: {error}");
+            return Ok(());
+        }
+    };
+
+    if !status.available {
+        eprintln!("real dynamic capability smoke skipped: Ollama is not available");
+        return Ok(());
+    }
+
+    let generation_ready = status.models.iter().any(|model| {
+        model.compatible
+            && (model.model == CAPABILITY_EXTRACTION_MODEL_ID
+                || model.name == CAPABILITY_EXTRACTION_MODEL_ID)
+    });
+
+    if !generation_ready {
+        eprintln!(
+            "real dynamic capability smoke skipped: generative model '{}' is not installed",
+            CAPABILITY_EXTRACTION_MODEL_ID
+        );
+        return Ok(());
+    }
+
+    if !status.embedding_ready {
+        eprintln!(
+            "real dynamic capability smoke skipped: embedding model '{}' is not installed",
+            CAPABILITY_EMBEDDING_MODEL_ID
+        );
+        return Ok(());
+    }
+
+    let analysis_started = Instant::now();
+    let analysis = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &provider,
+        &provider,
+        Some(copied_sources),
+    )?;
+    let analysis_elapsed_ms = analysis_started.elapsed().as_millis();
+
+    eprintln!(
+            "real dynamic capability smoke analysis: copied_sources={} analyzed={} skipped={} failed={} proposals={} evidence={} created={} reused={} embeddings_written={} elapsed_ms={}",
+            copied_sources,
+            analysis.sources_analyzed,
+            analysis.sources_skipped,
+            analysis.sources_failed,
+            analysis.proposals,
+            analysis.evidence_records,
+            analysis.capabilities_created,
+            analysis.capabilities_reused,
+            analysis.embeddings_written,
+            analysis_elapsed_ms
+        );
+    for error in &analysis.errors {
+        eprintln!("real dynamic capability smoke extraction error: {error}");
+    }
+
+    assert!(
+        analysis.sources_analyzed > 0,
+        "at least one copied runtime documentation source should be analyzed"
+    );
+    assert!(
+        analysis.proposals > 0,
+        "the small real documentation subset should yield at least one capability proposal"
+    );
+    assert!(
+        analysis.evidence_records > 0,
+        "accepted real proposals should create provenance-backed evidence"
+    );
+
+    let seeded = repository.count_capabilities_by_origin(SEEDED_CAPABILITY_ORIGIN)?;
+    let discovered = repository.count_capabilities_by_origin(DISCOVERED_CAPABILITY_ORIGIN)?;
+    eprintln!(
+        "real dynamic capability smoke catalog: seeded={} discovered={}",
+        seeded, discovered
+    );
+    assert_eq!(seeded, 12);
+
+    let mut matched_in_domain = 0;
+    let mut keyword_fast_path = 0;
+    let mut semantic_fast_path = 0;
+    let mut shortlist_resolutions = 0;
+    let mut ood_unknown = 0;
+    let mut dynamic_matched = 0;
+
+    for case in real_smoke_queries() {
+        let query_started = Instant::now();
+        let result = recommendation_pipeline::get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            case.query,
+            &provider,
+        )?;
+        let query_elapsed_ms = query_started.elapsed().as_millis();
+
+        if !case.expect_unknown && result.intent.status == IntentClassificationStatus::Matched {
+            matched_in_domain += 1;
+        }
+
+        if case.expect_unknown && result.status == RecommendationPipelineStatus::UnknownIntent {
+            ood_unknown += 1;
+        }
+
+        match result.intent.method.as_str() {
+            KEYWORD_FAST_PATH_INTENT_METHOD => keyword_fast_path += 1,
+            SEMANTIC_INTENT_METHOD => semantic_fast_path += 1,
+            SEMANTIC_SHORTLIST_RESOLVER_METHOD => shortlist_resolutions += 1,
+            _ => {}
+        }
+
+        if case.label == "dynamic doc"
+            && result.intent.status == IntentClassificationStatus::Matched
+        {
+            dynamic_matched += 1;
+        }
+
+        eprintln!(
+                "real dynamic query smoke label={} query='{}' method={} status={:?} capability={:?} match_strength={:.3} candidates={} recommendations={} elapsed_ms={}",
+                case.label,
+                case.query,
+                result.intent.method,
+                result.status,
+                result.intent.capability_id,
+                result.intent.confidence,
+                result.candidate_count,
+                result.recommendations.len(),
+                query_elapsed_ms
+            );
+
+        if case.query == "приготувати воду" {
+            assert_eq!(result.status, RecommendationPipelineStatus::UnknownIntent);
+            assert_ne!(
+                result.intent.capability_id.as_deref(),
+                Some("files.archive")
+            );
+        }
+    }
+
+    eprintln!(
+            "real dynamic query smoke summary: matched_in_domain={} keyword_fast_path={} semantic_fast_path={} shortlist_resolutions={} ood_unknown={} dynamic_matched={}",
+            matched_in_domain,
+            keyword_fast_path,
+            semantic_fast_path,
+            shortlist_resolutions,
+            ood_unknown,
+            dynamic_matched
+        );
+
+    assert!(
+        keyword_fast_path >= 4,
+        "seeded representative queries should use the keyword fast path"
+    );
+    assert!(
+        semantic_fast_path + shortlist_resolutions >= dynamic_matched,
+        "dynamic capability queries should remain reachable through semantic fallback"
+    );
+    assert!(
+        ood_unknown >= 3,
+        "representative OOD queries should return unknownIntent"
+    );
+
+    Ok(())
+}
+
+#[derive(Clone)]
+struct RuntimeDocumentationCandidate {
+    application: PersistedDetectedApplicationRecord,
+    source: DocumentationSourceRecord,
+    priority: i32,
+}
+
+struct RealSmokeQuery {
+    label: &'static str,
+    query: &'static str,
+    expect_unknown: bool,
+}
+
+fn real_smoke_queries() -> [RealSmokeQuery; 11] {
+    [
+        RealSmokeQuery {
+            label: "uk screenshot",
+            query: "зробити скріншот",
+            expect_unknown: false,
+        },
+        RealSmokeQuery {
+            label: "en screen record",
+            query: "record my screen",
+            expect_unknown: false,
+        },
+        RealSmokeQuery {
+            label: "en archive",
+            query: "zip these files into an archive",
+            expect_unknown: false,
+        },
+        RealSmokeQuery {
+            label: "en pdf merge",
+            query: "merge pdf files",
+            expect_unknown: false,
+        },
+        RealSmokeQuery {
+            label: "semantic paraphrase",
+            query: "make this video file smaller",
+            expect_unknown: false,
+        },
+        RealSmokeQuery {
+            label: "uk screen record",
+            query: "записати відео з екрана",
+            expect_unknown: false,
+        },
+        RealSmokeQuery {
+            label: "uk image ocr",
+            query: "витягнути текст із фото",
+            expect_unknown: false,
+        },
+        RealSmokeQuery {
+            label: "dynamic doc",
+            query: "backup a postgres database",
+            expect_unknown: false,
+        },
+        RealSmokeQuery {
+            label: "uk ood water",
+            query: "приготувати воду",
+            expect_unknown: true,
+        },
+        RealSmokeQuery {
+            label: "en ood dinner",
+            query: "What should I cook tonight?",
+            expect_unknown: true,
+        },
+        RealSmokeQuery {
+            label: "en ood travel",
+            query: "book a flight to Warsaw",
+            expect_unknown: true,
+        },
+    ]
+}
+
+fn copy_runtime_documentation_subset(
+    runtime_repository: &Repository,
+    target_repository: &Repository,
+    max_sources: usize,
+) -> Result<usize, Box<dyn Error + Send + Sync>> {
+    let mut candidates = Vec::new();
+
+    for application in
+        runtime_repository.list_persisted_detected_applications_for_platform(PLATFORM)?
+    {
+        for source in
+            runtime_repository.list_documentation_sources(&application.detected_application.id)?
+        {
+            let text_preview = bounded_documentation_text(&source, 1_200);
+
+            if text_preview.len() < 120 {
+                continue;
+            }
+
+            candidates.push(RuntimeDocumentationCandidate {
+                priority: runtime_source_priority(&source, &text_preview),
+                application: application.clone(),
+                source,
+            });
+        }
+    }
+
+    candidates.sort_by(|left, right| {
+        left.priority
+            .cmp(&right.priority)
+            .then_with(|| {
+                left.application
+                    .detected_application
+                    .name
+                    .cmp(&right.application.detected_application.name)
+            })
+            .then_with(|| {
+                left.source
+                    .source_reference
+                    .cmp(&right.source.source_reference)
+            })
+    });
+
+    let selected = candidates.into_iter().take(max_sources).collect::<Vec<_>>();
+
+    for candidate in &selected {
+        if let Some(application) = &candidate.application.catalog_application {
+            target_repository.upsert_application(application)?;
+        }
+
+        target_repository
+            .upsert_detected_application(&candidate.application.detected_application)?;
+
+        for metadata in runtime_repository
+            .list_application_metadata(&candidate.application.detected_application.id)?
+        {
+            target_repository.upsert_application_metadata(&metadata)?;
+        }
+
+        target_repository.upsert_documentation_source(&candidate.source)?;
+
+        eprintln!(
+            "real dynamic capability smoke copied source app='{}' type={} ref='{}'",
+            candidate.application.detected_application.name,
+            candidate.source.source_type,
+            candidate.source.source_reference
+        );
+    }
+
+    Ok(selected.len())
+}
+
+fn runtime_source_priority(source: &DocumentationSourceRecord, text_preview: &str) -> i32 {
+    let reference = source.source_reference.to_ascii_lowercase();
+    let title = source.title.as_deref().unwrap_or("").to_ascii_lowercase();
+    let text_preview = text_preview.to_ascii_lowercase();
+    let is_html_source = source.source_type == "local_html";
+    let mentions_backup = reference.contains("backup")
+        || reference.contains("restore")
+        || title.contains("backup")
+        || title.contains("restore")
+        || text_preview.contains("backup")
+        || text_preview.contains("restore");
+
+    if is_html_source && mentions_backup {
+        return 0;
+    }
+
+    if is_html_source {
+        return 1;
+    }
+
+    if mentions_backup {
+        return 2;
+    }
+
+    if source.source_reference.starts_with('/') {
+        return 3;
+    }
+
+    4
+}
+
+fn runtime_database_path() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| {
+            PathBuf::from(home).join(
+                "Library/Application Support/com.andriipichkorskyi.tauri-app/local-tool-recommender.sqlite3",
+            )
+        })
+}

@@ -9,6 +9,15 @@ The most important distinction in this document is:
 - Current / implemented: present in the repository today.
 - Planned for MVP: architectural direction, not implemented yet.
 
+Post-cleanup companion documents:
+
+- `docs/project-state-post-cleanup.md`: concise handoff for the current
+  implementation after the Week 4 cleanup.
+- `docs/research/week4-codebase-audit.md`: pre-cleanup audit findings and
+  rationale.
+- `docs/research/week4-cleanup-report.md`: cleanup report, module boundaries,
+  and intentionally deferred consolidation work.
+
 The current visible `CommandPalette` connects the main natural-language
 recommendation input to the real backend recommendation pipeline while keeping a
 separate compact diagnostic device-analysis panel. The diagnostic panel uses
@@ -641,9 +650,10 @@ Current implementation:
   explicit unknown state.
 - The keyword engine does not use a local model, embeddings, vector search,
   fuzzy matching, cloud APIs, or runtime evaluation data.
-- `src-tauri/src/capability_discovery.rs` implements dynamic capability
-  extraction, canonicalization, embedding cache management, semantic
-  capability retrieval, OOD rejection, and optional shortlist resolution.
+- `src-tauri/src/capability_discovery/` implements dynamic capability
+  extraction, canonicalization, embedding cache management, semantic capability
+  retrieval, OOD rejection, and optional shortlist resolution as a split module
+  family with one stable public API.
 - Capability extraction is deliberately bounded for the current MVP: each
   source request uses a short source alias, about 900 source characters, about
   300 metadata characters, and at most one accepted proposal per source. The
@@ -677,12 +687,11 @@ Current implementation:
 - Semantic similarity is treated as match strength, not a calibrated
   probability. Thresholds are conservative MVP constants and require later
   evaluation calibration.
-- `src-tauri/src/local_model_intent.rs` implements the local-model intent
-  compatibility and provider boundary. It defines `LocalModelProvider`, the
-  Ollama-backed provider, evaluated compatible generative model metadata,
-  selected-model runtime status, structured generation helpers, embedding API
-  access, legacy closed-set result validation, keyword fallback orchestration
-  for legacy tests, and an ignored explicit benchmark runner.
+- `src-tauri/src/local_ai.rs` implements the runtime Local AI provider
+  boundary. It defines `LocalModelProvider`, the Ollama-backed provider,
+  evaluated compatible generative model metadata, selected-model runtime
+  status, structured generation helpers, and embedding API access. The
+  historical closed-set classifier now lives only in test/evaluation code.
 - `OllamaProvider` is the first implemented provider. Ollama-specific endpoint
   handling, local model listing, model pull, generation request/response
   parsing, and running-model/memory benchmark access stay inside the provider
@@ -706,8 +715,8 @@ LocalModelProvider
   generative models, recommended model, recommended embedding model, embedding
   readiness, and optional error text.
 - The centralized evaluated model list currently includes `qwen3:0.6b`,
-  `qwen3:1.7b`, `gemma3:1b`, and `gemma3:270m`. Production local-model intent
-  classification only uses evaluated compatible models.
+  `qwen3:1.7b`, `gemma3:1b`, and `gemma3:270m`. Production semantic shortlist
+  resolution only uses evaluated compatible generative models.
 - Benchmarking on 2026-08-11 selected `qwen3:1.7b` as the recommended Ollama
   model because it had the strongest measured Ukrainian, English, and overall
   accuracy on the 120-query bilingual dataset. The benchmark report lives at
@@ -724,8 +733,9 @@ LocalModelProvider
   execute installation scripts, request sudo/admin privileges, or silently
   install Ollama.
 - The previous unconditional closed-set Qwen classifier over all supported IDs
-  remains isolated for benchmark/compatibility code, but it is no longer the
-  production recommendation path.
+  remains isolated under `src-tauri/tests/evaluation/` for
+  benchmark/compatibility code, but it is no longer production-compiled or used
+  by the recommendation path.
 - Intent provenance is preserved through `method`: `keywordFastPath` for
   accepted seeded production keyword routing, `keyword` for standalone baseline
   classification, `semantic` for semantic fast-path retrieval,
@@ -1040,7 +1050,8 @@ Example current structured reasons:
 
 Current implementation:
 
-- Runtime frontend does not display generated recommendation explanations yet.
+- Runtime frontend displays backend-generated recommendation reasons in the
+  recommendation item UI.
 - Ranked backend results preserve structured factor contributions for
   explanation generation.
 - `src-tauri/src/recommendation_explanation.rs` turns ranked recommendation
@@ -1507,7 +1518,7 @@ the current MVP foundation.
 | Semantic intent retrieval                | Implemented as keyword-miss fallback          |
 | Hybrid intent routing                    | Implemented with seeded keyword fast path     |
 | Lightweight local model                  | Implemented with Ollama provider              |
-| Legacy closed-set local intent           | Isolated for benchmark/compatibility          |
+| Legacy closed-set local intent           | Test/evaluation only                          |
 | Candidate resolver                       | Implemented                                   |
 | Deterministic ranking                    | Implemented                                   |
 | Recommendation explanation generation    | Implemented in backend/IPC pipeline           |
@@ -1536,11 +1547,9 @@ Frontend:
 - `src/features/recommendations`: real pipeline recommendation item/list UI and
   display-only presentation helpers for capability labels, match-strength text,
   backend reason display, availability badges, and disabled action state.
-- `src/features/instructions`: instruction panel UI.
-- `src/features/screen-analysis`: permission dialog UI state.
 - `src/services/tauri.ts`: typed Tauri IPC wrappers.
 - `src/services/ipcSmokeCheck.ts`: development-only IPC smoke check.
-- `src/types`: frontend IPC and recommendation types.
+- `src/types`: frontend IPC types shared by the service layer and UI.
 
 Rust/Tauri:
 
@@ -1556,10 +1565,13 @@ Rust/Tauri:
   that consumes `NormalizedQuery`, validates rule/example capability IDs against
   the catalog, scores seeded examples plus explicit English/Ukrainian rules, and
   returns matched or unknown intent results with alternatives and match details.
-- `src-tauri/src/local_model_intent.rs`: local intent model provider boundary,
-  Ollama provider, evaluated model list, selected-model status/persistence
-  helpers, structured output validation, keyword fallback orchestration, and
-  ignored real-model benchmark and pipeline smoke runners.
+- `src-tauri/src/local_ai.rs`: runtime Local AI provider boundary, Ollama
+  provider, evaluated model list, selected-model status/persistence helpers,
+  structured generation helpers, and embedding API access.
+- `src-tauri/src/capability_discovery/`: dynamic capability discovery module
+  family for bounded document analysis, proposal canonicalization, embedding
+  persistence, semantic capability retrieval, prompt construction, provider
+  wrappers, and shared discovery types.
 - `src-tauri/src/application_evidence_collection.rs`: service that collects
   metadata and local documentation for persisted detected applications and
   stores it through the repository layer.
@@ -1583,11 +1595,11 @@ Rust/Tauri:
   keyword-fast-path-with-semantic-fallback intent stage, resolves detected local
   candidates, ranks them, generates structured explanations, and returns an
   explicit structured pipeline status.
-- `src-tauri/src/evaluation_methodology.rs`: test-only validation for
+- `src-tauri/tests/evaluation/evaluation_methodology.rs`: test-only validation for
   evaluation fixture schemas, metric formulas, small keyword smoke coverage,
   and frozen recommendation scenarios. It is compiled only for Rust tests and
   does not affect runtime behavior.
-- `src-tauri/src/intent_engine_comparison.rs`: test-only comparison harness for
+- `src-tauri/tests/evaluation/intent_engine_comparison.rs`: test-only comparison harness for
   the Keyword Engine and current semantic/local production intent path. Normal
   tests validate schemas/metrics with deterministic data; the real Ollama
   comparison is an ignored explicit runner that writes

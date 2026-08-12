@@ -1,0 +1,141 @@
+use serde::Serialize;
+
+use crate::database::models::{DetectedApplicationRecord, DocumentationSourceRecord};
+use crate::keyword_intent_engine::IntentClassification;
+use crate::local_ai::LocalModelGenerationMetrics;
+use crate::query_normalization::NormalizedQuery;
+
+use super::error::CapabilityDiscoveryResult;
+
+pub struct CapabilityExtractionRequest {
+    pub detected_application: DetectedApplicationRecord,
+    pub documentation_source: DocumentationSourceRecord,
+    pub bounded_text: String,
+    pub metadata_summary: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityProposal {
+    pub name: String,
+    pub description: String,
+    pub evidence_summary: String,
+    pub source_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CapabilityExtractionResponse {
+    pub proposals: Vec<CapabilityProposal>,
+    pub metrics: Option<LocalModelGenerationMetrics>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CapabilityEmbeddingRequest {
+    pub model_id: String,
+    pub texts: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CapabilityEmbeddingBatch {
+    pub model_version: String,
+    pub embeddings: Vec<Vec<f32>>,
+    pub elapsed_ms: u128,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SemanticShortlistResolverRequest {
+    pub model_id: String,
+    pub query: NormalizedQuery,
+    pub candidates: Vec<SemanticCapabilityMatch>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SemanticShortlistResolverResponse {
+    pub capability_id: Option<String>,
+    pub metrics: Option<LocalModelGenerationMetrics>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticCapabilityMatch {
+    pub capability_id: String,
+    pub name: String,
+    pub description: String,
+    pub score: f64,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SemanticIntentThresholds {
+    pub top_k: usize,
+    pub min_score: f64,
+    pub fast_path_score: f64,
+    pub clear_margin: f64,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TracedSemanticIntentClassification {
+    pub intent: IntentClassification,
+    pub semantic_retrieval_elapsed_ms: u128,
+    pub qwen_resolver_elapsed_ms: Option<u128>,
+    pub resolver_attempted: bool,
+    pub resolver_candidate_count: usize,
+    pub keyword_fallback_used: bool,
+    pub provider_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SemanticIntentClassificationOutcome {
+    pub intent: IntentClassification,
+    pub semantic_unavailable: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityAnalysisSummary {
+    pub sources_considered: usize,
+    pub sources_analyzed: usize,
+    pub sources_skipped: usize,
+    pub sources_failed: usize,
+    pub proposals: usize,
+    pub evidence_records: usize,
+    pub capabilities_created: usize,
+    pub capabilities_reused: usize,
+    pub embeddings_written: usize,
+    pub extraction_model: String,
+    pub embedding_model: String,
+    pub errors: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingIndexSummary {
+    pub total_capabilities: usize,
+    pub cached_embeddings: usize,
+    pub embeddings_written: usize,
+    pub embedding_model: String,
+    pub model_version: String,
+}
+
+pub trait CapabilityExtractionProvider {
+    fn extract_capabilities(
+        &self,
+        request: CapabilityExtractionRequest,
+    ) -> CapabilityDiscoveryResult<CapabilityExtractionResponse>;
+}
+
+pub trait CapabilityEmbeddingProvider {
+    fn embed_texts(
+        &self,
+        request: CapabilityEmbeddingRequest,
+    ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch>;
+}
+
+pub trait SemanticShortlistResolverProvider {
+    fn resolve_semantic_shortlist(
+        &self,
+        request: SemanticShortlistResolverRequest,
+    ) -> CapabilityDiscoveryResult<SemanticShortlistResolverResponse>;
+}

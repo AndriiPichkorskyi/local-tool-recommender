@@ -20,17 +20,18 @@ use crate::database::{seed_initial_data, DatabaseResult, Repository};
 use crate::keyword_intent_engine::{
     IntentClassification, IntentClassificationStatus, IntentExample, KeywordIntentEngine,
 };
-use crate::local_model_intent::{
+use crate::local_ai::{
     local_model_runtime_status, LocalModelGenerationMetrics, LocalModelInfo, LocalModelProvider,
-    LocalModelProviderError, LocalModelProviderResult, LocalModelProviderStatus, OllamaProvider,
+    LocalModelProviderResult, LocalModelProviderStatus, OllamaProvider,
     KEYWORD_FALLBACK_INTENT_METHOD, RECOMMENDED_LOCAL_EMBEDDING_MODEL_ID,
     RECOMMENDED_LOCAL_INTENT_MODEL_ID,
 };
 use crate::query_normalization::normalize_query;
 
-const SUPPORTED_INTENT_JSON: &str = include_str!("../../evaluation/intent-dataset/queries.json");
-const OOD_INTENT_JSON: &str = include_str!("../../evaluation/intent-ood/queries.json");
-const AMBIGUOUS_INTENT_JSON: &str = include_str!("../../evaluation/intent-ambiguous/queries.json");
+const SUPPORTED_INTENT_JSON: &str = include_str!("../../../evaluation/intent-dataset/queries.json");
+const OOD_INTENT_JSON: &str = include_str!("../../../evaluation/intent-ood/queries.json");
+const AMBIGUOUS_INTENT_JSON: &str =
+    include_str!("../../../evaluation/intent-ambiguous/queries.json");
 const EVALUATION_DATE: &str = "2026-08-11";
 const DEFAULT_RUN_ID: &str = "intent-engine-comparison-2026-08-11";
 const UNKNOWN_INTENT_LABEL: &str = "unknownIntent";
@@ -425,19 +426,10 @@ impl LocalModelProvider for InstrumentedOllamaProvider {
         self.inner.list_models()
     }
 
-    fn classify(
-        &self,
-        _request: crate::local_model_intent::LocalModelClassificationRequest,
-    ) -> LocalModelProviderResult<crate::local_model_intent::LocalModelClassification> {
-        Err(LocalModelProviderError::UnsupportedModel {
-            model_id: "closed-set-classifier-not-used".to_string(),
-        })
-    }
-
     fn pull_model(
         &self,
         model_id: &str,
-    ) -> LocalModelProviderResult<crate::local_model_intent::LocalModelPullResult> {
+    ) -> LocalModelProviderResult<crate::local_ai::LocalModelPullResult> {
         self.inner.pull_model(model_id)
     }
 }
@@ -626,9 +618,9 @@ fn latency_stats_use_nearest_rank_p95() {
 #[test]
 fn evaluation_artifacts_are_not_loaded_by_runtime_intent_logic() {
     let runtime_sources = [
-        include_str!("capability_discovery.rs"),
-        include_str!("keyword_intent_engine.rs"),
-        include_str!("recommendation_pipeline.rs"),
+        include_str!("../../src/capability_discovery/mod.rs"),
+        include_str!("../../src/keyword_intent_engine.rs"),
+        include_str!("../../src/recommendation_pipeline.rs"),
     ];
     let forbidden_paths = [
         "evaluation/intent-dataset",

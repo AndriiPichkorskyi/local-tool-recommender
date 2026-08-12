@@ -15,13 +15,14 @@ use crate::query_normalization::{normalize_query, QueryLanguage};
 use crate::recommendation_explanation::{explain_ranked_recommendations, ExplainedRecommendation};
 use crate::recommendation_ranking::rank_candidates;
 
-const SUPPORTED_INTENT_JSON: &str = include_str!("../../evaluation/intent-dataset/queries.json");
-const OOD_INTENT_JSON: &str = include_str!("../../evaluation/intent-ood/queries.json");
-const AMBIGUOUS_INTENT_JSON: &str = include_str!("../../evaluation/intent-ambiguous/queries.json");
+const SUPPORTED_INTENT_JSON: &str = include_str!("../../../evaluation/intent-dataset/queries.json");
+const OOD_INTENT_JSON: &str = include_str!("../../../evaluation/intent-ood/queries.json");
+const AMBIGUOUS_INTENT_JSON: &str =
+    include_str!("../../../evaluation/intent-ambiguous/queries.json");
 const RECOMMENDATION_SCENARIOS_JSON: &str =
-    include_str!("../../evaluation/recommendation-scenarios/scenarios.json");
+    include_str!("../../../evaluation/recommendation-scenarios/scenarios.json");
 const DYNAMIC_CAPABILITY_SCENARIOS_JSON: &str =
-    include_str!("../../evaluation/dynamic-capability-scenarios/scenarios.json");
+    include_str!("../../../evaluation/dynamic-capability-scenarios/scenarios.json");
 const EXPECTED_SUPPORTED_QUERY_COUNT: usize = 120;
 const EXPECTED_SUPPORTED_LANGUAGE_COUNT: usize = 60;
 const EXPECTED_SUPPORTED_CAPABILITY_COUNT: usize = 12;

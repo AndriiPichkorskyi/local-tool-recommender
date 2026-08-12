@@ -1,0 +1,54 @@
+mod analysis;
+mod canonicalization;
+mod constants;
+mod document_text;
+mod embeddings;
+mod error;
+mod prompts;
+mod providers;
+mod semantic_retrieval;
+mod types;
+mod util;
+
+#[cfg(test)]
+mod tests;
+
+pub use analysis::analyze_dynamic_capabilities_for_platform;
+pub use constants::{
+    CAPABILITY_EMBEDDING_MODEL_ID, DISCOVERED_CAPABILITY_ORIGIN, SEEDED_CAPABILITY_ORIGIN,
+};
+#[cfg(test)]
+pub(crate) use constants::{
+    CAPABILITY_EXTRACTION_MODEL_ID, LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD,
+    SEMANTIC_INTENT_METHOD, SEMANTIC_SHORTLIST_RESOLVER_METHOD,
+};
+#[cfg(test)]
+pub(crate) use embeddings::ensure_capability_embeddings;
+pub use error::CapabilityDiscoveryError;
+#[cfg(test)]
+pub(crate) use error::CapabilityDiscoveryResult;
+pub(crate) use semantic_retrieval::classify_intent_with_semantic_retrieval_outcome;
+#[cfg(test)]
+pub(crate) use semantic_retrieval::{
+    classify_intent_with_semantic_retrieval, classify_intent_with_semantic_retrieval_trace,
+    semantic_intent_thresholds, semantic_retrieve,
+};
+pub use types::{
+    CapabilityAnalysisSummary, CapabilityEmbeddingProvider, SemanticShortlistResolverProvider,
+};
+#[cfg(test)]
+pub(crate) use types::{
+    CapabilityEmbeddingBatch, CapabilityEmbeddingRequest, CapabilityExtractionProvider,
+    CapabilityExtractionRequest, CapabilityExtractionResponse, CapabilityProposal,
+    SemanticCapabilityMatch, SemanticIntentThresholds, SemanticShortlistResolverRequest,
+    SemanticShortlistResolverResponse, TracedSemanticIntentClassification,
+};
+
+#[cfg(test)]
+use canonicalization::canonicalize_capability_proposal;
+#[cfg(test)]
+pub(crate) use document_text::bounded_documentation_text;
+#[cfg(test)]
+use prompts::{parse_extraction_response, parse_shortlist_resolver_response};
+#[cfg(test)]
+use util::stable_hash;

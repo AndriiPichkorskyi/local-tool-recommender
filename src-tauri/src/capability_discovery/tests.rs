@@ -1,0 +1,925 @@
+use std::cell::{Cell, RefCell};
+use std::collections::{HashSet, VecDeque};
+use std::error::Error;
+use std::fs;
+use std::path::PathBuf;
+
+use crate::candidate_resolution;
+use crate::database::models::{
+    ApplicationMetadataRecord, CapabilityRecord, DetectedApplicationRecord,
+    DocumentationSourceRecord,
+};
+use crate::database::{seed_initial_data, DatabaseResult, Repository};
+use crate::keyword_intent_engine::{
+    IntentClassificationStatus, IntentExample, KeywordIntentEngine, UNKNOWN_CONFIDENCE_THRESHOLD,
+};
+use crate::local_ai::{LocalModelProviderError, KEYWORD_FALLBACK_INTENT_METHOD};
+use crate::query_normalization::normalize_query;
+use crate::recommendation_ranking;
+
+use super::*;
+
+const PLATFORM: &str = "macos";
+
+#[test]
+fn extraction_response_returns_structured_source_proposals() -> CapabilityDiscoveryResult<()> {
+    let response = parse_extraction_response(
+        r#"{"proposals":[{"name":"Extract text from images","description":"Recognize text in image files.","evidenceSummary":"The help page says recognized text can be copied from an image.","sourceId":"docs-preview"}]}"#,
+        "docs-preview",
+        None,
+    )?;
+
+    assert_eq!(response.proposals.len(), 1);
+    assert_eq!(response.proposals[0].name, "Extract text from images");
+    assert_eq!(response.proposals[0].source_id, "docs-preview");
+    assert!(response.proposals[0]
+        .evidence_summary
+        .contains("recognized text"));
+
+    Ok(())
+}
+
+#[test]
+fn extraction_rejects_model_assigned_persistent_ids() {
+    let error = parse_extraction_response(
+            r#"{"proposals":[{"id":"image.ocr","name":"Extract text from images","description":"Recognize text in image files.","evidenceSummary":"OCR text is supported.","sourceId":"docs-preview"}]}"#,
+            "docs-preview",
+            None,
+        )
+        .expect_err("provider JSON with model-assigned id should be rejected");
+
+    assert!(matches!(
+        error,
+        CapabilityDiscoveryError::InvalidProviderResponse { .. }
+    ));
+}
+
+#[test]
+fn proposal_source_id_must_match_documentation_source() -> CapabilityDiscoveryResult<()> {
+    let response = parse_extraction_response(
+        r#"{"proposals":[{"name":"Extract text from images","description":"Recognize text in image files.","evidenceSummary":"OCR text is supported.","sourceId":"wrong-source"}]}"#,
+        "docs-preview",
+        None,
+    )?;
+
+    assert!(response.proposals.is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn evaluation_dataset_is_not_needed_for_runtime_discovery(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = repository_with_capabilities_only(&["image.ocr"])?;
+    assert_eq!(repository.count_capability_examples()?, 0);
+    insert_detected_application_with_documentation(
+        &repository,
+        "detected-audio",
+        "Audio Notes",
+        "docs-audio",
+        "Audio Notes can transcribe spoken audio into editable text.",
+    )?;
+    let extractor =
+        SequenceExtractor::with_responses(vec![FakeExtraction::Proposals(vec![proposal(
+            "Transcribe audio",
+            "Convert spoken audio into text.",
+            "The source says spoken audio can be transcribed into editable text.",
+            "docs-audio",
+        )])]);
+    let embedder = CountingEmbeddingProvider::default();
+
+    let summary = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &embedder,
+        Some(1),
+    )?;
+
+    assert_eq!(summary.capabilities_created, 1);
+    assert_eq!(repository.count_capability_examples()?, 0);
+    assert_eq!(repository.count_capabilities_by_origin("discovered")?, 1);
+
+    Ok(())
+}
+
+#[test]
+fn near_duplicate_image_text_proposal_reuses_seeded_ocr_capability(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    let proposal = proposal(
+        "copy text from picture",
+        "Recognize and copy textual content contained in photos.",
+        "The source says text can be copied from a picture.",
+        "docs-preview",
+    );
+    let resolution = canonicalize_capability_proposal(
+        &repository,
+        &proposal,
+        &CountingEmbeddingProvider::default(),
+    )?;
+
+    assert_eq!(resolution.capability.id, "image.ocr");
+    assert!(!resolution.created);
+    assert_eq!(repository.count_capabilities()?, 12);
+
+    Ok(())
+}
+
+#[test]
+fn unrelated_proposal_creates_backend_owned_discovered_capability(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    let proposal = proposal(
+        "Transcribe audio",
+        "Convert spoken audio into text.",
+        "The source says spoken audio can be transcribed.",
+        "docs-audio",
+    );
+
+    let resolution = canonicalize_capability_proposal(
+        &repository,
+        &proposal,
+        &CountingEmbeddingProvider::default(),
+    )?;
+
+    assert!(resolution.created);
+    assert!(resolution.capability.id.starts_with("discovered."));
+    assert_ne!(resolution.capability.id, "Transcribe audio");
+    assert_eq!(repository.count_capabilities_by_origin("discovered")?, 1);
+
+    Ok(())
+}
+
+#[test]
+fn seeded_capability_ids_remain_stable_after_dynamic_analysis(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    insert_detected_application_with_documentation(
+        &repository,
+        "detected-audio",
+        "Audio Notes",
+        "docs-audio",
+        "Audio Notes can transcribe spoken audio into editable text.",
+    )?;
+    let extractor =
+        SequenceExtractor::with_responses(vec![FakeExtraction::Proposals(vec![proposal(
+            "Transcribe audio",
+            "Convert spoken audio into text.",
+            "The source says spoken audio can be transcribed.",
+            "docs-audio",
+        )])]);
+
+    analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(1),
+    )?;
+    let capability_ids = repository
+        .list_capabilities()?
+        .into_iter()
+        .map(|capability| capability.id)
+        .collect::<HashSet<_>>();
+
+    assert!(capability_ids.contains("image.ocr"));
+    assert!(capability_ids.contains("files.archive"));
+    assert!(capability_ids.contains("pdf.merge"));
+    assert_eq!(repository.count_capabilities_by_origin("seeded")?, 12);
+
+    Ok(())
+}
+
+#[test]
+fn unchanged_documentation_source_is_not_reanalyzed() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    insert_detected_application_with_documentation(
+        &repository,
+        "detected-preview",
+        "Preview",
+        "docs-preview",
+        "Preview can recognize text in images and copy it.",
+    )?;
+    let extractor =
+        SequenceExtractor::with_responses(vec![FakeExtraction::Proposals(vec![proposal(
+            "Extract text from images",
+            "Recognize text contained in images.",
+            "The source says image text can be recognized.",
+            "docs-preview",
+        )])]);
+
+    let first = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(1),
+    )?;
+    let second = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(1),
+    )?;
+
+    assert_eq!(first.sources_analyzed, 1);
+    assert_eq!(second.sources_skipped, 1);
+    assert_eq!(extractor.calls.get(), 1);
+
+    Ok(())
+}
+
+#[test]
+fn changed_documentation_source_is_eligible_for_reanalysis(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let (repository, path, _guard) = repository_with_file_documentation(
+        "docs-preview-changed",
+        "Preview can recognize text in images.",
+    )?;
+    let extractor = SequenceExtractor::with_responses(vec![
+        FakeExtraction::Proposals(vec![proposal(
+            "Extract text from images",
+            "Recognize text contained in images.",
+            "The first source says image text can be recognized.",
+            "docs-preview-changed",
+        )]),
+        FakeExtraction::Proposals(vec![proposal(
+            "Extract text from images",
+            "Recognize text contained in images.",
+            "The changed source says image text can be recognized.",
+            "docs-preview-changed",
+        )]),
+    ]);
+
+    analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(1),
+    )?;
+    fs::write(
+        &path,
+        "Updated Preview help can recognize and copy text in images.",
+    )?;
+    let second = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(1),
+    )?;
+
+    assert_eq!(second.sources_analyzed, 1);
+    assert_eq!(extractor.calls.get(), 2);
+
+    Ok(())
+}
+
+#[test]
+fn extraction_failure_preserves_previous_accepted_evidence(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let (repository, path, _guard) = repository_with_file_documentation(
+        "docs-preview-failure",
+        "Preview can recognize text in images.",
+    )?;
+    let extractor = SequenceExtractor::with_responses(vec![
+        FakeExtraction::Proposals(vec![proposal(
+            "Extract text from images",
+            "Recognize text contained in images.",
+            "The source says image text can be recognized.",
+            "docs-preview-failure",
+        )]),
+        FakeExtraction::Error("model timeout"),
+    ]);
+
+    analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(1),
+    )?;
+    fs::write(
+        &path,
+        "Updated Preview OCR help says the app can recognize text in images.",
+    )?;
+    let second = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(1),
+    )?;
+    let evidence = repository.list_capability_evidence("detected-preview")?;
+    let state = repository
+        .get_documentation_analysis_state("docs-preview-failure")?
+        .expect("failed analysis state should be recorded");
+
+    assert_eq!(second.sources_failed, 1);
+    assert!(evidence.iter().any(|record| {
+        record.capability_id == "image.ocr"
+            && record.inference_method == LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD
+    }));
+    assert_eq!(state.status, "failed");
+
+    Ok(())
+}
+
+#[test]
+fn capability_embeddings_are_cached() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = repository_with_capabilities_only(&["image.ocr"])?;
+    let capabilities = repository.list_capabilities()?;
+    let embedder = CountingEmbeddingProvider::default();
+
+    let first = ensure_capability_embeddings(&repository, &capabilities, &embedder)?;
+    let second = ensure_capability_embeddings(&repository, &capabilities, &embedder)?;
+
+    assert_eq!(first.embeddings_written, 1);
+    assert_eq!(second.embeddings_written, 0);
+    assert_eq!(embedder.calls.get(), 1);
+
+    Ok(())
+}
+
+#[test]
+fn changed_canonical_capability_text_rebuilds_embedding() -> Result<(), Box<dyn Error + Send + Sync>>
+{
+    let repository = repository_with_capabilities_only(&["image.ocr"])?;
+    let embedder = CountingEmbeddingProvider::default();
+    let capabilities = repository.list_capabilities()?;
+
+    ensure_capability_embeddings(&repository, &capabilities, &embedder)?;
+    repository.upsert_capability(&CapabilityRecord {
+        id: "image.ocr".to_string(),
+        name: "Extract text from images".to_string(),
+        description: "Recognize text in local image files.".to_string(),
+    })?;
+    let changed = repository.list_capabilities()?;
+    let summary = ensure_capability_embeddings(&repository, &changed, &embedder)?;
+
+    assert_eq!(summary.embeddings_written, 1);
+    assert_eq!(embedder.calls.get(), 2);
+
+    Ok(())
+}
+
+#[test]
+fn semantic_search_returns_nearest_relevant_capabilities(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    let capabilities = repository.list_capabilities()?;
+    let matches = semantic_retrieve(
+        &repository,
+        &normalize_query("extract text from image"),
+        &capabilities,
+        &CountingEmbeddingProvider::default(),
+    )?;
+
+    assert_eq!(matches[0].capability_id, "image.ocr");
+    assert!(matches[0].score >= UNKNOWN_CONFIDENCE_THRESHOLD);
+
+    Ok(())
+}
+
+#[test]
+fn low_semantic_relevance_returns_unknown_for_cooking_water_fixture(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    let capabilities = repository.list_capabilities()?;
+    let keyword_engine = keyword_engine(&repository, &capabilities)?;
+    let intent = classify_intent_with_semantic_retrieval(
+        &repository,
+        &normalize_query("приготувати воду"),
+        &capabilities,
+        &keyword_engine,
+        &LowRelevanceEmbeddingProvider,
+        &RecordingResolver::returning(None),
+    );
+
+    assert_eq!(intent.status, IntentClassificationStatus::Unknown);
+    assert_eq!(intent.capability_id, None);
+    assert_ne!(intent.capability_id.as_deref(), Some("files.archive"));
+
+    Ok(())
+}
+
+#[test]
+fn semantic_shortlist_passed_to_resolver_contains_only_retrieved_candidates(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    let capabilities = repository.list_capabilities()?;
+    let keyword_engine = keyword_engine(&repository, &capabilities)?;
+    let resolver = RecordingResolver::returning(Some("pdf.merge"));
+    let intent = classify_intent_with_semantic_retrieval(
+        &repository,
+        &normalize_query("pdf pages"),
+        &capabilities,
+        &keyword_engine,
+        &AmbiguousPdfEmbeddingProvider,
+        &resolver,
+    );
+    let request = resolver
+        .last_request
+        .borrow()
+        .clone()
+        .expect("ambiguous semantic result should invoke resolver");
+    let candidate_ids = request
+        .candidates
+        .iter()
+        .map(|candidate| candidate.capability_id.as_str())
+        .collect::<Vec<_>>();
+
+    assert_eq!(intent.method, SEMANTIC_SHORTLIST_RESOLVER_METHOD);
+    assert!(candidate_ids.contains(&"pdf.merge"));
+    assert!(candidate_ids.contains(&"pdf.split"));
+    assert!(candidate_ids.len() <= 5);
+    assert!(!candidate_ids.contains(&"files.archive"));
+
+    Ok(())
+}
+
+#[test]
+fn qwen_shortlist_resolver_may_return_null() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    let capabilities = repository.list_capabilities()?;
+    let keyword_engine = keyword_engine(&repository, &capabilities)?;
+    let intent = classify_intent_with_semantic_retrieval(
+        &repository,
+        &normalize_query("pdf pages"),
+        &capabilities,
+        &keyword_engine,
+        &AmbiguousPdfEmbeddingProvider,
+        &RecordingResolver::returning(None),
+    );
+
+    assert_eq!(intent.method, SEMANTIC_SHORTLIST_RESOLVER_METHOD);
+    assert_eq!(intent.status, IntentClassificationStatus::Unknown);
+    assert_eq!(intent.capability_id, None);
+
+    Ok(())
+}
+
+#[test]
+fn shortlist_resolver_response_cannot_return_outside_shortlist() {
+    let candidates = vec![SemanticCapabilityMatch {
+        capability_id: "pdf.merge".to_string(),
+        name: "Merge PDFs".to_string(),
+        description: "Combine PDF files.".to_string(),
+        score: 0.72,
+    }];
+    let error =
+        parse_shortlist_resolver_response(r#"{"capabilityId":"files.archive"}"#, &candidates, None)
+            .expect_err("resolver output outside shortlist should be rejected");
+
+    assert!(matches!(
+        error,
+        CapabilityDiscoveryError::InvalidProviderResponse { .. }
+    ));
+}
+
+#[test]
+fn semantic_infrastructure_failure_uses_keyword_fallback(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    let capabilities = repository.list_capabilities()?;
+    let keyword_engine = keyword_engine(&repository, &capabilities)?;
+    let intent = classify_intent_with_semantic_retrieval(
+        &repository,
+        &normalize_query("Unpack this zip archive"),
+        &capabilities,
+        &keyword_engine,
+        &FailingEmbeddingProvider,
+        &RecordingResolver::returning(None),
+    );
+
+    assert_eq!(intent.method, KEYWORD_FALLBACK_INTENT_METHOD);
+    assert_eq!(intent.capability_id.as_deref(), Some("files.archive"));
+
+    Ok(())
+}
+
+#[test]
+fn candidate_resolver_still_requires_persisted_evidence() -> Result<(), Box<dyn Error + Send + Sync>>
+{
+    let repository = seeded_repository()?;
+    repository.upsert_detected_application(&detected_application("detected-preview", "Preview"))?;
+
+    let candidates = candidate_resolution::resolve_candidates(&repository, PLATFORM, "image.ocr")?;
+
+    assert!(candidates.is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn ranking_is_independent_of_semantic_score() {
+    let candidates = vec![
+        recommendation_candidate("candidate-weak", "Weak Tool", 0.6),
+        recommendation_candidate("candidate-strong", "Strong Tool", 0.9),
+    ];
+
+    let ranked = recommendation_ranking::rank_candidates("image.ocr", candidates);
+
+    assert_eq!(
+        ranked[0].candidate.detected_application.id,
+        "candidate-strong"
+    );
+    assert!(ranked[0].ranking_score > ranked[1].ranking_score);
+}
+
+#[derive(Clone, Debug)]
+enum FakeExtraction {
+    Proposals(Vec<CapabilityProposal>),
+    Error(&'static str),
+}
+
+struct SequenceExtractor {
+    responses: RefCell<VecDeque<FakeExtraction>>,
+    calls: Cell<usize>,
+}
+
+impl SequenceExtractor {
+    fn with_responses(responses: Vec<FakeExtraction>) -> Self {
+        Self {
+            responses: RefCell::new(VecDeque::from(responses)),
+            calls: Cell::new(0),
+        }
+    }
+}
+
+impl CapabilityExtractionProvider for SequenceExtractor {
+    fn extract_capabilities(
+        &self,
+        request: CapabilityExtractionRequest,
+    ) -> CapabilityDiscoveryResult<CapabilityExtractionResponse> {
+        self.calls.set(self.calls.get() + 1);
+        match self.responses.borrow_mut().pop_front() {
+            Some(FakeExtraction::Proposals(proposals)) => Ok(CapabilityExtractionResponse {
+                proposals,
+                metrics: None,
+            }),
+            Some(FakeExtraction::Error(message)) => Err(CapabilityDiscoveryError::Provider(
+                LocalModelProviderError::Timeout {
+                    operation: message.to_string(),
+                },
+            )),
+            None => Ok(CapabilityExtractionResponse {
+                proposals: vec![proposal(
+                    "Extract text from images",
+                    "Recognize text contained in images.",
+                    "The source says text can be recognized.",
+                    &request.documentation_source.id,
+                )],
+                metrics: None,
+            }),
+        }
+    }
+}
+
+#[derive(Default)]
+struct CountingEmbeddingProvider {
+    calls: Cell<usize>,
+}
+
+impl CapabilityEmbeddingProvider for CountingEmbeddingProvider {
+    fn embed_texts(
+        &self,
+        request: CapabilityEmbeddingRequest,
+    ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+        self.calls.set(self.calls.get() + 1);
+        Ok(CapabilityEmbeddingBatch {
+            model_version: request.model_id,
+            embeddings: request
+                .texts
+                .iter()
+                .map(|text| fixture_embedding(text))
+                .collect(),
+            elapsed_ms: 1,
+        })
+    }
+}
+
+struct LowRelevanceEmbeddingProvider;
+
+impl CapabilityEmbeddingProvider for LowRelevanceEmbeddingProvider {
+    fn embed_texts(
+        &self,
+        request: CapabilityEmbeddingRequest,
+    ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+        let is_query = request.texts.len() == 1 && request.texts[0].contains("приготувати");
+        let embeddings = request
+            .texts
+            .iter()
+            .map(|text| {
+                if is_query {
+                    vec![0.0, 0.0, 0.0, 0.0]
+                } else {
+                    fixture_embedding(text)
+                }
+            })
+            .collect();
+
+        Ok(CapabilityEmbeddingBatch {
+            model_version: request.model_id,
+            embeddings,
+            elapsed_ms: 1,
+        })
+    }
+}
+
+struct AmbiguousPdfEmbeddingProvider;
+
+impl CapabilityEmbeddingProvider for AmbiguousPdfEmbeddingProvider {
+    fn embed_texts(
+        &self,
+        request: CapabilityEmbeddingRequest,
+    ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+        Ok(CapabilityEmbeddingBatch {
+            model_version: request.model_id,
+            embeddings: request
+                .texts
+                .iter()
+                .map(|text| {
+                    let normalized = text.to_ascii_lowercase();
+                    if normalized.contains("merge pdf") || normalized.contains("merge pdfs") {
+                        vec![1.0, 0.0, 0.0]
+                    } else if normalized.contains("split a pdf") || normalized.contains("split pdf")
+                    {
+                        vec![0.996, 0.004, 0.0]
+                    } else if normalized.contains("pdf pages") {
+                        vec![1.0, 0.0, 0.0]
+                    } else {
+                        vec![0.0, 0.0, 1.0]
+                    }
+                })
+                .collect(),
+            elapsed_ms: 1,
+        })
+    }
+}
+
+struct FailingEmbeddingProvider;
+
+impl CapabilityEmbeddingProvider for FailingEmbeddingProvider {
+    fn embed_texts(
+        &self,
+        _request: CapabilityEmbeddingRequest,
+    ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+        Err(CapabilityDiscoveryError::EmbeddingUnavailable {
+            message: "embedding fixture unavailable".to_string(),
+        })
+    }
+}
+
+struct RecordingResolver {
+    result: Option<String>,
+    last_request: RefCell<Option<SemanticShortlistResolverRequest>>,
+}
+
+impl RecordingResolver {
+    fn returning(result: Option<&str>) -> Self {
+        Self {
+            result: result.map(str::to_string),
+            last_request: RefCell::new(None),
+        }
+    }
+}
+
+impl SemanticShortlistResolverProvider for RecordingResolver {
+    fn resolve_semantic_shortlist(
+        &self,
+        request: SemanticShortlistResolverRequest,
+    ) -> CapabilityDiscoveryResult<SemanticShortlistResolverResponse> {
+        *self.last_request.borrow_mut() = Some(request);
+        Ok(SemanticShortlistResolverResponse {
+            capability_id: self.result.clone(),
+            metrics: None,
+        })
+    }
+}
+
+fn fixture_embedding(text: &str) -> Vec<f32> {
+    let normalized = text.to_ascii_lowercase();
+
+    if normalized.contains("extract text")
+        || normalized.contains("recognize text")
+        || normalized.contains("recognize readable text")
+        || normalized.contains("copy text")
+    {
+        return vec![1.0, 0.0, 0.0, 0.0];
+    }
+
+    if normalized.contains("archive") || normalized.contains("zip") {
+        return vec![0.0, 1.0, 0.0, 0.0];
+    }
+
+    if normalized.contains("transcribe audio") || normalized.contains("spoken audio") {
+        return vec![0.0, 0.0, 1.0, 0.0];
+    }
+
+    if (normalized.contains("merge") || normalized.contains("combine"))
+        && normalized.contains("pdf")
+    {
+        return vec![0.0, 0.0, 0.0, 1.0];
+    }
+
+    vec![0.02, 0.02, 0.02, 0.02]
+}
+
+fn seeded_repository() -> DatabaseResult<Repository> {
+    let repository = Repository::open_in_memory()?;
+    seed_initial_data(&repository)?;
+
+    Ok(repository)
+}
+
+fn repository_with_capabilities_only(ids: &[&str]) -> DatabaseResult<Repository> {
+    let repository = Repository::open_in_memory()?;
+
+    for id in ids {
+        repository.upsert_capability(&CapabilityRecord {
+            id: (*id).to_string(),
+            name: capability_name(id),
+            description: capability_description(id),
+        })?;
+    }
+
+    Ok(repository)
+}
+
+fn keyword_engine(
+    repository: &Repository,
+    capabilities: &[CapabilityRecord],
+) -> Result<KeywordIntentEngine, Box<dyn Error + Send + Sync>> {
+    let examples = repository
+        .list_capability_examples()?
+        .into_iter()
+        .map(IntentExample::from_capability_example_record)
+        .collect::<Vec<_>>();
+
+    Ok(KeywordIntentEngine::new(
+        capabilities
+            .iter()
+            .map(|capability| capability.id.clone())
+            .collect::<Vec<_>>(),
+        examples,
+    )?)
+}
+
+fn insert_detected_application_with_documentation(
+    repository: &Repository,
+    detected_application_id: &str,
+    application_name: &str,
+    source_id: &str,
+    title: &str,
+) -> DatabaseResult<()> {
+    repository.upsert_detected_application(&DetectedApplicationRecord {
+        name: application_name.to_string(),
+        ..detected_application(detected_application_id, application_name)
+    })?;
+    repository.upsert_application_metadata(&ApplicationMetadataRecord {
+        id: format!("metadata-{detected_application_id}"),
+        detected_application_id: detected_application_id.to_string(),
+        source_type: "info_plist".to_string(),
+        metadata_key: "CFBundleName".to_string(),
+        metadata_value: application_name.to_string(),
+        collected_at: "2026-08-11 12:00:00".to_string(),
+    })?;
+    repository.upsert_documentation_source(&DocumentationSourceRecord {
+        id: source_id.to_string(),
+        detected_application_id: detected_application_id.to_string(),
+        source_type: "local_help".to_string(),
+        source_reference: source_id.to_string(),
+        title: Some(title.to_string()),
+        collected_at: "2026-08-11 12:00:00".to_string(),
+    })?;
+
+    Ok(())
+}
+
+fn repository_with_file_documentation(
+    source_id: &str,
+    content: &str,
+) -> Result<(Repository, PathBuf, TempDirGuard), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    let directory = std::env::temp_dir().join(format!(
+        "local-tool-recommender-discovery-test-{}",
+        stable_hash(source_id)
+    ));
+    fs::create_dir_all(&directory)?;
+    let path = directory.join("help.txt");
+    fs::write(&path, content)?;
+    repository.upsert_detected_application(&detected_application("detected-preview", "Preview"))?;
+    repository.upsert_documentation_source(&DocumentationSourceRecord {
+        id: source_id.to_string(),
+        detected_application_id: "detected-preview".to_string(),
+        source_type: "local_help".to_string(),
+        source_reference: path.to_string_lossy().to_string(),
+        title: Some("Preview Help".to_string()),
+        collected_at: "2026-08-11 12:00:00".to_string(),
+    })?;
+
+    Ok((repository, path, TempDirGuard { directory }))
+}
+
+struct TempDirGuard {
+    directory: PathBuf,
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.directory);
+    }
+}
+
+fn detected_application(id: &str, name: &str) -> DetectedApplicationRecord {
+    DetectedApplicationRecord {
+        id: id.to_string(),
+        application_id: None,
+        identifier: Some(format!("com.example.{id}")),
+        match_method: "unmatched".to_string(),
+        name: name.to_string(),
+        path: format!("/Applications/{name}.app"),
+        version: Some("1.0".to_string()),
+        platform: PLATFORM.to_string(),
+        detected_at: "2026-08-11 12:00:00".to_string(),
+    }
+}
+
+fn proposal(
+    name: &str,
+    description: &str,
+    evidence_summary: &str,
+    source_id: &str,
+) -> CapabilityProposal {
+    CapabilityProposal {
+        name: name.to_string(),
+        description: description.to_string(),
+        evidence_summary: evidence_summary.to_string(),
+        source_id: source_id.to_string(),
+    }
+}
+
+fn capability_name(id: &str) -> String {
+    match id {
+        "image.ocr" => "Extract text from an image".to_string(),
+        "files.archive" => "Create or extract archives".to_string(),
+        "pdf.merge" => "Merge PDFs".to_string(),
+        "pdf.split" => "Split a PDF".to_string(),
+        _ => id.to_string(),
+    }
+}
+
+fn capability_description(id: &str) -> String {
+    match id {
+        "image.ocr" => "Recognize readable text from an image file.".to_string(),
+        "files.archive" => "Create compressed archives or extract archived files.".to_string(),
+        "pdf.merge" => "Combine multiple PDF files or pages into one document.".to_string(),
+        "pdf.split" => "Extract pages or split a PDF into smaller documents.".to_string(),
+        _ => format!("{id} capability"),
+    }
+}
+
+fn recommendation_candidate(
+    id: &str,
+    name: &str,
+    confidence: f64,
+) -> candidate_resolution::RecommendationCandidate {
+    let evidence = candidate_resolution::CandidateEvidence {
+        id: format!("evidence-{id}"),
+        detected_application_id: id.to_string(),
+        capability_id: "image.ocr".to_string(),
+        source_type: "documentation".to_string(),
+        source_reference: format!("source-{id}"),
+        evidence_text: "Fixture evidence.".to_string(),
+        confidence,
+        inference_method: "documentation_rule".to_string(),
+        collected_at: "2026-08-11 12:00:00".to_string(),
+    };
+
+    candidate_resolution::RecommendationCandidate {
+        detected_application: candidate_resolution::CandidateDetectedApplication {
+            id: id.to_string(),
+            application_id: None,
+            identifier: None,
+            match_method: "unmatched".to_string(),
+            name: name.to_string(),
+            path: format!("/Applications/{name}.app"),
+            version: None,
+            platform: PLATFORM.to_string(),
+            detected_at: "2026-08-11 12:00:00".to_string(),
+        },
+        catalog_application: None,
+        capability_id: "image.ocr".to_string(),
+        evidence: vec![evidence.clone()],
+        strongest_evidence: evidence,
+        system_tool: false,
+        launch_availability: candidate_resolution::CandidateLaunchAvailability {
+            status: candidate_resolution::CandidateLaunchAvailabilityStatus::Unknown,
+            reason: "fixture".to_string(),
+        },
+    }
+}

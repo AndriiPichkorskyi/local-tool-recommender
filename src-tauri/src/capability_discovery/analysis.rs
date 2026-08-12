@@ -1,0 +1,230 @@
+use super::canonicalization::canonicalize_capability_proposal;
+use super::constants::{
+    CAPABILITY_EMBEDDING_MODEL_ID, CAPABILITY_EXTRACTION_MODEL_ID, DEFAULT_ANALYSIS_SOURCE_LIMIT,
+    LOCAL_AI_DOCUMENTATION_CONFIDENCE, LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD, MAX_METADATA_CHARS,
+    MAX_SOURCE_CHARS,
+};
+use super::document_text::{
+    bounded_documentation_text, bounded_evidence_text, bounded_metadata_summary,
+    source_content_hash,
+};
+use super::embeddings::ensure_capability_embeddings;
+use super::error::CapabilityDiscoveryResult;
+use super::types::{CapabilityAnalysisSummary, CapabilityExtractionRequest, CapabilityProposal};
+use super::types::{CapabilityEmbeddingProvider, CapabilityExtractionProvider};
+use super::util::stable_record_id;
+use crate::database::models::{
+    CapabilityEvidenceRecord, DocumentationAnalysisRecord, DocumentationSourceRecord,
+    PersistedDetectedApplicationRecord,
+};
+use crate::database::Repository;
+
+pub fn analyze_dynamic_capabilities_for_platform<E, M>(
+    repository: &Repository,
+    platform: &str,
+    extractor: &E,
+    embedder: &M,
+    max_sources: Option<usize>,
+) -> CapabilityDiscoveryResult<CapabilityAnalysisSummary>
+where
+    E: CapabilityExtractionProvider,
+    M: CapabilityEmbeddingProvider,
+{
+    let source_limit = max_sources.unwrap_or(DEFAULT_ANALYSIS_SOURCE_LIMIT);
+    let mut summary = CapabilityAnalysisSummary {
+        extraction_model: CAPABILITY_EXTRACTION_MODEL_ID.to_string(),
+        embedding_model: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+        ..CapabilityAnalysisSummary::default()
+    };
+    let applications = repository.list_persisted_detected_applications_for_platform(platform)?;
+
+    for application in applications {
+        if summary.sources_considered >= source_limit {
+            break;
+        }
+
+        let sources =
+            repository.list_documentation_sources(&application.detected_application.id)?;
+        let metadata_summary = bounded_metadata_summary(
+            repository,
+            &application.detected_application.id,
+            MAX_METADATA_CHARS,
+        )?;
+
+        for source in sources {
+            if summary.sources_considered >= source_limit {
+                break;
+            }
+
+            summary.sources_considered += 1;
+            let bounded_text = bounded_documentation_text(&source, MAX_SOURCE_CHARS);
+            let content_hash = source_content_hash(&source, &bounded_text, &metadata_summary);
+
+            if documentation_analysis_is_fresh(repository, &source, &content_hash)? {
+                summary.sources_skipped += 1;
+                continue;
+            }
+
+            let request = CapabilityExtractionRequest {
+                detected_application: application.detected_application.clone(),
+                documentation_source: source.clone(),
+                bounded_text,
+                metadata_summary: metadata_summary.clone(),
+            };
+
+            match extractor.extract_capabilities(request) {
+                Ok(response) => {
+                    summary.sources_analyzed += 1;
+                    let proposal_count = response.proposals.len();
+                    summary.proposals += proposal_count;
+                    let mut evidence_for_source = 0;
+
+                    for proposal in &response.proposals {
+                        let accepted = accept_capability_proposal(
+                            repository,
+                            &application,
+                            &source,
+                            proposal,
+                            embedder,
+                        )?;
+                        evidence_for_source += 1;
+                        summary.evidence_records += 1;
+
+                        if accepted.created {
+                            summary.capabilities_created += 1;
+                        } else {
+                            summary.capabilities_reused += 1;
+                        }
+
+                        if accepted.embedding_written {
+                            summary.embeddings_written += 1;
+                        }
+                    }
+
+                    persist_analysis_state(
+                        repository,
+                        &source,
+                        &content_hash,
+                        AnalysisStateUpdate {
+                            status: "succeeded",
+                            error: None,
+                            proposal_count: proposal_count as i64,
+                            evidence_count: evidence_for_source,
+                        },
+                    )?;
+                }
+                Err(error) => {
+                    summary.sources_failed += 1;
+                    summary.errors.push(format!("{}: {error}", source.id));
+                    persist_analysis_state(
+                        repository,
+                        &source,
+                        &content_hash,
+                        AnalysisStateUpdate {
+                            status: "failed",
+                            error: Some(error.to_string()),
+                            proposal_count: 0,
+                            evidence_count: 0,
+                        },
+                    )?;
+                }
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+struct AcceptedCapability {
+    created: bool,
+    embedding_written: bool,
+}
+
+fn accept_capability_proposal<M>(
+    repository: &Repository,
+    application: &PersistedDetectedApplicationRecord,
+    source: &DocumentationSourceRecord,
+    proposal: &CapabilityProposal,
+    embedder: &M,
+) -> CapabilityDiscoveryResult<AcceptedCapability>
+where
+    M: CapabilityEmbeddingProvider,
+{
+    let resolution = canonicalize_capability_proposal(repository, proposal, embedder)?;
+    let collected_at = repository.current_timestamp()?;
+
+    repository.upsert_capability_evidence(&CapabilityEvidenceRecord {
+        id: stable_record_id(
+            "capability-evidence",
+            &[
+                &application.detected_application.id,
+                &resolution.capability.id,
+                &source.source_type,
+                &source.source_reference,
+                LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD,
+            ],
+        ),
+        detected_application_id: application.detected_application.id.clone(),
+        capability_id: resolution.capability.id.clone(),
+        source_type: source.source_type.clone(),
+        source_reference: source.source_reference.clone(),
+        evidence_text: bounded_evidence_text(proposal),
+        confidence: LOCAL_AI_DOCUMENTATION_CONFIDENCE,
+        inference_method: LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD.to_string(),
+        collected_at,
+    })?;
+
+    let embedding_summary =
+        ensure_capability_embeddings(repository, &[resolution.capability], embedder)?;
+
+    Ok(AcceptedCapability {
+        created: resolution.created,
+        embedding_written: embedding_summary.embeddings_written > 0,
+    })
+}
+
+fn documentation_analysis_is_fresh(
+    repository: &Repository,
+    source: &DocumentationSourceRecord,
+    content_hash: &str,
+) -> CapabilityDiscoveryResult<bool> {
+    let Some(state) = repository.get_documentation_analysis_state(&source.id)? else {
+        return Ok(false);
+    };
+
+    Ok(state.status == "succeeded"
+        && state.source_content_hash == content_hash
+        && state.extraction_model == CAPABILITY_EXTRACTION_MODEL_ID
+        && state.embedding_model == CAPABILITY_EMBEDDING_MODEL_ID)
+}
+
+struct AnalysisStateUpdate {
+    status: &'static str,
+    error: Option<String>,
+    proposal_count: i64,
+    evidence_count: i64,
+}
+
+fn persist_analysis_state(
+    repository: &Repository,
+    source: &DocumentationSourceRecord,
+    content_hash: &str,
+    update: AnalysisStateUpdate,
+) -> CapabilityDiscoveryResult<()> {
+    let analyzed_at = repository.current_timestamp()?;
+
+    repository.upsert_documentation_analysis_state(&DocumentationAnalysisRecord {
+        documentation_source_id: source.id.clone(),
+        detected_application_id: source.detected_application_id.clone(),
+        source_content_hash: content_hash.to_string(),
+        extraction_model: CAPABILITY_EXTRACTION_MODEL_ID.to_string(),
+        embedding_model: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+        status: update.status.to_string(),
+        error: update.error,
+        analyzed_at,
+        proposal_count: update.proposal_count,
+        evidence_count: update.evidence_count,
+    })?;
+
+    Ok(())
+}

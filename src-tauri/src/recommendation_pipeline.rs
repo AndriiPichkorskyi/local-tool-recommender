@@ -14,7 +14,7 @@ use crate::keyword_intent_engine::{
     IntentClassification, IntentClassificationStatus, IntentExample, KeywordIntentEngine,
     KeywordIntentEngineError, KEYWORD_FAST_PATH_INTENT_METHOD,
 };
-use crate::local_model_intent::OllamaProvider;
+use crate::local_ai::OllamaProvider;
 use crate::query_normalization::{normalize_query, QueryLanguage};
 use crate::recommendation_explanation::{self, ExplainedRecommendation};
 use crate::recommendation_ranking;
@@ -313,11 +313,11 @@ mod tests {
     };
     use crate::database::{seed_initial_data, DatabaseResult, Repository};
     use crate::keyword_intent_engine::KEYWORD_FAST_PATH_INTENT_METHOD;
-    use crate::local_model_intent::{
-        self, LocalModelClassification, LocalModelClassificationRequest, LocalModelInfo,
-        LocalModelProvider, LocalModelProviderError, LocalModelProviderResult,
-        LocalModelProviderStatus, OllamaProvider, KEYWORD_FALLBACK_INTENT_METHOD,
-        LOCAL_MODEL_SELECTED_SETTING_KEY, RECOMMENDED_LOCAL_INTENT_MODEL_ID,
+    use crate::local_ai::{
+        self, LocalModelInfo, LocalModelProvider, LocalModelProviderError,
+        LocalModelProviderResult, LocalModelProviderStatus, OllamaProvider,
+        KEYWORD_FALLBACK_INTENT_METHOD, LOCAL_MODEL_SELECTED_SETTING_KEY,
+        RECOMMENDED_LOCAL_INTENT_MODEL_ID,
     };
     use crate::recommendation_explanation::{ExplainedRecommendation, ExplanationReasonKind};
 
@@ -1099,7 +1099,7 @@ mod tests {
     fn real_ollama_recommendation_pipeline_smoke() -> DatabaseResult<()> {
         let repository = seeded_repository()?;
         let provider = OllamaProvider::default();
-        let status = local_model_intent::local_model_runtime_status(&repository, &provider)?;
+        let status = local_ai::local_model_runtime_status(&repository, &provider)?;
 
         if !status.available {
             eprintln!("real Ollama pipeline smoke skipped: Ollama is not available");
@@ -1329,20 +1329,11 @@ mod tests {
             self.status().map(|status| status.models)
         }
 
-        fn classify(
-            &self,
-            _request: LocalModelClassificationRequest,
-        ) -> LocalModelProviderResult<LocalModelClassification> {
-            Err(LocalModelProviderError::Unavailable {
-                message: "Ollama is not running".to_string(),
-            })
-        }
-
         fn pull_model(
             &self,
             model_id: &str,
-        ) -> LocalModelProviderResult<crate::local_model_intent::LocalModelPullResult> {
-            Ok(crate::local_model_intent::LocalModelPullResult {
+        ) -> LocalModelProviderResult<crate::local_ai::LocalModelPullResult> {
+            Ok(crate::local_ai::LocalModelPullResult {
                 model_id: model_id.to_string(),
                 status: "unused".to_string(),
             })

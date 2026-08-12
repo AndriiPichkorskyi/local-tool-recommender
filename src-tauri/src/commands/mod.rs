@@ -7,9 +7,7 @@ use crate::database;
 use crate::database::models::PersistedDetectedApplicationRecord;
 use crate::database::Repository;
 use crate::device_analysis;
-use crate::local_model_intent::{
-    self, LocalModelRuntimeStatus, LocalModelSelectionError, OllamaProvider,
-};
+use crate::local_ai::{self, LocalModelRuntimeStatus, LocalModelSelectionError, OllamaProvider};
 #[cfg(test)]
 use crate::platform::DiscoveredApplication;
 use crate::platform::{self, OsInfo, PlatformError, PlatformErrorKind};
@@ -293,8 +291,7 @@ pub fn get_local_model_runtime_status(
     let repository = open_repository(&app_handle)?;
     let provider = OllamaProvider::default();
 
-    local_model_intent::local_model_runtime_status(&repository, &provider)
-        .map_err(CommandError::backend)
+    local_ai::local_model_runtime_status(&repository, &provider).map_err(CommandError::backend)
 }
 
 #[tauri::command]
@@ -307,9 +304,9 @@ pub fn select_local_intent_model(
     let repository = open_repository(&app_handle)?;
     let provider = OllamaProvider::default();
 
-    local_model_intent::select_local_intent_model(&repository, &provider, &model_id).map_err(
-        |error| CommandError::from_local_model_selection_error(error, "select_local_intent_model"),
-    )
+    local_ai::select_local_intent_model(&repository, &provider, &model_id).map_err(|error| {
+        CommandError::from_local_model_selection_error(error, "select_local_intent_model")
+    })
 }
 
 #[tauri::command]
@@ -322,10 +319,9 @@ pub fn pull_local_intent_model(
     let repository = open_repository(&app_handle)?;
     let provider = OllamaProvider::default();
 
-    local_model_intent::pull_and_select_local_intent_model(&repository, &provider, &model_id)
-        .map_err(|error| {
-            CommandError::from_local_model_selection_error(error, "pull_local_intent_model")
-        })
+    local_ai::pull_and_select_local_intent_model(&repository, &provider, &model_id).map_err(
+        |error| CommandError::from_local_model_selection_error(error, "pull_local_intent_model"),
+    )
 }
 
 #[tauri::command]
@@ -335,9 +331,9 @@ pub fn pull_local_embedding_model(app_handle: AppHandle) -> CommandResult<LocalM
     let repository = open_repository(&app_handle)?;
     let provider = OllamaProvider::default();
 
-    local_model_intent::pull_recommended_local_embedding_model(&repository, &provider).map_err(
-        |error| CommandError::from_local_model_selection_error(error, "pull_local_embedding_model"),
-    )
+    local_ai::pull_recommended_local_embedding_model(&repository, &provider).map_err(|error| {
+        CommandError::from_local_model_selection_error(error, "pull_local_embedding_model")
+    })
 }
 
 #[tauri::command]

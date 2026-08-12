@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::database::{seed_initial_data, DatabaseResult, Repository};
 
-const DATASET_JSON: &str = include_str!("../../evaluation/intent-dataset/queries.json");
+const DATASET_JSON: &str = include_str!("../../../evaluation/intent-dataset/queries.json");
 const MIN_LABELED_QUERY_COUNT: usize = 100;
 const MIN_QUERIES_PER_CAPABILITY: usize = 5;
 const SUPPORTED_LANGUAGES: [&str; 2] = ["en", "uk"];
