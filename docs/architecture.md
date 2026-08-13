@@ -25,6 +25,20 @@ real persisted detected application data for scanner/sync/evidence
 verification, and its filter remains a detected-application filter rather than
 an intent search box.
 
+Week 4 architectural boundary update:
+
+- Full dynamic capability discovery and full semantic coverage require Local AI
+  through the configured local runtime/provider.
+- Local AI is not required for every function: seeded/reference Keyword Fast
+  Path queries remain usable without Local AI, and valid persisted deterministic
+  Device Knowledge may still support recommendations.
+- Device Knowledge is the persisted device-specific knowledge in the existing
+  SQLite/repository model. It is not a separate database or schema abstraction.
+- Current implementation details in this document must be read separately from
+  target Week 4 lifecycle behavior. Planned first-run indexing and incremental
+  reconciliation are not automatically implemented unless explicitly listed as
+  current behavior.
+
 ## 1. Architecture Overview
 
 The project is a local-first desktop application that recommends local or system
@@ -336,6 +350,209 @@ Current implementation:
   state for the current platform without scanning.
 - Seed data does not populate `detected_applications`.
 
+## 4.1 Device Knowledge Lifecycle
+
+`Device Knowledge` is the persisted device-specific knowledge used by the
+recommendation system. In the current repository it is an architectural/product
+concept over the existing SQLite tables and repository APIs, not a separate
+database, schema, or parallel cache.
+
+Conceptually, Device Knowledge includes relevant persisted state such as:
+
+- detected applications;
+- application metadata;
+- local documentation sources;
+- capability evidence;
+- seeded and discovered canonical capabilities;
+- capability embeddings;
+- documentation analysis state.
+
+The distinction between reference catalog knowledge, detected device state, and
+capability evidence remains mandatory:
+
+```text
+Curated/reference catalog != detected applications != capability evidence
+```
+
+A curated catalog row does not prove installation. A detected application does
+not prove capability support. A capability proposal from Local AI is not
+authoritative Device Knowledge until backend validation/canonicalization and
+evidence persistence have accepted it.
+
+### Current implementation
+
+The current device-analysis lifecycle is cache-aware but still snapshot-based
+when it refreshes:
+
+```text
+ensure_device_analysis
+      |
+      v
+fresh scan_state?
+  | yes                         | no / stale / version mismatch
+  v                             v
+read persisted diagnostics      run full device-analysis pipeline
+                                |
+                                v
+                         scan platform snapshot
+                                |
+                                v
+                         sync detected applications
+                                |
+                                v
+                         delete collected platform data
+                                |
+                                v
+                         recollect metadata/docs
+                                |
+                                v
+                         regenerate deterministic evidence
+                                |
+                                v
+                         update scan_state only on success
+```
+
+Current full refresh behavior:
+
+- Fresh cache reads persisted diagnostics without scanning.
+- Missing, stale, or scanner-version-mismatched cache runs a full platform
+  scan.
+- Manual Rescan also runs a full platform scan.
+- Detected applications absent from the latest scanner output are pruned for
+  the platform.
+- Collected application metadata, documentation sources, documentation-analysis
+  state linked through those sources, and non-Local-AI capability evidence for
+  the platform are regenerated during the current full-snapshot refresh.
+- Existing `local_ai_documentation` evidence is not produced by
+  `ensure_device_analysis`; it is written only by the explicit
+  `analyze_dynamic_capabilities` path and remains tied to its owning detected
+  application until repository ownership rules remove that device state.
+- The scan marker is updated only after discovery, sync, collection, and
+  deterministic capability resolution succeed.
+- If an automatic refresh fails while an older cache exists, the previous
+  persisted state is preserved and diagnostics include the refresh error.
+
+The current full refresh is not yet application-level incremental
+reconciliation. It does not classify every application as unchanged, new,
+changed, or removed and then process only affected applications. It also does
+not automatically run Local AI documentation analysis as part of
+`ensure_device_analysis`; the implemented local-AI documentation analysis path
+is a bounded explicit diagnostic/development action exposed by
+`analyze_dynamic_capabilities`.
+
+`documentation_analysis_state` does provide source-level reuse for that explicit
+Local AI analysis path: a documentation source already marked `succeeded` is
+skipped when the source content hash, extraction model, and embedding model are
+unchanged. A changed source, changed extraction model, changed embedding model,
+or previous failed state is eligible for analysis again.
+
+### Target Week 4 first-run lifecycle
+
+The target first-run Device Knowledge lifecycle is:
+
+```text
+First application run
+      |
+      v
+Initialize SQLite / seed reference data
+      |
+      v
+Discover installed applications
+      |
+      v
+Persist detected applications
+      |
+      v
+Collect supported metadata and local documentation
+      |
+      v
+Resolve deterministic evidence
+      |
+      v
+Run Local AI documentation analysis where required
+      |
+      v
+Backend validation + capability canonicalization
+      |
+      v
+Persist capability evidence
+      |
+      v
+Ensure capability embeddings
+      |
+      v
+Device Knowledge ready
+```
+
+Target first-run behavior:
+
+- Local AI is required for full dynamic capability discovery and full semantic
+  coverage, but not for every application function.
+- Seeded/reference Keyword Fast Path queries remain usable when Local AI or
+  Ollama is unavailable.
+- Valid persisted deterministic evidence in SQLite may still support
+  recommendations where available.
+- If Local AI is unavailable, Device Knowledge may become partial/degraded
+  rather than complete.
+- The UI/system state should expose partial/degraded knowledge instead of
+  implying the device has been fully analyzed.
+- Local AI analysis may run incrementally or in the background where
+  appropriate and should not freeze the primary recommendation UI for a long
+  indexing operation.
+- The lifecycle remains local-first. It does not imply a cloud-AI dependency,
+  online crawling, or continuous filesystem monitoring.
+
+### Target Week 4 subsequent-start lifecycle
+
+The target subsequent-start lifecycle is application/source reconciliation
+rather than unconditional expensive re-analysis:
+
+```text
+Application startup
+      |
+      v
+Lightweight application inventory scan
+      |
+      v
+Compare current identity/state with persisted SQLite state
+      |
+      v
+Classify applications as unchanged / new / changed / removed
+      |
+      v
+Process only affected applications and sources
+      |
+      v
+Reuse unchanged valid Device Knowledge
+      |
+      v
+Update Device Knowledge
+```
+
+Target reconciliation rules:
+
+- Unchanged applications should reuse persisted metadata, documentation,
+  evidence, embeddings, and successful analysis state while still valid.
+- New applications should be persisted, collected, analyzed where required, and
+  indexed.
+- Changed applications should recollect only affected metadata/documentation and
+  invalidate or rerun only analysis affected by the changed source/application
+  state.
+- Removed applications should be pruned from current detected-device state and
+  dependent device-specific knowledge according to repository ownership rules.
+- Removing a detected application must not remove unrelated seeded/reference
+  catalog knowledge.
+- For documentation sources, content hash plus extraction model plus embedding
+  model determine whether successful Local AI analysis can be reused.
+- The same successfully processed source/model combination should be skipped.
+- Changed sources or relevant model changes should be eligible for re-analysis.
+- Manual rescan may force a fresh inventory, but should not imply unnecessary
+  Local AI re-analysis of unchanged inputs.
+- Failed refresh/reconciliation must not be recorded as a successful fresh
+  state; where possible, previous valid Device Knowledge should remain usable.
+- The target does not add scan history, continuous filesystem monitoring,
+  broad filesystem crawling, online crawling, or cloud AI.
+
 ### Scan cache policy
 
 SQLite is the persistent scan cache. There is no separate in-memory cache layer.
@@ -367,8 +584,8 @@ platform discovery, stop the refresh and do not update `last_successful_scan_at`
 
 A successful full rescan represents the current device snapshot for the
 platform: detected applications missing from the latest scanner output are
-pruned, and collected metadata, documentation sources, and capability evidence
-for that platform are regenerated.
+pruned, and collected metadata, documentation sources, and non-Local-AI
+capability evidence for that platform are regenerated.
 
 ## 5. Curated Applications vs Detected Applications
 
@@ -392,7 +609,7 @@ A row in `applications` is not proof that the program is installed.
 ### `detected_applications`
 
 `detected_applications` represents applications actually discovered on the
-current device by a future scanner.
+current device by a platform scanner.
 
 Conceptual relationship:
 
@@ -549,6 +766,30 @@ Current implementation:
   rejects model-assigned persistent IDs, controls canonical IDs, and performs
   all SQLite writes.
 
+Long-lived evidence invariant:
+
+```text
+detected application
+      |
+      v
+source-aware metadata/documentation
+      |
+      v
+deterministic interpretation or bounded Local AI interpretation
+      |
+      v
+backend validation / canonicalization
+      |
+      v
+capability_evidence
+```
+
+Do not create a second parallel evidence system for dynamic capabilities.
+Application names alone must never prove a capability, and generic file-type
+support alone must never prove a specific operation. Local-AI-produced
+capability proposals become usable only after backend validation and
+provenance-preserving evidence persistence.
+
 ## 8. Intent Detection Architecture
 
 Implemented production intent flow:
@@ -589,8 +830,14 @@ The keyword/rule engine is:
 - The primary production fast path for the stable seeded MVP ontology.
 - A model-free path for seeded capabilities when Ollama or embedding
   infrastructure is unavailable.
+- The degraded-mode path for known seeded/reference tasks when Local AI is not
+  available.
 - A deterministic fallback in legacy semantic/local compatibility code.
-- Evaluation comparison.
+- A regression/evaluation baseline.
+
+The Keyword Engine is intentionally not expanded from dynamically discovered
+capabilities. Dynamic/discovered capabilities remain reachable through semantic
+retrieval over the canonical capability catalog after a keyword miss.
 
 Keyword misses do not automatically mean an unsupported task. They mean the
 fixed seeded ontology could not resolve the query, so semantic retrieval may
@@ -604,10 +851,17 @@ Local AI is used for:
   shortlist.
 - Qwen3 Embedding 0.6B semantic embeddings for query/capability retrieval.
 
+Local AI is required for full dynamic capability discovery and full semantic
+coverage. It is not merely an optional enhancement for those functions.
+However, it is not required for every application function: accepted seeded
+Keyword Fast Path requests can still proceed to Candidate Resolution without
+Ollama, embeddings, or the Qwen shortlist resolver.
+
 The local models must not:
 
 - Create arbitrary capabilities.
 - Assign persistent capability IDs.
+- Write unvalidated application-capability relationships.
 - Launch applications.
 - Execute commands.
 - Be treated as the source of truth for OS/application functionality.
@@ -617,6 +871,11 @@ The local models must not:
   launch targets, or other device-analysis data in the query path. The
   documentation extraction path receives only bounded source-aware
   documentation/metadata input.
+
+Backend/domain code remains responsible for validating source identifiers and
+source availability, capability canonicalization/deduplication, persistent
+capability IDs, capability-evidence persistence, candidate eligibility,
+deterministic ranking, and recommendation explanations.
 
 Current implementation:
 
@@ -769,6 +1028,26 @@ LocalModelProvider
   submits its primary natural-language input to this pipeline through the typed
   frontend service layer.
 
+## 8.1 Evaluation Data Boundaries
+
+Evaluation datasets and fixtures are test/evaluation artifacts only.
+
+They are not:
+
+- runtime knowledge;
+- production prompt examples;
+- keyword rules;
+- capability-discovery sources;
+- runtime capabilities or embeddings;
+- detected-application data;
+- recommendation evidence.
+
+Removing evaluation fixtures from a production build must not change normal
+runtime recommendation knowledge or recommendation behavior. Runtime capability
+knowledge comes from seeded/reference catalog data, detected device state,
+source-aware evidence, backend-validated dynamic capabilities, and persisted
+embeddings, not from evaluation datasets.
+
 ## 9. Candidate Resolution, Deterministic Ranking, and Explanations
 
 Planned recommendation flow:
@@ -830,8 +1109,8 @@ Current implementation:
 - Launch target kind is not currently persisted, so candidates expose launch
   availability as `unknown` with reason `launch_target_not_persisted`.
 - If the capability exists but no detected application has persisted evidence
-  for it, the resolver returns an empty list. This is the future no-candidate
-  state, not an error.
+  for it, the resolver returns an empty list. This feeds the pipeline's
+  current `noCandidates` state and is not an error.
 - Candidate ordering is stable by detected application ID and is not
   recommendation ranking.
 - The resolver does not infer capabilities, fuzzy-match application names, call
@@ -1498,6 +1777,8 @@ the current MVP foundation.
 | Database-backed main CommandPalette flow | Implemented for recommendations + diagnostics |
 | Diagnostic scan-results view             | Implemented                                   |
 | SQLite scan cache                        | Implemented with 24h TTL and versioning       |
+| Current Device Knowledge refresh         | Implemented as cache-aware full snapshot      |
+| Target incremental reconciliation        | Planned Week 4 lifecycle boundary             |
 | Platform adapter abstraction             | Implemented                                   |
 | macOS adapter module                     | Implemented with application scanning         |
 | Windows adapter module                   | Implemented with registry scanning            |
@@ -1675,6 +1956,15 @@ Implemented Tauri commands:
 - `pull_local_intent_model`: explicitly pulls an evaluated model through the
   Ollama provider API after user action, then persists it as selected when the
   pull succeeds. It is not called during application startup.
+- `pull_local_embedding_model`: explicitly pulls the recommended embedding
+  model through the Ollama provider API after user action. It is not called
+  during application startup.
+- `analyze_dynamic_capabilities`: runs a bounded explicit local-AI
+  documentation capability-analysis pass for the current platform. It reads
+  persisted documentation sources and bounded metadata summaries, validates
+  accepted proposals in the backend, writes accepted `capability_evidence`, and
+  updates `documentation_analysis_state`. It is not currently part of automatic
+  first-run or subsequent-start device analysis.
 
 There are no runtime Tauri commands reserved for fixture data.
 
@@ -1692,10 +1982,12 @@ Current SQLite-backed data available to frontend through IPC:
 - Scan cache state from SQLite, including latest successful scan timestamp,
   scanner version, current cache version, cache status, and refresh interval.
 - Persisted local application metadata and documentation sources collected for
-  detected macOS applications; these are backend data for future capability
-  inference and are not wired into recommendations yet.
+  detected macOS applications; these support deterministic documentation rules
+  and bounded explicit Local AI capability analysis.
 - Persisted deterministic capability evidence from curated mappings and
-  conservative local evidence rules.
+  conservative local evidence rules, plus backend-validated Local AI
+  documentation evidence when the explicit analysis path has accepted source
+  grounded proposals.
 - Candidate-resolution results derived from persisted detected applications and
   capability evidence for a requested existing capability.
 - Ranked recommendation results derived from candidate-resolution output and
@@ -1710,11 +2002,13 @@ Current SQLite-backed data available to frontend through IPC:
   selected-model application setting. React can display optional setup state and
   request explicit model selection or pull; it does not discover models by
   scanning the filesystem and does not call Ollama directly.
-- Local model prompts receive only query text, normalized query data, detected
-  query language, and supported capability records from the catalog. They do
-  not receive detected applications, application paths, metadata,
-  documentation/evidence rows, candidate lists, ranking factors, launch targets,
-  or other device-analysis details.
+- Query-path Local AI prompts receive only query text, normalized query data,
+  detected query language, and retrieved/supported capability records from the
+  catalog. They do not receive detected applications, application paths,
+  metadata, documentation/evidence rows, candidate lists, ranking factors,
+  launch targets, or other device-analysis details.
+- Documentation-extraction Local AI prompts receive only bounded
+  source-aware documentation and metadata summaries for explicit analysis.
 
 There is no second hardcoded backend catalog or recommendation fixture in the
 runtime React UI.

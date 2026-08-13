@@ -59,31 +59,39 @@ Do not prioritize visual complexity over engineering value.
 
 ## 3. Stable Product Flow
 
-The target product flow is:
+The target recommendation flow is:
 
 ```text
 Natural-language query
         ↓
 Query normalization
         ↓
-Intent detection
+Keyword Fast Path for seeded/reference capabilities
         ↓
-Platform-independent capability
-        ↓
-Candidate resolver
-        ↓
+keyword miss?
+   ┌────┴────┐
+  no         yes
+  ↓           ↓
+Capability   Semantic retrieval over canonical capabilities
+              ↓
+        optional Local AI shortlist resolution
+              ↓
+           Capability
+              ↓
+        Candidate Resolver
+              ↓
 Detected local applications / system tools
-        ↓
-Capability evidence
-        ↓
-Deterministic ranking
-        ↓
-Explainable recommendations
-        ↓
-Launch tool / show instruction
+              ↓
+       Capability evidence
+              ↓
+      Deterministic ranking
+              ↓
+   Explainable recommendations
+              ↓
+      Launch tool / show instruction
 ```
 
-The device-analysis side is:
+The device-analysis and Device Knowledge side is:
 
 ```text
 Platform Adapter
@@ -92,18 +100,30 @@ Application Scanner
         ↓
 Detected Applications
         ↓
-Metadata / Documentation Collectors
+Metadata / Local Documentation Collectors
         ↓
-Capability Evidence
+Deterministic Evidence Interpretation
+        +
+Bounded Local AI Documentation Analysis
         ↓
-SQLite
+Backend Validation / Canonicalization
+        ↓
+Capability Evidence + Capability Embeddings
+        ↓
+Device Knowledge in SQLite
 ```
+
+`Device Knowledge` is the persisted device-specific knowledge used by the recommendation system. It is an architectural/product concept over the existing persistence model, not a separate parallel database.
+
+Full dynamic capability discovery and semantic coverage require Local AI. The seeded/reference Keyword Fast Path must remain usable without Local AI so the application can operate in a degraded mode.
 
 These pipelines are related but must remain modular.
 
 Intent detection must not become application discovery.
 
 Application discovery must not become recommendation ranking.
+
+Local AI must not become the source of truth for application functionality.
 
 Ranking must not be delegated to an LLM.
 
@@ -232,44 +252,84 @@ Exact result types should follow the current repository design.
 
 ---
 
-## 6. Keyword Baseline and Local Model
+## 6. Keyword Fast Path and Local AI
 
-The project may use a hybrid intent strategy.
+The project uses a hybrid intent and capability-discovery strategy.
 
-### Keyword / rule engine
+### 6.1 Keyword Fast Path
 
-The keyword/rule engine should remain available as:
+The keyword/rule engine is a long-lived part of the architecture.
 
-- a deterministic baseline;
-- a fallback;
-- an evaluation baseline;
-- a recovery path when a local model fails, times out, or produces invalid output.
+It should remain available as:
 
-### Lightweight local model
+- the deterministic fast path for seeded/reference capabilities;
+- a model-free path for known MVP tasks;
+- a degraded-mode path when Local AI is unavailable;
+- a regression/evaluation baseline.
 
-A lightweight local model may be used for:
+The Keyword Engine must remain deterministic and testable.
 
-- intent classification;
-- semantic comparison with supported capabilities;
-- alternative phrasing in Ukrainian and English;
-- structured classification against the known capability set.
+Dynamically discovered capabilities must not be added automatically to keyword rules. Discovered capabilities remain reachable through semantic retrieval.
 
-The model must not:
+A keyword miss does not automatically mean that the task is unsupported. It means the seeded/reference capability subset did not resolve the query, so semantic retrieval may still find an existing discovered capability or an uncovered paraphrase.
 
-- invent capability IDs;
+### 6.2 Local AI
+
+Local AI is required for **full dynamic capability discovery and semantic coverage**.
+
+It must not be described merely as an optional enhancement to those functions.
+
+Local AI may be used for:
+
+- bounded interpretation of persisted local documentation and metadata;
+- structured capability proposals grounded in supplied local sources;
+- generation of embeddings through the configured local embedding provider;
+- semantic comparison between a user query and existing canonical capabilities;
+- bounded resolution of an ambiguous semantic shortlist.
+
+Local AI is not required for every application function. Seeded/reference Keyword Fast Path queries must remain usable without it.
+
+When Local AI or its configured local runtime such as Ollama is unavailable, the application may operate in a **degraded mode**:
+
+- seeded/reference Keyword Fast Path queries remain usable;
+- valid persisted Device Knowledge and deterministic evidence may still be used;
+- dynamic documentation analysis may be unavailable or incomplete;
+- semantic coverage may be unavailable or incomplete;
+- the UI/system state should represent Device Knowledge as partial/degraded rather than claiming that the device has been fully analyzed.
+
+Local AI must not:
+
 - invent installed applications;
-- assume an application supports a capability without evidence;
+- create authoritative persistent capability IDs;
+- assume that an application supports a capability without source evidence;
+- directly persist unvalidated application-capability relationships;
 - directly rank applications;
+- determine final ranking scores or ordering;
 - directly launch applications;
 - generate or execute arbitrary shell commands;
 - perform autonomous actions;
-- become a mandatory cloud dependency.
+- become a mandatory cloud dependency;
+- become the source of truth for OS/application functionality.
 
-All local-model output must be validated before it enters domain logic.
+Local-AI output is a proposal or semantic signal only.
 
-The exact model/runtime must be selected through explicit benchmarking or a dedicated task.
+Backend/domain code remains responsible for:
+
+- validating source identifiers and source availability;
+- capability canonicalization and deduplication;
+- persistent capability IDs;
+- capability-evidence persistence;
+- candidate eligibility;
+- deterministic ranking;
+- recommendation explanations.
+
+All Local-AI output must be validated before it enters authoritative domain state.
+
+The exact local model/runtime must be selected through explicit benchmarking or a dedicated task.
 
 Do not introduce a large local LLM without an explicit project decision.
+
+Do not silently install Ollama, pull models, or require network/cloud AI for the core MVP.
 
 ---
 
@@ -291,24 +351,24 @@ Do not mix normalization with ranking or application discovery.
 
 ---
 
-## 8. Unknown Intent and No-Candidate States
+## 8. Unknown Intent, No-Candidate, and Semantic-Unavailable States
 
-The product must distinguish these two states.
+The product must distinguish different non-success outcomes.
 
 ### Unknown intent
 
-The system cannot reliably map the query to a supported capability.
+The system cannot reliably map the query to a supported canonical capability.
 
 Behavior:
 
 - do not invent a capability;
-- do not run ranking;
-- return an explicit low-confidence/unknown state;
+- do not run candidate ranking;
+- return an explicit unknown state;
 - the UI may ask the user to rephrase or show supported examples.
 
 ### Known intent, no local candidates
 
-The system recognizes the capability but cannot find a suitable locally available tool with sufficient evidence.
+The system recognizes the capability but cannot find a suitable locally available tool with sufficient persisted evidence.
 
 Behavior:
 
@@ -317,7 +377,21 @@ Behavior:
 - do not substitute an uninstalled application;
 - do not fabricate a recommendation.
 
+### Semantic unavailable
+
+The Keyword Fast Path could not resolve the query and the semantic/Local-AI path cannot complete because required local semantic infrastructure is unavailable.
+
+Behavior:
+
+- do not convert this automatically into `unknownIntent`;
+- do not invent a capability;
+- do not fabricate candidates;
+- preserve the fact that the failure is infrastructure/availability-related;
+- seeded/reference Keyword Fast Path queries remain usable.
+
 These states are not interchangeable.
+
+Exact result types and field names should follow the current repository implementation.
 
 ---
 
@@ -349,7 +423,7 @@ Typical properties may include:
 - identifier;
 - version;
 - path/source reference;
-- structured launch target;
+- structured launch target where available;
 - catalog match reference;
 - scan timestamp/state.
 
@@ -369,30 +443,73 @@ Evidence may come from:
 - application metadata;
 - local documentation;
 - deterministic rules;
-- explicitly supported local-model inference when later justified;
+- backend-validated Local-AI interpretation of explicit local sources;
 - other explicit evidence sources defined by the architecture.
 
 The system should prefer stronger evidence over weaker inference.
 
 Evidence must retain provenance.
 
+### 9.4 Device Knowledge
+
+`Device Knowledge` is the persisted device-specific knowledge used to support recommendation and semantic retrieval.
+
+Conceptually it includes relevant persisted state for:
+
+- detected applications;
+- application metadata;
+- local documentation sources;
+- capability evidence;
+- the canonical capability catalog, including seeded/reference and discovered capabilities;
+- capability embeddings;
+- documentation-analysis state.
+
+`Device Knowledge` is an architectural/product concept over the existing repository and SQLite persistence model.
+
+Do not create a second parallel knowledge database or duplicate schema merely to represent this concept.
+
+Keep these concepts distinct:
+
+```text
+Curated/reference catalog
+Detected device state
+Capability evidence
+Device Knowledge
+```
+
+A reference catalog entry is not proof of installation.
+
+A detected application is not proof of a capability.
+
+A Local-AI proposal is not authoritative Device Knowledge until backend validation and evidence persistence are complete.
+
 ---
 
 ## 10. Evidence-Driven Capability Discovery
 
-Capability discovery must remain evidence-based.
+Capability discovery must remain evidence-based and source-aware.
 
 Preferred pipeline:
 
 ```text
 Detected Application
         ↓
-Collected metadata / documentation
+Collected metadata / local documentation
         ↓
 Deterministic evidence interpretation
+        +
+Bounded Local AI source interpretation
+        ↓
+Backend validation / canonicalization
         ↓
 Capability Evidence
+        ↓
+Canonical capability / embeddings where required
 ```
+
+Full dynamic capability discovery requires Local AI, but Local AI is not itself the source of truth.
+
+Local AI may propose semantics from bounded persisted sources. Backend/domain code must validate the source, decide whether the proposal maps to an existing capability or a new backend-owned discovered capability, assign authoritative IDs, and persist accepted evidence.
 
 Do not infer a capability from the application name alone.
 
@@ -428,6 +545,10 @@ False positives are more harmful than conservative unmatched results.
 
 Prefer no inferred capability over weak unsupported inference.
 
+Do not create or persist capability relationships from Local-AI output without source provenance and backend validation.
+
+Do not create an alternate parallel evidence system for dynamically discovered capabilities.
+
 ---
 
 ## 11. Evidence Provenance
@@ -455,7 +576,7 @@ Common inference methods may include:
 curated
 metadata_rule
 documentation_rule
-local_model
+local_ai_documentation
 ```
 
 Do not invent alternate parallel evidence systems unless explicitly required.
@@ -574,34 +695,95 @@ Fatal platform/backend failures should return structured errors.
 
 ---
 
-## 15. Scan Cache
+## 15. Scan Cache and Device Knowledge Lifecycle
 
-SQLite is the persistent source of device-analysis cache state.
+SQLite is the persistent source of device-analysis and Device Knowledge state.
 
-Do not add an unnecessary second in-memory scan cache unless there is a demonstrated need.
+Do not add an unnecessary second in-memory device-analysis cache unless there is a demonstrated need.
 
-The cache policy should remain owned by Rust/application logic, not React.
+Cache, reconciliation, and indexing policy should remain owned by Rust/application logic, not React.
+
+### 15.1 First-run lifecycle
+
+The target first-run lifecycle is:
+
+```text
+First application run
+        ↓
+Initialize SQLite / seed reference data
+        ↓
+Discover installed applications
+        ↓
+Persist detected applications
+        ↓
+Collect supported metadata / local documentation
+        ↓
+Resolve deterministic evidence
+        ↓
+Run Local AI documentation analysis where required
+        ↓
+Backend validation / capability canonicalization
+        ↓
+Persist capability evidence
+        ↓
+Ensure capability embeddings
+        ↓
+Device Knowledge ready
+```
+
+If Local AI or its configured local runtime such as Ollama is unavailable, the application may reach a **partial Device Knowledge** state rather than failing completely.
+
+In that degraded state:
+
+- seeded/reference Keyword Fast Path queries remain usable;
+- valid deterministic and previously persisted evidence may remain usable;
+- dynamic capability discovery and semantic coverage may be incomplete.
+
+Long-running Local-AI indexing should not unnecessarily block the primary recommendation UI.
+
+This lifecycle remains local-first. It must not imply a cloud-AI dependency,
+online crawling, or continuous filesystem monitoring.
+
+### 15.2 Subsequent-start reconciliation
+
+Subsequent starts should reconcile current device state against persisted state instead of repeating all expensive analysis unconditionally.
 
 Conceptually:
 
 ```text
-fresh valid cache
-→ reuse SQLite device-analysis results
-
-missing / stale / invalid cache
-→ full device-analysis refresh
-
-manual Rescan
-→ force full refresh
+Application startup
+        ↓
+Lightweight application inventory
+        ↓
+Compare with persisted device state
+        ↓
+new / changed / unchanged / removed
+        ↓
+Process only affected applications and sources
+        ↓
+Reuse valid unchanged knowledge
+        ↓
+Update Device Knowledge
 ```
 
-Cache freshness policy, refresh interval, and cache/scanner version must be centralized and testable.
+Rules:
 
-A failed refresh must not be recorded as a successful fresh scan.
+- unchanged applications should reuse valid persisted metadata/documentation/evidence where possible;
+- unchanged successfully analyzed documentation should not be reprocessed unnecessarily;
+- new applications should be collected, analyzed, and indexed;
+- changed applications or changed documentation should invalidate and refresh only affected knowledge where practical;
+- removed applications should be pruned from current device-specific state according to repository ownership rules;
+- removing an application from device state must not remove unrelated curated/reference catalog knowledge;
+- source content hashes and relevant model/version identifiers should be used to decide whether documentation analysis can be reused;
+- a successfully analyzed unchanged source/model combination should be skipped;
+- changed sources or relevant model changes should be eligible for re-analysis;
+- manual rescan may force a fresh inventory, but should not imply unnecessary Local-AI re-analysis of unchanged inputs;
+- failed refresh/reconciliation must not be recorded as a successful fresh state;
+- where possible, preserve the previous valid Device Knowledge after recoverable refresh failures;
+- do not build scan history unless explicitly required;
+- do not implement continuous filesystem monitoring as part of this lifecycle.
 
-Where possible, preserve the previous valid cache after a failed refresh.
-
-Do not build scan history unless explicitly required.
+`AGENTS.md` defines the target invariant. The exact current implementation status and any gap between current full-snapshot scanning and target incremental reconciliation belong in `docs/architecture.md`.
 
 ---
 
@@ -979,17 +1161,24 @@ Priority test areas include:
 - platform scanner behavior;
 - scan error handling;
 - application normalization/matching;
-- scan cache policy;
+- scan cache and reconciliation policy;
+- first-run Device Knowledge initialization;
+- incremental new/changed/unchanged/removed application handling;
 - metadata/documentation collection;
-- capability evidence;
+- documentation-analysis reuse/invalidation;
+- capability evidence and provenance;
+- dynamic capability discovery;
+- Local-AI output validation;
 - query normalization;
-- keyword intent baseline;
-- local-model intent classification;
+- Keyword Fast Path behavior;
+- semantic retrieval;
+- degraded behavior when Local AI is unavailable;
 - candidate resolution;
-- ranking;
+- deterministic ranking;
 - recommendation explanation;
 - unknown-intent handling;
 - no-candidate handling;
+- semantic-unavailable handling;
 - platform-independent logic;
 - SQLite repository behavior;
 - IPC integration;
@@ -1003,12 +1192,28 @@ Where relevant, evaluate:
 intent accuracy
 top-1 recommendation accuracy
 top-3 recommendation accuracy
+semantic/OOD rejection behavior
 model latency
 model cold-start latency
 memory usage
 scanner detection rate
 recommendation latency
+Device Knowledge indexing/reconciliation behavior
 ```
+
+Evaluation datasets and fixtures are **test/evaluation artifacts only**.
+
+They must not be used as:
+
+- runtime knowledge;
+- production prompt examples;
+- keyword rules;
+- capability-discovery sources;
+- detected-application data;
+- recommendation evidence;
+- runtime embeddings.
+
+Removing evaluation fixtures from a production build must not change normal runtime recommendation knowledge.
 
 Do not fabricate benchmark results.
 
@@ -1144,11 +1349,15 @@ It should document, where relevant:
 - frontend/backend boundaries;
 - platform adapter architecture;
 - device-analysis pipeline;
+- Device Knowledge lifecycle;
+- current vs target first-run indexing;
+- current vs target incremental reconciliation;
 - cache behavior;
 - intent pipeline;
-- candidate resolver;
-- local-model boundary;
-- ranking pipeline;
+- Candidate Resolver;
+- Local AI boundary;
+- semantic retrieval;
+- deterministic ranking pipeline;
 - SQLite data model;
 - evidence model;
 - privacy boundaries;
@@ -1156,6 +1365,12 @@ It should document, where relevant:
 - known platform limitations.
 
 When architecture changes materially, update `docs/architecture.md` in the same task or in a dedicated documentation task.
+
+Documentation must distinguish **current behavior** from **target behavior**.
+
+Do not describe planned first-run indexing, incremental reconciliation, launch, walkthrough, screen OCR, or other future functionality as already implemented.
+
+Do not rewrite project history as if the final hybrid architecture existed from the start. Historical design changes and experiments must remain represented truthfully where architecture/research history is documented.
 
 ### Trello cards / task prompts
 
@@ -1228,37 +1443,73 @@ Do not claim:
 The long-term MVP architecture should remain conceptually aligned with:
 
 ```text
-                         LOCAL DEVICE
-                              │
-                   ┌──────────┴──────────┐
-                   │                     │
-            Platform Adapter      Application Scanner
-                   │                     │
-                   └──────────┬──────────┘
-                              ↓
-                    Detected Applications
-                              ↓
-                  Metadata / Documentation
-                              ↓
-                     Capability Evidence
-                              ↓
-                            SQLite
-                              │
-                              │
-User Query → Normalization    │
-                ↓             │
-        Intent Detection      │
-                ↓             │
-            Capability ───────┘
-                ↓
-        Candidate Resolver
-                ↓
-      Deterministic Ranking
-                ↓
-    Explainable Recommendations
-                ↓
-       Launch / Instruction
+                            LOCAL DEVICE
+                                 │
+                      ┌──────────┴──────────┐
+                      │                     │
+               Platform Adapter      Application Scanner
+                      │                     │
+                      └──────────┬──────────┘
+                                 ↓
+                       Detected Applications
+                                 ↓
+                     Metadata / Documentation
+                                 ↓
+                  ┌──────────────┴──────────────┐
+                  │                             │
+      Deterministic Evidence              Local AI
+          Interpretation          Documentation Interpretation
+                  │                             │
+                  └──────────────┬──────────────┘
+                                 ↓
+                  Backend Validation / Canonicalization
+                                 ↓
+                 Capability Evidence + Embeddings
+                                 ↓
+                         Device Knowledge
+                              SQLite
+                                 │
+                                 │
+User Query → Normalization      │
+                 ↓              │
+         Keyword Fast Path      │
+          │ accepted            │
+          └──────────────→ Capability
+          │ miss                ↑
+          ↓                     │
+     Semantic Retrieval ────────┘
+          ↓ ambiguous
+ Optional Local AI Shortlist Resolver
+          ↓
+       Capability
+          ↓
+   Candidate Resolver
+          ↓
+ Deterministic Ranking
+          ↓
+Explainable Recommendations
+          ↓
+   Launch / Instruction
 ```
+
+The seeded/reference Keyword Fast Path remains operational without Local AI.
+
+Local AI is required for full dynamic capability discovery and semantic coverage, but it must not determine application ranking or become the source of truth for application functionality.
+
+The target Device Knowledge lifecycle is:
+
+```text
+first run
+→ build device-specific knowledge from detected applications and local sources
+
+subsequent run
+→ reconcile current inventory with persisted state
+→ reuse unchanged valid knowledge
+→ process new/changed applications or sources
+→ prune removed device state
+```
+
+The exact current implementation status of this lifecycle belongs in `docs/architecture.md`.
 
 Optional explicit screen context may feed additional local OCR text into intent detection:
 
@@ -1277,9 +1528,12 @@ The main engineering value of the project is the combination of:
 - natural-language intent recognition;
 - platform-independent capability modelling;
 - discovery of tools actually available on the device;
-- metadata/documentation-based capability evidence;
+- source-aware metadata/documentation-based capability evidence;
+- backend-validated dynamic capability discovery;
+- local semantic retrieval;
 - deterministic candidate resolution and ranking;
 - explainable recommendations;
+- incremental Device Knowledge lifecycle;
 - cross-platform adapter architecture;
 - privacy-focused local processing.
 
