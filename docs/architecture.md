@@ -36,9 +36,9 @@ Week 4 architectural boundary update:
   SQLite/repository model. It is not a separate database or schema abstraction.
 - Current implementation details in this document must be read separately from
   target lifecycle behavior. Automatic first-run indexing is implemented as a
-  bounded base device-analysis stage plus non-blocking Local AI enrichment;
-  broad incremental application reconciliation remains target behavior for a
-  later card.
+  bounded base device-analysis stage plus non-blocking Local AI enrichment, and
+  subsequent starts now perform lightweight application inventory reconciliation
+  before deciding whether expensive Device Knowledge work is needed.
 
 ## 1. Architecture Overview
 
@@ -156,10 +156,10 @@ Current status of that target:
   retrieval with OOD rejection,
   optional Qwen shortlist resolution, candidate resolution, deterministic
   ranking, deterministic recommendation explanation generation, SQLite-backed
-  scan caching, Ollama local-AI provider integration, keyword-fast-path hybrid
-  intent routing, selected-model persistence, backend-owned automatic Local AI
-  enrichment status, Device Knowledge completeness diagnostics, and seed catalog
-  data.
+  scan-state diagnostics, incremental application inventory reconciliation,
+  Ollama local-AI provider integration, keyword-fast-path hybrid intent routing,
+  selected-model persistence, backend-owned automatic Local AI enrichment
+  status, Device Knowledge completeness diagnostics, and seed catalog data.
 - Planned: system-tool discovery, richer alias data if needed, Windows/Linux
   metadata collectors, application launching, broader calibrated semantic
   evaluation, and optional screen OCR.
@@ -348,11 +348,15 @@ Current implementation:
   catalog records loaded from SQLite. Matching prefers stable catalog
   identifiers when both sides provide one, then uses conservative exact
   normalized-name fallback.
-- `ensure_device_analysis` reads cached persisted analysis from SQLite when the
-  cache is fresh, or runs the full scan pipeline when the cache is missing,
-  stale, or produced by an old scanner version.
-- `force_device_analysis_rescan` is the explicit manual refresh path. It always
-  runs the full scan pipeline.
+- `ensure_device_analysis` performs bounded lightweight application inventory
+  discovery on startup even when the previous scan-state marker is still fresh.
+  It compares the current scanner output with persisted detected applications
+  and only runs expensive metadata/documentation/evidence work for applications
+  classified as new or updated.
+- `force_device_analysis_rescan` is the explicit manual refresh path. It uses
+  the same reconciliation logic: it forces current inventory discovery, but an
+  unchanged inventory reuses persisted Device Knowledge instead of rebuilding
+  every application's metadata, documentation, evidence, and Local AI analysis.
 - `get_detected_applications` reads the latest persisted detected application
   state for the current platform without scanning.
 - Seed data does not populate `detected_applications`.
@@ -389,59 +393,76 @@ evidence persistence have accepted it.
 ### Current implementation
 
 The current first-run/device-analysis lifecycle is cache-aware, automatically
-starts bounded Local AI enrichment after a valid base analysis, and is still
-snapshot-based when it refreshes:
+starts bounded Local AI enrichment after a valid base analysis, and uses
+application-level reconciliation on subsequent starts and manual rescans:
 
 ```text
 ensure_device_analysis
       |
       v
-fresh scan_state?
-  | yes                         | no / stale / version mismatch
-  v                             v
-read persisted diagnostics      run full device-analysis pipeline
-                                |
-                                v
-                         scan platform snapshot
-                                |
-                                v
-                         sync detected applications
-                                |
-                                v
-                         delete collected platform data
-                                |
-                                v
-                         recollect metadata/docs
-                                |
-                                v
-                         regenerate deterministic evidence
-                                |
-                                v
-                         update scan_state only on success
-                                |
-                                v
-                         schedule non-blocking Local AI enrichment
+bounded platform inventory discovery
+      |
+      v
+compare with persisted detected_applications
+      |
+      v
+classify unchanged / new / updated / removed
+      |
+      v
+unchanged -> reuse persisted Device Knowledge
+new       -> persist, collect metadata/docs, resolve deterministic evidence
+updated   -> preserve detected ID, replace affected derived state after collection
+removed   -> prune current detected state and dependent device-specific rows
+      |
+      v
+update scan_state only after successful reconciliation
+      |
+      v
+schedule targeted non-blocking Local AI enrichment for new/updated docs
 ```
 
-Current full refresh behavior:
+Current reconciliation behavior:
 
-- Fresh cache reads persisted diagnostics without scanning.
-- Fresh cache still schedules the idempotent bounded Local AI enrichment path so
-  previously collected documentation can be analyzed without forcing a rescan.
-- Missing, stale, or scanner-version-mismatched cache runs a full platform
-  scan.
-- Manual Rescan also runs a full platform scan and schedules the same
-  non-blocking enrichment path after the base refresh succeeds.
-- Detected applications absent from the latest scanner output are pruned for
-  the platform.
-- Collected application metadata, documentation sources, documentation-analysis
-  state linked through those sources, and non-Local-AI capability evidence for
-  the platform are regenerated during the current full-snapshot refresh.
+- Startup no longer lets a fresh 24-hour scan marker hide newly installed or
+  removed applications. It performs a bounded platform inventory discovery and
+  compares identity/state against SQLite.
+- Application identity uses the deterministic detected-application ID generated
+  from platform plus stable application identifier when present. If no stable
+  identifier is available, it falls back conservatively to platform plus stable
+  path. Display-name similarity is not used for reconciliation.
+- Update detection compares the persisted/current catalog match, normalized
+  identifier, match method, display name, path, version, and platform. The
+  `detected_at` timestamp is not part of update detection.
+- Unchanged applications keep their existing `detected_applications` row and
+  database ID. Metadata collection, documentation discovery, deterministic
+  evidence resolution, and Local AI enrichment are not rerun for unchanged
+  applications.
+- New applications are persisted, catalog-matched, collected, resolved through
+  deterministic evidence rules, and then targeted for automatic Local AI
+  enrichment only when they have persisted documentation sources.
+- Updated applications with the same logical identity preserve their
+  `detected_applications.id`. The service collects replacement local evidence
+  first, then inside a transaction updates the detected row, deletes only that
+  application's derived metadata/documentation/evidence/analysis state, persists
+  replacement metadata/docs, and reruns deterministic evidence resolution for
+  that application.
+- If an updated macOS application's replacement collection is not safe because
+  the scanned bundle became stale, malformed, or unreadable before collection,
+  previous valid detected state and derived knowledge are preserved and the
+  warning is surfaced through diagnostics. The app remains eligible for retry on
+  a later inventory check.
+- Removed applications are deleted from current detected state only after a
+  successful current inventory. SQLite foreign keys remove dependent
+  device-specific metadata, documentation sources, documentation-analysis state,
+  and capability evidence. Curated catalog rows, seeded capabilities, discovered
+  canonical capabilities, and embeddings for still-valid capabilities are not
+  removed merely because one detected application disappeared.
 - `local_ai_documentation` evidence is produced by the shared
   `device_knowledge` enrichment service. `ensure_device_analysis` and manual
-  Rescan schedule that service in the background after base analysis succeeds;
-  the diagnostic `analyze_dynamic_capabilities` command can still run the same
-  service explicitly.
+  Rescan schedule that service in the background only for new/updated
+  applications that produced persisted documentation sources; the diagnostic
+  `analyze_dynamic_capabilities` command can still run the same service
+  explicitly over the platform.
 - The shared `device_knowledge` service owns the process-local automatic Local
   AI enrichment execution status. The observable execution states are
   `scheduled`, `running`, `ready`, `degraded`, and `failed`.
@@ -458,13 +479,10 @@ Current full refresh behavior:
   status from persisted Device Knowledge plus current Local AI provider/model
   readiness.
 - The scan marker is updated only after discovery, sync, collection, and
-  deterministic capability resolution succeed.
-- If an automatic refresh fails while an older cache exists, the previous
-  persisted state is preserved and diagnostics include the refresh error.
-
-The current full refresh is not yet application-level incremental
-reconciliation. It does not classify every application as unchanged, new,
-changed, or removed and then process only affected applications.
+  deterministic capability resolution for affected safe applications succeed.
+- If a fatal inventory discovery refresh fails while an older cache exists, the
+  previous persisted state is preserved, removals are not reconciled, the scan
+  marker is not advanced, and diagnostics include the refresh error.
 
 `documentation_analysis_state` provides source-level reuse for both automatic
 and explicit Local AI analysis: a documentation source already marked
@@ -537,10 +555,10 @@ Current first-run behavior:
 - The lifecycle remains local-first. It does not imply a cloud-AI dependency,
   online crawling, or continuous filesystem monitoring.
 
-### Target Week 4 subsequent-start lifecycle
+### Current Week 4 subsequent-start lifecycle
 
-The target subsequent-start lifecycle is application/source reconciliation
-rather than unconditional expensive re-analysis:
+The implemented subsequent-start lifecycle is application inventory
+reconciliation rather than unconditional expensive re-analysis:
 
 ```text
 Application startup
@@ -552,7 +570,7 @@ Lightweight application inventory scan
 Compare current identity/state with persisted SQLite state
       |
       v
-Classify applications as unchanged / new / changed / removed
+Classify applications as unchanged / new / updated / removed
       |
       v
 Process only affected applications and sources
@@ -561,32 +579,39 @@ Process only affected applications and sources
 Reuse unchanged valid Device Knowledge
       |
       v
-Update Device Knowledge
+Update affected Device Knowledge
 ```
 
-Target reconciliation rules:
+Implemented reconciliation rules:
 
-- Unchanged applications should reuse persisted metadata, documentation,
-  evidence, embeddings, and successful analysis state while still valid.
-- New applications should be persisted, collected, analyzed where required, and
-  indexed.
-- Changed applications should recollect only affected metadata/documentation and
-  invalidate or rerun only analysis affected by the changed source/application
-  state.
-- Removed applications should be pruned from current detected-device state and
+- Unchanged applications reuse persisted metadata, documentation, evidence,
+  embeddings, and successful analysis state while still valid. The scanner may
+  run, but unchanged applications are not upserted merely to refresh
+  `detected_at`.
+- New applications are persisted, collected, analyzed where required, and
+  indexed through the existing Device Knowledge pipeline.
+- Updated applications recollect only affected metadata/documentation and
+  invalidate only the updated application's stale derived state after
+  replacement local evidence has been collected.
+- Removed applications are pruned from current detected-device state and
   dependent device-specific knowledge according to repository ownership rules.
-- Removing a detected application must not remove unrelated seeded/reference
+- Removing a detected application does not remove unrelated seeded/reference
   catalog knowledge.
 - For documentation sources, content hash plus extraction model plus embedding
   model determine whether successful Local AI analysis can be reused.
-- The same successfully processed source/model combination should be skipped.
-- Changed sources or relevant model changes should be eligible for re-analysis.
-- Manual rescan may force a fresh inventory, but should not imply unnecessary
-  Local AI re-analysis of unchanged inputs.
-- Failed refresh/reconciliation must not be recorded as a successful fresh
-  state; where possible, previous valid Device Knowledge should remain usable.
-- The target does not add scan history, continuous filesystem monitoring,
-  broad filesystem crawling, online crawling, or cloud AI.
+- The same successfully processed source/model combination is skipped by
+  `documentation_analysis_state`.
+- Changed sources or relevant model changes are eligible for re-analysis.
+- Manual Rescan forces a fresh inventory discovery, but does not imply
+  unnecessary Local AI re-analysis of unchanged inputs.
+- Failed fatal inventory refresh is not recorded as a successful fresh state;
+  where possible, previous valid Device Knowledge remains usable.
+- The implementation does not add scan history, continuous filesystem
+  monitoring, broad filesystem crawling, online crawling, or cloud AI.
+- macOS has full MVP reconciliation plus metadata/documentation collection.
+  Windows and Linux participate in inventory classification where their scanner
+  identity/path/version output supports it, but deep metadata/documentation
+  collection remains explicitly unimplemented for those platforms.
 
 ### Scan cache policy
 
@@ -599,28 +624,39 @@ The `scan_state` table stores one latest successful scan marker per platform:
 - `scanner_version`
 
 The current cache version is `SCAN_CACHE_VERSION = 1`. The default refresh
-interval is 24 hours. A full scan is required only when:
+interval is 24 hours. After incremental reconciliation, this marker no longer
+allows startup to skip bounded application inventory discovery. Normal startup
+still runs the platform scanner, compares the current inventory with SQLite,
+and then decides whether any expensive Device Knowledge work is needed.
 
-- there is no `scan_state` row for the current platform;
-- the previous successful scan is at least 24 hours old;
-- the stored scanner version differs from the current scanner version;
-- the user explicitly requests Rescan.
+The cache status remains useful diagnostics:
 
-The `last_successful_scan_at` value is written only after scanning, matching,
-detected application persistence, local metadata/documentation collection, and
-capability-evidence resolution all succeed. The pipeline runs inside a
-transaction after application discovery has completed. If an automatic refresh
-fails while an older cache exists, the previous SQLite cache is preserved and
-the diagnostics response includes the refresh error.
+- `missing`: no successful inventory reconciliation has been recorded for the
+  platform.
+- `stale`: the previous successful marker is older than the configured refresh
+  interval.
+- `versionMismatch`: the stored scanner version differs from the current
+  scanner version.
+- `fresh`: the latest successful inventory reconciliation marker is current.
 
-Recoverable scanner issues do not make a full scan fail when usable
+The `last_successful_scan_at` value is written only after fatal-free inventory
+discovery, reconciliation, detected application persistence/pruning, and
+required affected metadata/documentation collection plus deterministic
+capability-evidence resolution succeed. The database mutation phase runs inside
+a transaction after application discovery and replacement local-evidence
+collection have completed. If an automatic refresh fails while an older cache
+exists, the previous SQLite state is preserved and the diagnostics response
+includes the refresh error.
+
+Recoverable scanner issues do not make an inventory scan fail when usable
 applications remain available. Fatal platform errors, including unsupported
 platform discovery, stop the refresh and do not update `last_successful_scan_at`.
 
-A successful full rescan represents the current device snapshot for the
-platform: detected applications missing from the latest scanner output are
-pruned, and collected metadata, documentation sources, and non-Local-AI
-capability evidence for that platform are regenerated.
+A successful reconciliation represents the current device snapshot for the
+platform without rebuilding unchanged knowledge: detected applications missing
+from the latest successful scanner output are pruned, unchanged applications are
+left untouched, and only new/updated applications have derived
+metadata/documentation/evidence refreshed.
 
 ## 5. Curated Applications vs Detected Applications
 
@@ -713,8 +749,10 @@ Current implementation:
 - A bounded macOS documentation collector records Help Book references and
   obvious local documentation resources from application bundles as
   `documentation_sources`.
-- The collector is connected after detected applications are matched and
-  persisted through the shared device-analysis pipeline.
+- The collector is connected after inventory reconciliation through the shared
+  device-analysis pipeline. It runs only for applications classified as new or
+  safely updated; unchanged applications reuse persisted metadata and
+  documentation sources.
 - Windows/Linux metadata and documentation collectors are not implemented.
 - `application_metadata` stores key/value metadata for a concrete
   `detected_applications` row.
@@ -724,11 +762,14 @@ Current implementation:
   sources and only match explicit phrases for existing seeded capabilities.
 - A bounded Local AI analysis service can read persisted documentation sources
   plus a clipped metadata summary, ask Qwen3 1.7B for structured capability
-  proposals, and persist only backend-validated accepted evidence. It is
-  scheduled automatically after successful base device analysis and remains
-  available through the diagnostic `analyze_dynamic_capabilities` command. The
-  prompt instructs the model to use only the supplied source, avoid general
-  application knowledge, return JSON only, and never assign persistent IDs.
+  proposals, and persist only backend-validated accepted evidence. Automatic
+  enrichment is targeted to new/updated applications that produced persisted
+  documentation sources, so old already-successful sources cannot starve newly
+  changed sources under the source limit. The diagnostic
+  `analyze_dynamic_capabilities` command still runs the same shared service
+  explicitly over the platform. The prompt instructs the model to use only the
+  supplied source, avoid general application knowledge, return JSON only, and
+  never assign persistent IDs.
 - Documentation analysis is incremental through
   `documentation_analysis_state`, which records the source content hash,
   extraction model, embedding model, status/error, counts, and analysis time.
@@ -1753,8 +1794,9 @@ Columns:
 Responsibility:
 
 - Stores the latest successful scan marker for each platform.
-- Lets the Rust device-analysis service decide whether the persisted SQLite
-  cache can be reused or a full scan is required.
+- Lets diagnostics report the latest successful inventory reconciliation marker
+  and scanner version. It no longer suppresses bounded startup inventory
+  discovery.
 - Is not scan history; there is only one row per platform.
 
 ### `application_settings`
@@ -1806,51 +1848,51 @@ the current MVP foundation.
 
 ## 16. Current vs Planned Implementation Status
 
-| Component                                | Status                                         |
-| ---------------------------------------- | ---------------------------------------------- |
-| React command-palette UI                 | Implemented with diagnostic scan panel         |
-| Reusable MVP UI components/states        | Implemented                                    |
-| Frontend Tauri service layer             | Implemented                                    |
-| Tauri IPC                                | Implemented                                    |
-| Rust backend structure                   | Implemented                                    |
-| SQLite initialization                    | Implemented                                    |
-| SQLite migrations                        | Implemented                                    |
-| Repository layer                         | Implemented                                    |
-| Curated capability/application seed      | Implemented                                    |
-| Database-backed catalog/test access      | Implemented                                    |
-| Database-backed main CommandPalette flow | Implemented for recommendations + diagnostics  |
-| Diagnostic scan-results view             | Implemented                                    |
-| Device Knowledge status diagnostics      | Implemented                                    |
-| SQLite scan cache                        | Implemented with 24h TTL and versioning        |
-| Current Device Knowledge refresh         | Implemented as base snapshot + auto enrichment |
-| Target incremental reconciliation        | Planned Week 4 lifecycle boundary              |
-| Platform adapter abstraction             | Implemented                                    |
-| macOS adapter module                     | Implemented with application scanning          |
-| Windows adapter module                   | Implemented with registry scanning             |
-| Linux adapter module                     | Implemented with `.desktop` scanning           |
-| Real Windows/Linux discovery behavior    | Basic implementation                           |
-| Real macOS application scanner           | Implemented                                    |
-| System-tool scanner                      | Planned                                        |
-| Application normalization/catalog match  | Implemented deterministic matching             |
-| Metadata collection                      | Implemented for macOS local bundles            |
-| Documentation discovery                  | Implemented for bounded macOS local docs       |
-| Capability evidence table/model          | Implemented schema and repository API          |
-| Deterministic capability resolver        | Implemented                                    |
-| Dynamic capability catalog               | Implemented with seeded/discovered origins     |
-| Local-AI capability extraction           | Implemented as auto enrichment + diagnostics   |
-| Capability embedding cache               | Implemented in SQLite                          |
-| Query normalization                      | Implemented                                    |
-| Keyword intent baseline                  | Implemented                                    |
-| Semantic intent retrieval                | Implemented as keyword-miss fallback           |
-| Hybrid intent routing                    | Implemented with seeded keyword fast path      |
-| Lightweight local model                  | Implemented with Ollama provider               |
-| Legacy closed-set local intent           | Test/evaluation only                           |
-| Candidate resolver                       | Implemented                                    |
-| Deterministic ranking                    | Implemented                                    |
-| Recommendation explanation generation    | Implemented in backend/IPC pipeline            |
-| End-to-end recommendation pipeline       | Implemented in backend/IPC                     |
-| Application launcher                     | Planned                                        |
-| Screen capture/OCR                       | Planned                                        |
+| Component                                | Status                                          |
+| ---------------------------------------- | ----------------------------------------------- |
+| React command-palette UI                 | Implemented with diagnostic scan panel          |
+| Reusable MVP UI components/states        | Implemented                                     |
+| Frontend Tauri service layer             | Implemented                                     |
+| Tauri IPC                                | Implemented                                     |
+| Rust backend structure                   | Implemented                                     |
+| SQLite initialization                    | Implemented                                     |
+| SQLite migrations                        | Implemented                                     |
+| Repository layer                         | Implemented                                     |
+| Curated capability/application seed      | Implemented                                     |
+| Database-backed catalog/test access      | Implemented                                     |
+| Database-backed main CommandPalette flow | Implemented for recommendations + diagnostics   |
+| Diagnostic scan-results view             | Implemented                                     |
+| Device Knowledge status diagnostics      | Implemented                                     |
+| SQLite scan state                        | Implemented as reconciliation marker/diagnostic |
+| Device Knowledge refresh                 | Implemented with incremental reconciliation     |
+| Incremental application reconciliation   | Implemented for startup and manual Rescan       |
+| Platform adapter abstraction             | Implemented                                     |
+| macOS adapter module                     | Implemented with application scanning           |
+| Windows adapter module                   | Implemented with registry scanning              |
+| Linux adapter module                     | Implemented with `.desktop` scanning            |
+| Real Windows/Linux discovery behavior    | Basic implementation                            |
+| Real macOS application scanner           | Implemented                                     |
+| System-tool scanner                      | Planned                                         |
+| Application normalization/catalog match  | Implemented deterministic matching              |
+| Metadata collection                      | Implemented for macOS local bundles             |
+| Documentation discovery                  | Implemented for bounded macOS local docs        |
+| Capability evidence table/model          | Implemented schema and repository API           |
+| Deterministic capability resolver        | Implemented                                     |
+| Dynamic capability catalog               | Implemented with seeded/discovered origins      |
+| Local-AI capability extraction           | Implemented as auto enrichment + diagnostics    |
+| Capability embedding cache               | Implemented in SQLite                           |
+| Query normalization                      | Implemented                                     |
+| Keyword intent baseline                  | Implemented                                     |
+| Semantic intent retrieval                | Implemented as keyword-miss fallback            |
+| Hybrid intent routing                    | Implemented with seeded keyword fast path       |
+| Lightweight local model                  | Implemented with Ollama provider                |
+| Legacy closed-set local intent           | Test/evaluation only                            |
+| Candidate resolver                       | Implemented                                     |
+| Deterministic ranking                    | Implemented                                     |
+| Recommendation explanation generation    | Implemented in backend/IPC pipeline             |
+| End-to-end recommendation pipeline       | Implemented in backend/IPC                      |
+| Application launcher                     | Planned                                         |
+| Screen capture/OCR                       | Planned                                         |
 
 ## Current Repository Modules
 
@@ -1897,12 +1939,13 @@ Rust/Tauri:
   provider, evaluated model list, selected-model status/persistence helpers,
   structured generation helpers, and embedding API access.
 - `src-tauri/src/capability_discovery/`: dynamic capability discovery module
-  family for bounded document analysis, proposal canonicalization, embedding
-  persistence, semantic capability retrieval, prompt construction, provider
-  wrappers, and shared discovery types.
+  family for bounded document analysis, targeted application-source analysis,
+  proposal canonicalization, embedding persistence, semantic capability
+  retrieval, prompt construction, provider wrappers, and shared discovery types.
 - `src-tauri/src/application_evidence_collection.rs`: service that collects
-  metadata and local documentation for persisted detected applications and
-  stores it through the repository layer.
+  metadata and local documentation for persisted detected applications. It can
+  stage collected evidence in memory so device-analysis can replace per-app
+  derived state transactionally after collection succeeds.
 - `src-tauri/src/application_capability_resolution.rs`: deterministic resolver
   that converts curated mappings and strong local evidence into
   `capability_evidence` for detected applications.
@@ -1933,10 +1976,12 @@ Rust/Tauri:
   comparison is an ignored explicit runner that writes
   `evaluation/results/intent-engine-comparison-*/` and
   `docs/research/intent-engine-comparison.md`.
-- `src-tauri/src/device_analysis.rs`: cache-aware orchestration for scanning,
-  matching, metadata/documentation collection, capability resolution, scan-state
-  updates, manual force refresh, and scheduling non-blocking Local AI enrichment
-  after a valid base analysis.
+- `src-tauri/src/device_analysis.rs`: orchestration for bounded inventory
+  discovery, incremental application reconciliation,
+  metadata/documentation collection for affected applications, deterministic
+  capability resolution, scan-state updates, manual force refresh, and
+  scheduling targeted non-blocking Local AI enrichment after a valid base
+  analysis.
 - `src-tauri/src/device_knowledge.rs`: shared bounded Local AI Device Knowledge
   enrichment service and backend-owned enrichment status source. It wraps the
   existing dynamic capability-analysis pipeline, preserves
@@ -1944,11 +1989,14 @@ Rust/Tauri:
   scheduled/running/ready/degraded/failed execution state in process memory, and
   uses a small process-local guard to avoid duplicate automatic/manual
   enrichment runs for the same platform.
-- `src-tauri/src/detected_application_sync.rs`: orchestrates scanner output,
-  catalog matching, detected application upsert, platform-scoped pruning, and
-  persisted state reads.
+- `src-tauri/src/detected_application_sync.rs`: owns deterministic application
+  reconciliation comparison. It converts scanner output through catalog
+  matching, classifies persisted/current applications as unchanged, new,
+  updated, or removed, preserves stable detected IDs, applies detected
+  application upserts/pruning, and exposes persisted state reads.
 - `src-tauri/src/scan_diagnostics.rs`: aggregates persisted scan diagnostics
-  and cache state for the frontend without duplicating domain joins in React.
+  cache state, inventory reconciliation counts, and Device Knowledge status for
+  the frontend without duplicating domain joins in React.
 - `src-tauri/src/commands/mod.rs`: Tauri command handlers and DTO mapping.
 - `src-tauri/src/database/mod.rs`: database path, initialization, debug smoke
   check entry points.
@@ -1977,18 +2025,21 @@ Implemented Tauri commands:
   for the current platform from SQLite without triggering a scan.
 - `get_scan_diagnostics`: returns a read-only aggregate of persisted detected
   applications, catalog match status, capability evidence, detected system-tool
-  summary, scan warning summary for a fresh run when available, scan cache
-  state, and Device Knowledge/enrichment status without triggering a scan.
-- `ensure_device_analysis`: returns fresh-enough SQLite-backed diagnostics or
-  runs the full device-analysis pipeline when the cache is missing, stale, or
-  produced by an older scanner version. After a valid base analysis response, it
-  schedules bounded Local AI Device Knowledge enrichment in the background and
-  returns diagnostics with the backend-owned enrichment/completeness status.
-- `force_device_analysis_rescan`: always runs the full device-analysis pipeline
-  and returns updated diagnostics. This is the manual Rescan path, and it also
-  schedules bounded background Local AI enrichment after the base refresh
-  succeeds. The returned diagnostics expose the same enrichment/completeness
-  status model.
+  summary, inventory reconciliation counts for the most recent returned
+  ensure/rescan when available, scan warning summary for a fresh run when
+  available, scan cache state, and Device Knowledge/enrichment status without
+  triggering a scan.
+- `ensure_device_analysis`: runs bounded current-platform inventory discovery,
+  reconciles it against SQLite, processes only new/safely updated applications,
+  prunes removed applications after successful inventory, and returns
+  diagnostics. After a valid base analysis response, it schedules bounded Local
+  AI Device Knowledge enrichment in the background only for new/updated
+  applications with persisted documentation sources.
+- `force_device_analysis_rescan`: forces current inventory discovery and uses
+  the same reconciliation pipeline. This is the manual Rescan path; unchanged
+  applications reuse persisted Device Knowledge and do not trigger full
+  metadata/docs/evidence/Local-AI rebuilds. The returned diagnostics expose the
+  same enrichment/completeness status model.
 - `resolve_recommendation_candidates`: validates a capability ID and returns
   detected current-platform candidate tools with persisted supporting evidence.
   The command is read-only and does not rank, launch, infer, or fabricate
@@ -2047,6 +2098,11 @@ Current SQLite-backed data available to frontend through IPC:
   bounded safe reason, and the most recent enrichment summary where available.
 - Scan cache state from SQLite, including latest successful scan timestamp,
   scanner version, current cache version, cache status, and refresh interval.
+  This state is now a marker for latest successful inventory reconciliation; it
+  does not let startup skip bounded inventory discovery.
+- Inventory reconciliation diagnostics for the current ensure/rescan response:
+  unchanged, new, updated, and removed application counts. React displays these
+  counts but does not compare inventories or access SQLite.
 - Persisted local application metadata and documentation sources collected for
   detected macOS applications; these support deterministic documentation rules
   and bounded automatic or explicit Local AI capability analysis.

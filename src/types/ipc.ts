@@ -116,12 +116,20 @@ export type ScanDiagnostics = {
   detectedApplicationCount: number;
   deviceKnowledge: DeviceKnowledgeDiagnostic;
   embeddingIndex: EmbeddingIndexDiagnostic;
+  inventoryReconciliation: InventoryReconciliationDiagnostic | null;
   lastScanAt: string | null;
   refreshError: string | null;
   scanCache: ScanCacheDiagnostic;
   scanWarnings: ScanWarningSummary | null;
   systemToolCount: number;
   systemTools: SystemToolDiagnostic[];
+};
+
+export type InventoryReconciliationDiagnostic = {
+  newCount: number;
+  removedCount: number;
+  unchangedCount: number;
+  updatedCount: number;
 };
 
 export type CapabilityCatalogDiagnostic = {

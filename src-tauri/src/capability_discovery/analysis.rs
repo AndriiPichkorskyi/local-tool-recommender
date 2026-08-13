@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::canonicalization::canonicalize_capability_proposal;
 use super::constants::{
     CAPABILITY_EMBEDDING_MODEL_ID, CAPABILITY_EXTRACTION_MODEL_ID, DEFAULT_ANALYSIS_SOURCE_LIMIT,
@@ -30,13 +32,65 @@ where
     E: CapabilityExtractionProvider,
     M: CapabilityEmbeddingProvider,
 {
+    let applications = repository.list_persisted_detected_applications_for_platform(platform)?;
+
+    analyze_dynamic_capabilities_for_applications(
+        repository,
+        applications,
+        extractor,
+        embedder,
+        max_sources,
+    )
+}
+
+pub fn analyze_dynamic_capabilities_for_detected_applications<E, M>(
+    repository: &Repository,
+    platform: &str,
+    detected_application_ids: &[String],
+    extractor: &E,
+    embedder: &M,
+    max_sources: Option<usize>,
+) -> CapabilityDiscoveryResult<CapabilityAnalysisSummary>
+where
+    E: CapabilityExtractionProvider,
+    M: CapabilityEmbeddingProvider,
+{
+    let requested_ids = detected_application_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let applications = repository
+        .list_persisted_detected_applications_for_platform(platform)?
+        .into_iter()
+        .filter(|application| requested_ids.contains(application.detected_application.id.as_str()))
+        .collect::<Vec<_>>();
+
+    analyze_dynamic_capabilities_for_applications(
+        repository,
+        applications,
+        extractor,
+        embedder,
+        max_sources,
+    )
+}
+
+fn analyze_dynamic_capabilities_for_applications<E, M>(
+    repository: &Repository,
+    applications: Vec<PersistedDetectedApplicationRecord>,
+    extractor: &E,
+    embedder: &M,
+    max_sources: Option<usize>,
+) -> CapabilityDiscoveryResult<CapabilityAnalysisSummary>
+where
+    E: CapabilityExtractionProvider,
+    M: CapabilityEmbeddingProvider,
+{
     let source_limit = max_sources.unwrap_or(DEFAULT_ANALYSIS_SOURCE_LIMIT);
     let mut summary = CapabilityAnalysisSummary {
         extraction_model: CAPABILITY_EXTRACTION_MODEL_ID.to_string(),
         embedding_model: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
         ..CapabilityAnalysisSummary::default()
     };
-    let applications = repository.list_persisted_detected_applications_for_platform(platform)?;
 
     for application in applications {
         if summary.sources_considered >= source_limit {

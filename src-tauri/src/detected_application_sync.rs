@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -5,6 +6,65 @@ use crate::application_matching::{self, ApplicationMatchMethod, DetectedApplicat
 use crate::database::models::{DetectedApplicationRecord, PersistedDetectedApplicationRecord};
 use crate::database::{DatabaseResult, Repository};
 use crate::platform::DiscoveredApplication;
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ApplicationReconciliationSummary {
+    pub unchanged_count: usize,
+    pub new_count: usize,
+    pub updated_count: usize,
+    pub removed_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApplicationUpdate {
+    pub previous: PersistedDetectedApplicationRecord,
+    pub current: PersistedDetectedApplicationRecord,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ApplicationReconciliationPlan {
+    pub unchanged: Vec<PersistedDetectedApplicationRecord>,
+    pub new: Vec<PersistedDetectedApplicationRecord>,
+    pub updated: Vec<ApplicationUpdate>,
+    pub removed: Vec<PersistedDetectedApplicationRecord>,
+}
+
+impl ApplicationReconciliationPlan {
+    pub fn summary(&self) -> ApplicationReconciliationSummary {
+        ApplicationReconciliationSummary {
+            unchanged_count: self.unchanged.len(),
+            new_count: self.new.len(),
+            updated_count: self.updated.len(),
+            removed_count: self.removed.len(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn current_detected_application_ids(&self) -> Vec<String> {
+        self.unchanged
+            .iter()
+            .map(|application| application.detected_application.id.clone())
+            .chain(
+                self.new
+                    .iter()
+                    .map(|application| application.detected_application.id.clone()),
+            )
+            .chain(
+                self.updated
+                    .iter()
+                    .map(|update| update.current.detected_application.id.clone()),
+            )
+            .collect()
+    }
+
+    pub fn changed_current_applications(&self) -> Vec<PersistedDetectedApplicationRecord> {
+        self.new
+            .iter()
+            .cloned()
+            .chain(self.updated.iter().map(|update| update.current.clone()))
+            .collect()
+    }
+}
 
 #[cfg(test)]
 pub fn sync_discovered_applications(
@@ -19,18 +79,19 @@ pub fn sync_discovered_applications(
     sync_discovered_applications_for_platform(repository, &platform, discovered_applications)
 }
 
+#[cfg(test)]
 pub fn sync_discovered_applications_for_platform(
     repository: &Repository,
     platform: &str,
     discovered_applications: Vec<DiscoveredApplication>,
 ) -> DatabaseResult<Vec<PersistedDetectedApplicationRecord>> {
-    let catalog_applications = repository.list_applications()?;
-    let application_matches = application_matching::match_discovered_applications(
+    let plan = reconcile_discovered_applications_for_platform(
+        repository,
+        platform,
         discovered_applications,
-        &catalog_applications,
-    );
+    )?;
 
-    sync_detected_application_matches_for_platform(repository, platform, &application_matches)
+    apply_reconciliation_plan(repository, platform, &plan)
 }
 
 #[cfg(test)]
@@ -46,24 +107,136 @@ pub fn sync_detected_application_matches(
     sync_detected_application_matches_for_platform(repository, platform, application_matches)
 }
 
+#[cfg(test)]
 pub fn sync_detected_application_matches_for_platform(
     repository: &Repository,
     platform: &str,
     application_matches: &[DetectedApplicationMatch],
 ) -> DatabaseResult<Vec<PersistedDetectedApplicationRecord>> {
-    let detected_at = repository.current_timestamp()?;
-    let mut retained_detected_application_ids = Vec::with_capacity(application_matches.len());
+    let current_applications =
+        persisted_detected_applications_from_matches(repository, application_matches)?;
+    let persisted_applications =
+        repository.list_persisted_detected_applications_for_platform(platform)?;
+    let plan = reconcile_application_inventory(persisted_applications, current_applications);
 
-    for application_match in application_matches {
-        let detected_application =
-            detected_application_record_from_match(application_match, &detected_at);
-        retained_detected_application_ids.push(detected_application.id.clone());
-        repository.upsert_detected_application(&detected_application)?;
-    }
-
-    repository.delete_detected_applications_except(platform, &retained_detected_application_ids)?;
+    apply_reconciliation_plan(repository, platform, &plan)?;
 
     Ok(repository.list_persisted_detected_applications_for_platform(platform)?)
+}
+
+pub fn reconcile_discovered_applications_for_platform(
+    repository: &Repository,
+    platform: &str,
+    discovered_applications: Vec<DiscoveredApplication>,
+) -> DatabaseResult<ApplicationReconciliationPlan> {
+    let catalog_applications = repository.list_applications()?;
+    let application_matches = application_matching::match_discovered_applications(
+        discovered_applications,
+        &catalog_applications,
+    );
+    let current_applications =
+        persisted_detected_applications_from_matches(repository, &application_matches)?;
+    let persisted_applications =
+        repository.list_persisted_detected_applications_for_platform(platform)?;
+
+    Ok(reconcile_application_inventory(
+        persisted_applications,
+        current_applications,
+    ))
+}
+
+#[cfg(test)]
+pub fn apply_reconciliation_plan(
+    repository: &Repository,
+    platform: &str,
+    plan: &ApplicationReconciliationPlan,
+) -> DatabaseResult<Vec<PersistedDetectedApplicationRecord>> {
+    for application in plan
+        .new
+        .iter()
+        .chain(plan.updated.iter().map(|update| &update.current))
+    {
+        repository.upsert_detected_application(&application.detected_application)?;
+    }
+
+    repository
+        .delete_detected_applications_except(platform, &plan.current_detected_application_ids())?;
+
+    Ok(repository.list_persisted_detected_applications_for_platform(platform)?)
+}
+
+pub fn reconcile_application_inventory(
+    persisted_applications: Vec<PersistedDetectedApplicationRecord>,
+    current_applications: Vec<PersistedDetectedApplicationRecord>,
+) -> ApplicationReconciliationPlan {
+    let mut persisted_by_id = persisted_applications
+        .into_iter()
+        .map(|application| (application.detected_application.id.clone(), application))
+        .collect::<BTreeMap<_, _>>();
+    let mut current_by_id = BTreeMap::new();
+
+    for application in current_applications {
+        current_by_id
+            .entry(application.detected_application.id.clone())
+            .or_insert(application);
+    }
+
+    let mut plan = ApplicationReconciliationPlan::default();
+
+    for (id, current) in current_by_id {
+        if let Some(previous) = persisted_by_id.remove(&id) {
+            if detected_application_relevant_state_changed(&previous, &current) {
+                plan.updated.push(ApplicationUpdate { previous, current });
+            } else {
+                plan.unchanged.push(previous);
+            }
+        } else {
+            plan.new.push(current);
+        }
+    }
+
+    plan.removed = persisted_by_id.into_values().collect();
+    sort_reconciliation_plan(&mut plan);
+
+    plan
+}
+
+#[cfg(test)]
+pub fn detected_application_record_for_discovered_application(
+    discovered_application: &DiscoveredApplication,
+    detected_at: &str,
+) -> DetectedApplicationRecord {
+    let application_match = DetectedApplicationMatch {
+        catalog_application: None,
+        discovered_application: discovered_application.clone(),
+        match_method: ApplicationMatchMethod::Unmatched,
+    };
+
+    detected_application_record_from_match(&application_match, detected_at)
+}
+
+fn persisted_detected_applications_from_matches(
+    repository: &Repository,
+    application_matches: &[DetectedApplicationMatch],
+) -> DatabaseResult<Vec<PersistedDetectedApplicationRecord>> {
+    let detected_at = repository.current_timestamp()?;
+
+    Ok(application_matches
+        .iter()
+        .map(|application_match| {
+            let detected_application =
+                detected_application_record_from_match(application_match, &detected_at);
+            let catalog_application = detected_application
+                .application_id
+                .as_ref()
+                .and_then(|_| application_match.catalog_application.clone());
+
+            PersistedDetectedApplicationRecord {
+                detected_application,
+                catalog_application,
+            }
+        })
+        .collect())
 }
 
 fn detected_application_record_from_match(
@@ -86,6 +259,47 @@ fn detected_application_record_from_match(
         platform: discovered_application.platform.clone(),
         detected_at: detected_at.to_string(),
     }
+}
+
+fn detected_application_relevant_state_changed(
+    previous: &PersistedDetectedApplicationRecord,
+    current: &PersistedDetectedApplicationRecord,
+) -> bool {
+    previous.detected_application.application_id != current.detected_application.application_id
+        || normalized_optional_identifier(previous.detected_application.identifier.as_deref())
+            != normalized_optional_identifier(current.detected_application.identifier.as_deref())
+        || previous.detected_application.match_method != current.detected_application.match_method
+        || previous.detected_application.name != current.detected_application.name
+        || previous.detected_application.path != current.detected_application.path
+        || previous.detected_application.version != current.detected_application.version
+        || previous.detected_application.platform != current.detected_application.platform
+}
+
+fn normalized_optional_identifier(identifier: Option<&str>) -> Option<String> {
+    identifier
+        .map(str::trim)
+        .filter(|identifier| !identifier.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
+fn sort_reconciliation_plan(plan: &mut ApplicationReconciliationPlan) {
+    plan.unchanged
+        .sort_by(|left, right| application_sort_key(left).cmp(&application_sort_key(right)));
+    plan.new
+        .sort_by(|left, right| application_sort_key(left).cmp(&application_sort_key(right)));
+    plan.updated.sort_by(|left, right| {
+        application_sort_key(&left.current).cmp(&application_sort_key(&right.current))
+    });
+    plan.removed
+        .sort_by(|left, right| application_sort_key(left).cmp(&application_sort_key(right)));
+}
+
+fn application_sort_key(application: &PersistedDetectedApplicationRecord) -> (&str, &str, &str) {
+    (
+        application.detected_application.name.as_str(),
+        application.detected_application.path.as_str(),
+        application.detected_application.id.as_str(),
+    )
 }
 
 fn catalog_application_id_for_match(
@@ -420,6 +634,147 @@ mod tests {
     }
 
     #[test]
+    fn reconciliation_empty_persisted_marks_all_current_new() {
+        let current = vec![persisted_detected_application(discovered_application(
+            "Preview",
+            Some("com.apple.Preview"),
+            "/Applications/Preview.app",
+        ))];
+
+        let plan = reconcile_application_inventory(Vec::new(), current);
+
+        assert_eq!(plan.summary().new_count, 1);
+        assert_eq!(plan.summary().unchanged_count, 0);
+        assert_eq!(plan.summary().updated_count, 0);
+        assert_eq!(plan.summary().removed_count, 0);
+    }
+
+    #[test]
+    fn reconciliation_same_identifier_version_and_path_is_unchanged() {
+        let persisted = persisted_detected_application(discovered_application(
+            "Preview",
+            Some("com.apple.Preview"),
+            "/Applications/Preview.app",
+        ));
+        let current = persisted.clone();
+
+        let plan = reconcile_application_inventory(vec![persisted.clone()], vec![current]);
+
+        assert_eq!(plan.summary().unchanged_count, 1);
+        assert_eq!(
+            plan.unchanged[0].detected_application.id,
+            persisted.detected_application.id
+        );
+    }
+
+    #[test]
+    fn reconciliation_same_stable_identifier_changed_version_is_updated() {
+        let persisted = persisted_detected_application(discovered_application(
+            "Preview",
+            Some("com.apple.Preview"),
+            "/Applications/Preview.app",
+        ));
+        let mut current = persisted.clone();
+        current.detected_application.version = Some("2.0".to_string());
+        current.detected_application.detected_at = "2026-08-08 10:00:00".to_string();
+
+        let plan = reconcile_application_inventory(vec![persisted.clone()], vec![current.clone()]);
+
+        assert_eq!(plan.summary().updated_count, 1);
+        assert_eq!(
+            plan.updated[0].previous.detected_application.id,
+            persisted.detected_application.id
+        );
+        assert_eq!(
+            plan.updated[0].current.detected_application.id,
+            persisted.detected_application.id
+        );
+        assert_eq!(
+            plan.updated[0]
+                .current
+                .detected_application
+                .version
+                .as_deref(),
+            Some("2.0")
+        );
+    }
+
+    #[test]
+    fn reconciliation_same_stable_identifier_changed_path_is_updated() {
+        let persisted = persisted_detected_application(discovered_application(
+            "Preview",
+            Some("com.apple.Preview"),
+            "/Applications/Preview.app",
+        ));
+        let current = persisted_detected_application(discovered_application(
+            "Preview",
+            Some("com.apple.Preview"),
+            "/Volumes/External/Preview.app",
+        ));
+
+        let plan = reconcile_application_inventory(vec![persisted.clone()], vec![current.clone()]);
+
+        assert_eq!(plan.summary().updated_count, 1);
+        assert_eq!(
+            plan.updated[0].previous.detected_application.id,
+            persisted.detected_application.id
+        );
+        assert_eq!(
+            plan.updated[0].current.detected_application.id,
+            persisted.detected_application.id
+        );
+        assert_eq!(
+            plan.updated[0].current.detected_application.path,
+            "/Volumes/External/Preview.app"
+        );
+    }
+
+    #[test]
+    fn reconciliation_absent_persisted_application_is_removed() {
+        let persisted = persisted_detected_application(discovered_application(
+            "Old Tool",
+            Some("com.example.old-tool"),
+            "/Applications/Old Tool.app",
+        ));
+
+        let plan = reconcile_application_inventory(vec![persisted.clone()], Vec::new());
+
+        assert_eq!(plan.summary().removed_count, 1);
+        assert_eq!(
+            plan.removed[0].detected_application.id,
+            persisted.detected_application.id
+        );
+    }
+
+    #[test]
+    fn reconciliation_missing_identifier_uses_path_without_fuzzy_name_merge() {
+        let persisted = persisted_detected_application(discovered_application(
+            "Document Tool",
+            None,
+            "/Applications/Document Tool.app",
+        ));
+        let current_same_path = persisted_detected_application(discovered_application(
+            "Renamed Document Tool",
+            None,
+            "/Applications/Document Tool.app",
+        ));
+        let current_different_path = persisted_detected_application(discovered_application(
+            "Document Tool",
+            None,
+            "/Applications/Document Tool Copy.app",
+        ));
+
+        let same_path_plan =
+            reconcile_application_inventory(vec![persisted.clone()], vec![current_same_path]);
+        let different_path_plan =
+            reconcile_application_inventory(vec![persisted], vec![current_different_path]);
+
+        assert_eq!(same_path_plan.summary().updated_count, 1);
+        assert_eq!(different_path_plan.summary().new_count, 1);
+        assert_eq!(different_path_plan.summary().removed_count, 1);
+    }
+
+    #[test]
     fn identity_prefers_identifier_over_path() {
         let first = discovered_application(
             "Preview",
@@ -447,6 +802,18 @@ mod tests {
             detected_application_id(&first),
             detected_application_id(&second)
         );
+    }
+
+    fn persisted_detected_application(
+        discovered_application: DiscoveredApplication,
+    ) -> PersistedDetectedApplicationRecord {
+        PersistedDetectedApplicationRecord {
+            detected_application: detected_application_record_for_discovered_application(
+                &discovered_application,
+                "2026-08-08 09:00:00",
+            ),
+            catalog_application: None,
+        }
     }
 
     fn catalog_application(id: &str, name: &str, platform: &str) -> ApplicationRecord {

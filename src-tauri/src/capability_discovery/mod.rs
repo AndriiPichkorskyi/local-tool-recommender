@@ -13,7 +13,10 @@ mod util;
 #[cfg(test)]
 mod tests;
 
-pub use analysis::analyze_dynamic_capabilities_for_platform;
+pub use analysis::{
+    analyze_dynamic_capabilities_for_detected_applications,
+    analyze_dynamic_capabilities_for_platform,
+};
 pub(crate) use constants::CAPABILITY_EXTRACTION_MODEL_ID;
 pub use constants::{
     CAPABILITY_EMBEDDING_MODEL_ID, DISCOVERED_CAPABILITY_ORIGIN, SEEDED_CAPABILITY_ORIGIN,

@@ -284,6 +284,10 @@ export default function ScanDiagnosticsPanel() {
           label="Detected applications"
           value={diagnostics.detectedApplicationCount.toString()}
         />
+        <DiagnosticStat
+          label="Inventory"
+          value={formatInventoryReconciliation(diagnostics.inventoryReconciliation)}
+        />
         <DiagnosticStat label="Known system tools" value={diagnostics.systemToolCount.toString()} />
         <DiagnosticStat
           label="With capabilities"
@@ -537,6 +541,16 @@ function formatScanWarnings(warnings: ScanDiagnostics["scanWarnings"]): string {
     warnings.stalePaths;
 
   return total === 0 ? "None" : total.toString();
+}
+
+function formatInventoryReconciliation(
+  reconciliation: ScanDiagnostics["inventoryReconciliation"],
+): string {
+  if (!reconciliation) {
+    return "Cached";
+  }
+
+  return `${reconciliation.unchangedCount} same, ${reconciliation.newCount} new, ${reconciliation.updatedCount} updated, ${reconciliation.removedCount} removed`;
 }
 
 function formatConfidence(confidence: number): string {

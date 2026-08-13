@@ -10,6 +10,7 @@ use crate::database::models::{
     DocumentationAnalysisRecord,
 };
 use crate::database::{DatabaseResult, Repository};
+use crate::detected_application_sync::ApplicationReconciliationSummary;
 use crate::device_knowledge::{self, DeviceKnowledgeDiagnostic, LocalAiReadiness};
 use crate::platform::ScanWarningSummary;
 
@@ -18,6 +19,7 @@ use crate::platform::ScanWarningSummary;
 pub struct ScanDiagnostics {
     pub last_scan_at: Option<String>,
     pub scan_cache: ScanCacheDiagnostic,
+    pub inventory_reconciliation: Option<InventoryReconciliationDiagnostic>,
     pub refresh_error: Option<String>,
     pub scan_warnings: Option<ScanWarningSummary>,
     pub detected_application_count: usize,
@@ -41,6 +43,26 @@ pub struct ScanCacheDiagnostic {
     pub refresh_interval_seconds: i64,
     pub status: ScanCacheStatus,
     pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryReconciliationDiagnostic {
+    pub unchanged_count: usize,
+    pub new_count: usize,
+    pub updated_count: usize,
+    pub removed_count: usize,
+}
+
+impl InventoryReconciliationDiagnostic {
+    pub fn from_summary(summary: &ApplicationReconciliationSummary) -> Self {
+        Self {
+            unchanged_count: summary.unchanged_count,
+            new_count: summary.new_count,
+            updated_count: summary.updated_count,
+            removed_count: summary.removed_count,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -124,6 +146,7 @@ pub fn load_scan_diagnostics(
     scan_cache: ScanCacheDiagnostic,
     refresh_error: Option<String>,
     scan_warnings: Option<ScanWarningSummary>,
+    inventory_reconciliation: Option<InventoryReconciliationDiagnostic>,
 ) -> DatabaseResult<ScanDiagnostics> {
     let persisted_applications =
         repository.list_persisted_detected_applications_for_platform(platform)?;
@@ -165,6 +188,7 @@ pub fn load_scan_diagnostics(
     Ok(ScanDiagnostics {
         last_scan_at,
         scan_cache,
+        inventory_reconciliation,
         refresh_error,
         scan_warnings,
         detected_application_count: applications.len(),
@@ -323,8 +347,14 @@ mod tests {
     #[test]
     fn empty_database_returns_empty_diagnostics() -> DatabaseResult<()> {
         let repository = Repository::open_in_memory()?;
-        let diagnostics =
-            load_scan_diagnostics(&repository, "macos", test_scan_cache(None), None, None)?;
+        let diagnostics = load_scan_diagnostics(
+            &repository,
+            "macos",
+            test_scan_cache(None),
+            None,
+            None,
+            None,
+        )?;
 
         assert_eq!(diagnostics.last_scan_at, None);
         assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Missing);
@@ -388,6 +418,12 @@ mod tests {
                 unavailable_metadata: 2,
                 ..ScanWarningSummary::default()
             }),
+            Some(InventoryReconciliationDiagnostic {
+                unchanged_count: 2,
+                new_count: 1,
+                updated_count: 0,
+                removed_count: 0,
+            }),
         )?;
 
         assert_eq!(
@@ -401,6 +437,15 @@ mod tests {
                 .as_ref()
                 .map(|warnings| warnings.unavailable_metadata),
             Some(2)
+        );
+        assert_eq!(
+            diagnostics.inventory_reconciliation,
+            Some(InventoryReconciliationDiagnostic {
+                unchanged_count: 2,
+                new_count: 1,
+                updated_count: 0,
+                removed_count: 0,
+            })
         );
         assert_eq!(diagnostics.detected_application_count, 3);
         assert_eq!(diagnostics.applications_with_capabilities_count, 1);
@@ -465,6 +510,7 @@ mod tests {
             &repository,
             "macos",
             test_scan_cache(Some(&scan_completed_at)),
+            None,
             None,
             None,
         )?;

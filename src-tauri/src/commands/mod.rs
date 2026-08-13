@@ -150,7 +150,11 @@ fn open_repository(app_handle: &AppHandle) -> CommandResult<Repository> {
     database::initialize_database(&database_path).map_err(CommandError::from_backend_error)
 }
 
-fn schedule_automatic_local_ai_enrichment(app_handle: &AppHandle, platform: String) {
+fn schedule_automatic_local_ai_enrichment(
+    app_handle: &AppHandle,
+    platform: String,
+    detected_application_ids: Vec<String>,
+) {
     device_knowledge::mark_local_ai_enrichment_scheduled(&platform);
 
     let app_handle = app_handle.clone();
@@ -158,12 +162,17 @@ fn schedule_automatic_local_ai_enrichment(app_handle: &AppHandle, platform: Stri
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(not(debug_assertions))]
         {
-            let _ = run_automatic_local_ai_enrichment(app_handle, platform);
+            let _ =
+                run_automatic_local_ai_enrichment(app_handle, platform, detected_application_ids);
         }
 
         #[cfg(debug_assertions)]
         {
-            let result = run_automatic_local_ai_enrichment(app_handle, platform.clone());
+            let result = run_automatic_local_ai_enrichment(
+                app_handle,
+                platform.clone(),
+                detected_application_ids,
+            );
             log_automatic_local_ai_enrichment_result(&platform, result);
         }
     });
@@ -193,13 +202,15 @@ fn log_automatic_local_ai_enrichment_result(
 fn run_automatic_local_ai_enrichment(
     app_handle: AppHandle,
     platform: String,
+    detected_application_ids: Vec<String>,
 ) -> Result<CapabilityAnalysisSummary, String> {
     let repository = open_repository(&app_handle).map_err(|error| error.message)?;
     let provider = OllamaProvider::default();
 
-    device_knowledge::run_local_ai_enrichment_for_platform(
+    device_knowledge::run_local_ai_enrichment_for_detected_applications(
         &repository,
         &platform,
+        &detected_application_ids,
         &provider,
         &provider,
         None,
@@ -289,7 +300,9 @@ pub fn ensure_device_analysis(app_handle: AppHandle) -> CommandResult<ScanDiagno
     let diagnostics = device_analysis::ensure_device_analysis_with_local_ai_enrichment(
         &repository,
         adapter.as_ref(),
-        |platform| schedule_automatic_local_ai_enrichment(&app_handle, platform),
+        |platform, detected_application_ids| {
+            schedule_automatic_local_ai_enrichment(&app_handle, platform, detected_application_ids)
+        },
     )
     .map_err(CommandError::from_backend_error)?;
 
@@ -306,7 +319,9 @@ pub fn force_device_analysis_rescan(app_handle: AppHandle) -> CommandResult<Scan
     let diagnostics = device_analysis::force_refresh_device_analysis_with_local_ai_enrichment(
         &repository,
         adapter.as_ref(),
-        |platform| schedule_automatic_local_ai_enrichment(&app_handle, platform),
+        |platform, detected_application_ids| {
+            schedule_automatic_local_ai_enrichment(&app_handle, platform, detected_application_ids)
+        },
     )
     .map_err(CommandError::from_backend_error)?;
 

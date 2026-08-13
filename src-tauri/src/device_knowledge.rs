@@ -83,17 +83,53 @@ where
     E: CapabilityExtractionProvider,
     M: CapabilityEmbeddingProvider,
 {
+    run_local_ai_enrichment(platform, || {
+        capability_discovery::analyze_dynamic_capabilities_for_platform(
+            repository,
+            platform,
+            extractor,
+            embedder,
+            max_sources,
+        )
+    })
+}
+
+pub fn run_local_ai_enrichment_for_detected_applications<E, M>(
+    repository: &Repository,
+    platform: &str,
+    detected_application_ids: &[String],
+    extractor: &E,
+    embedder: &M,
+    max_sources: Option<usize>,
+) -> Result<CapabilityAnalysisSummary, CapabilityDiscoveryError>
+where
+    E: CapabilityExtractionProvider,
+    M: CapabilityEmbeddingProvider,
+{
+    run_local_ai_enrichment(platform, || {
+        capability_discovery::analyze_dynamic_capabilities_for_detected_applications(
+            repository,
+            platform,
+            detected_application_ids,
+            extractor,
+            embedder,
+            max_sources,
+        )
+    })
+}
+
+fn run_local_ai_enrichment<F>(
+    platform: &str,
+    analyze: F,
+) -> Result<CapabilityAnalysisSummary, CapabilityDiscoveryError>
+where
+    F: FnOnce() -> Result<CapabilityAnalysisSummary, CapabilityDiscoveryError>,
+{
     let Some(_guard) = LocalAiEnrichmentRun::try_acquire(platform)? else {
         return Ok(already_running_summary(platform));
     };
 
-    let result = capability_discovery::analyze_dynamic_capabilities_for_platform(
-        repository,
-        platform,
-        extractor,
-        embedder,
-        max_sources,
-    );
+    let result = analyze();
 
     match &result {
         Ok(summary) => finish_local_ai_enrichment(platform, status_from_summary(summary), summary),

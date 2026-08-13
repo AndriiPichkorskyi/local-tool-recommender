@@ -1,11 +1,16 @@
+use std::collections::BTreeSet;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::application_capability_resolution;
-use crate::application_evidence_collection;
+use crate::application_evidence_collection::{
+    self, CollectedApplicationEvidence, CollectedApplicationEvidenceBatch,
+};
 use crate::database::models::ScanStateRecord;
 use crate::database::{DatabaseResult, Repository};
-use crate::detected_application_sync;
-use crate::platform::{ApplicationDiscoveryReport, PlatformAdapter, ScanWarningSummary};
+use crate::detected_application_sync::{
+    self, ApplicationReconciliationPlan, ApplicationReconciliationSummary,
+};
+use crate::platform::{PlatformAdapter, ScanWarningSummary};
 use crate::scan_diagnostics::{self, ScanCacheDiagnostic, ScanCacheStatus, ScanDiagnostics};
 
 pub const SCAN_CACHE_VERSION: i64 = 1;
@@ -20,9 +25,10 @@ pub fn load_cached_scan_diagnostics(
     let platform = adapter.platform().as_str();
     let scan_cache = scan_cache_diagnostic(repository, platform)?;
 
-    scan_diagnostics::load_scan_diagnostics(repository, platform, scan_cache, None, None)
+    scan_diagnostics::load_scan_diagnostics(repository, platform, scan_cache, None, None, None)
 }
 
+#[cfg(test)]
 pub fn ensure_device_analysis(
     repository: &Repository,
     adapter: &dyn PlatformAdapter,
@@ -30,19 +36,10 @@ pub fn ensure_device_analysis(
     let _guard = acquire_scan_guard()?;
     let platform = adapter.platform().as_str();
     let scan_cache = scan_cache_diagnostic(repository, platform)?;
-
-    if scan_cache.status == ScanCacheStatus::Fresh {
-        return scan_diagnostics::load_scan_diagnostics(
-            repository, platform, scan_cache, None, None,
-        );
-    }
-
     let previous_cache_exists = scan_cache.last_successful_scan_at.is_some();
 
-    match run_full_device_analysis(repository, adapter) {
-        Ok(run_result) => {
-            load_scan_diagnostics_with_warnings(repository, adapter, run_result.warnings)
-        }
+    match run_incremental_device_analysis(repository, adapter) {
+        Ok(run_result) => load_scan_diagnostics_with_run_result(repository, adapter, &run_result),
         Err(error) if previous_cache_exists => {
             let preserved_cache = scan_cache_diagnostic(repository, platform)?;
 
@@ -51,6 +48,7 @@ pub fn ensure_device_analysis(
                 platform,
                 preserved_cache,
                 Some(error.to_string()),
+                None,
                 None,
             )
         }
@@ -64,29 +62,53 @@ pub fn ensure_device_analysis_with_local_ai_enrichment<S>(
     schedule_local_ai_enrichment: S,
 ) -> DatabaseResult<ScanDiagnostics>
 where
-    S: FnOnce(String),
+    S: FnOnce(String, Vec<String>),
 {
     let platform = adapter.platform().as_str().to_string();
-    let diagnostics = ensure_device_analysis(repository, adapter)?;
+    let _guard = acquire_scan_guard()?;
+    let scan_cache = scan_cache_diagnostic(repository, platform.as_str())?;
+    let previous_cache_exists = scan_cache.last_successful_scan_at.is_some();
 
-    schedule_local_ai_enrichment_if_base_ready(
-        &platform,
-        &diagnostics,
-        schedule_local_ai_enrichment,
-    );
+    match run_incremental_device_analysis(repository, adapter) {
+        Ok(run_result) => {
+            let diagnostics =
+                load_scan_diagnostics_with_run_result(repository, adapter, &run_result)?;
+            schedule_local_ai_enrichment_if_base_ready(
+                &platform,
+                &diagnostics,
+                run_result.local_ai_detected_application_ids,
+                schedule_local_ai_enrichment,
+            );
 
-    Ok(diagnostics)
+            Ok(diagnostics)
+        }
+        Err(error) if previous_cache_exists => {
+            let preserved_cache = scan_cache_diagnostic(repository, platform.as_str())?;
+            let diagnostics = scan_diagnostics::load_scan_diagnostics(
+                repository,
+                platform.as_str(),
+                preserved_cache,
+                Some(error.to_string()),
+                None,
+                None,
+            )?;
+
+            Ok(diagnostics)
+        }
+        Err(error) => Err(error),
+    }
 }
 
+#[cfg(test)]
 pub fn force_refresh_device_analysis(
     repository: &Repository,
     adapter: &dyn PlatformAdapter,
 ) -> DatabaseResult<ScanDiagnostics> {
     let _guard = acquire_scan_guard()?;
 
-    let run_result = run_full_device_analysis(repository, adapter)?;
+    let run_result = run_incremental_device_analysis(repository, adapter)?;
 
-    load_scan_diagnostics_with_warnings(repository, adapter, run_result.warnings)
+    load_scan_diagnostics_with_run_result(repository, adapter, &run_result)
 }
 
 pub fn force_refresh_device_analysis_with_local_ai_enrichment<S>(
@@ -95,14 +117,17 @@ pub fn force_refresh_device_analysis_with_local_ai_enrichment<S>(
     schedule_local_ai_enrichment: S,
 ) -> DatabaseResult<ScanDiagnostics>
 where
-    S: FnOnce(String),
+    S: FnOnce(String, Vec<String>),
 {
     let platform = adapter.platform().as_str().to_string();
-    let diagnostics = force_refresh_device_analysis(repository, adapter)?;
+    let _guard = acquire_scan_guard()?;
+    let run_result = run_incremental_device_analysis(repository, adapter)?;
+    let diagnostics = load_scan_diagnostics_with_run_result(repository, adapter, &run_result)?;
 
     schedule_local_ai_enrichment_if_base_ready(
         &platform,
         &diagnostics,
+        run_result.local_ai_detected_application_ids,
         schedule_local_ai_enrichment,
     );
 
@@ -125,16 +150,30 @@ pub fn scan_cache_diagnostic(
     ))
 }
 
-fn run_full_device_analysis(
+fn run_incremental_device_analysis(
     repository: &Repository,
     adapter: &dyn PlatformAdapter,
 ) -> DatabaseResult<DeviceAnalysisRunResult> {
     let platform = adapter.platform().as_str().to_string();
     let discovery_report = adapter.discover_applications_with_warnings()?;
+    let plan = detected_application_sync::reconcile_discovered_applications_for_platform(
+        repository,
+        &platform,
+        discovery_report.applications,
+    )?;
+    let changed_applications = plan.changed_current_applications();
+    let evidence_batch =
+        application_evidence_collection::collect_local_application_evidence(&changed_applications);
 
     repository.begin_immediate_transaction()?;
 
-    let result = run_device_analysis_pipeline(repository, &platform, discovery_report);
+    let result = run_device_analysis_pipeline(
+        repository,
+        &platform,
+        discovery_report.warnings,
+        plan,
+        evidence_batch,
+    );
 
     match result {
         Ok(run_result) => {
@@ -158,30 +197,45 @@ fn run_full_device_analysis(
 fn run_device_analysis_pipeline(
     repository: &Repository,
     platform: &str,
-    discovery_report: ApplicationDiscoveryReport,
+    scanner_warnings: ScanWarningSummary,
+    plan: ApplicationReconciliationPlan,
+    evidence_batch: CollectedApplicationEvidenceBatch,
 ) -> DatabaseResult<DeviceAnalysisRunResult> {
-    let ApplicationDiscoveryReport {
-        applications: discovered_applications,
-        mut warnings,
-    } = discovery_report;
-    let persisted_applications =
-        detected_application_sync::sync_discovered_applications_for_platform(
-            repository,
-            platform,
-            discovered_applications,
-        )?;
+    let reconciliation = plan.summary();
+    let safe_changed_application_ids = safe_changed_application_ids(&plan, &evidence_batch);
+    let safe_changed_applications =
+        safe_changed_applications(&plan, safe_changed_application_ids.as_slice());
+    let mut warnings = scanner_warnings;
+    warnings.merge(&evidence_batch.summary.warnings);
 
-    repository.delete_collected_application_data_for_platform(platform)?;
-
-    let evidence_summary = application_evidence_collection::collect_detected_application_evidence(
-        repository,
-        &persisted_applications,
+    for application in &plan.new {
+        repository.upsert_detected_application(&application.detected_application)?;
+    }
+    for update in &plan.updated {
+        if safe_changed_application_ids.contains(&update.current.detected_application.id) {
+            repository.upsert_detected_application(&update.current.detected_application)?;
+        }
+    }
+    repository.delete_detected_applications_for_platform_by_ids(
+        platform,
+        &plan
+            .removed
+            .iter()
+            .map(|application| application.detected_application.id.clone())
+            .collect::<Vec<_>>(),
     )?;
-    warnings.merge(&evidence_summary.warnings);
+    repository.delete_collected_application_data_for_detected_applications(
+        &safe_changed_application_ids,
+    )?;
+    application_evidence_collection::persist_collected_application_evidence(
+        repository,
+        &repository.current_timestamp()?,
+        &safe_collected_application_evidence(&evidence_batch, &safe_changed_application_ids),
+    )?;
     let capability_resolution_summary =
         application_capability_resolution::resolve_detected_application_capabilities(
             repository,
-            &persisted_applications,
+            &safe_changed_applications,
         )?;
     let scan_completed_at = repository.current_timestamp()?;
 
@@ -193,22 +247,30 @@ fn run_device_analysis_pipeline(
 
     #[cfg(debug_assertions)]
     {
+        eprintln!(
+            "[device-analysis] inventory reconciliation unchanged={}, new={}, updated={}, removed={}",
+            reconciliation.unchanged_count,
+            reconciliation.new_count,
+            reconciliation.updated_count,
+            reconciliation.removed_count
+        );
+        let persisted_applications =
+            repository.list_persisted_detected_applications_for_platform(platform)?;
         let matched_count = persisted_applications
             .iter()
             .filter(|application| application.catalog_application.is_some())
             .count();
-
         eprintln!(
-            "[device-analysis] full scan persisted {} applications ({} matched)",
+            "[device-analysis] inventory has {} applications ({} matched)",
             persisted_applications.len(),
             matched_count
         );
         eprintln!(
             "[device-analysis] collected evidence for {} applications ({} with readable metadata, {} metadata records, {} documentation sources)",
-            evidence_summary.inspected_applications,
-            evidence_summary.metadata_readable_applications,
-            evidence_summary.metadata_records,
-            evidence_summary.documentation_sources
+            evidence_batch.summary.inspected_applications,
+            evidence_batch.summary.metadata_readable_applications,
+            evidence_batch.summary.metadata_records,
+            evidence_batch.summary.documentation_sources
         );
         eprintln!(
             "[device-analysis] resolved capability evidence for {} applications ({} records: curated={}, metadata_rule={}, documentation_rule={})",
@@ -229,34 +291,145 @@ fn run_device_analysis_pipeline(
         );
     }
 
-    Ok(DeviceAnalysisRunResult { warnings })
+    Ok(DeviceAnalysisRunResult {
+        warnings,
+        reconciliation,
+        local_ai_detected_application_ids: local_ai_detected_application_ids(
+            &safe_changed_applications,
+            repository,
+        )?,
+    })
 }
 
-fn load_scan_diagnostics_with_warnings(
+fn safe_changed_application_ids(
+    plan: &ApplicationReconciliationPlan,
+    evidence_batch: &CollectedApplicationEvidenceBatch,
+) -> Vec<String> {
+    let unsafe_updated_application_ids = plan
+        .updated
+        .iter()
+        .filter_map(|update| {
+            let id = &update.current.detected_application.id;
+            let collected = evidence_batch
+                .applications
+                .iter()
+                .find(|application| application.detected_application_id == *id)?;
+
+            if updated_application_replacement_is_safe(collected) {
+                None
+            } else {
+                Some(id.clone())
+            }
+        })
+        .collect::<BTreeSet<_>>();
+
+    plan.changed_current_applications()
+        .into_iter()
+        .map(|application| application.detected_application.id)
+        .filter(|id| !unsafe_updated_application_ids.contains(id))
+        .collect()
+}
+
+fn safe_changed_applications(
+    plan: &ApplicationReconciliationPlan,
+    safe_changed_application_ids: &[String],
+) -> Vec<crate::database::models::PersistedDetectedApplicationRecord> {
+    let safe_ids = safe_changed_application_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+
+    plan.changed_current_applications()
+        .into_iter()
+        .filter(|application| safe_ids.contains(application.detected_application.id.as_str()))
+        .collect()
+}
+
+fn safe_collected_application_evidence(
+    evidence_batch: &CollectedApplicationEvidenceBatch,
+    safe_changed_application_ids: &[String],
+) -> Vec<CollectedApplicationEvidence> {
+    let safe_ids = safe_changed_application_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+
+    evidence_batch
+        .applications
+        .iter()
+        .filter(|application| safe_ids.contains(application.detected_application_id.as_str()))
+        .cloned()
+        .collect()
+}
+
+fn updated_application_replacement_is_safe(application: &CollectedApplicationEvidence) -> bool {
+    if application.platform != "macos" {
+        return true;
+    }
+
+    application.evidence.metadata_readable
+        || (application.evidence.warnings.stale_paths == 0
+            && application.evidence.warnings.malformed_entries == 0
+            && application.evidence.warnings.unavailable_metadata == 0)
+}
+
+fn local_ai_detected_application_ids(
+    applications: &[crate::database::models::PersistedDetectedApplicationRecord],
+    repository: &Repository,
+) -> DatabaseResult<Vec<String>> {
+    let mut ids = Vec::new();
+
+    for application in applications {
+        if !repository
+            .list_documentation_sources(&application.detected_application.id)?
+            .is_empty()
+        {
+            ids.push(application.detected_application.id.clone());
+        }
+    }
+
+    Ok(ids)
+}
+
+fn load_scan_diagnostics_with_run_result(
     repository: &Repository,
     adapter: &dyn PlatformAdapter,
-    warnings: ScanWarningSummary,
+    run_result: &DeviceAnalysisRunResult,
 ) -> DatabaseResult<ScanDiagnostics> {
     let platform = adapter.platform().as_str();
     let scan_cache = scan_cache_diagnostic(repository, platform)?;
 
-    scan_diagnostics::load_scan_diagnostics(repository, platform, scan_cache, None, Some(warnings))
+    scan_diagnostics::load_scan_diagnostics(
+        repository,
+        platform,
+        scan_cache,
+        None,
+        Some(run_result.warnings.clone()),
+        Some(
+            scan_diagnostics::InventoryReconciliationDiagnostic::from_summary(
+                &run_result.reconciliation,
+            ),
+        ),
+    )
 }
 
 fn schedule_local_ai_enrichment_if_base_ready<S>(
     platform: &str,
     diagnostics: &ScanDiagnostics,
+    detected_application_ids: Vec<String>,
     schedule_local_ai_enrichment: S,
 ) where
-    S: FnOnce(String),
+    S: FnOnce(String, Vec<String>),
 {
-    if diagnostics.refresh_error.is_none() {
-        schedule_local_ai_enrichment(platform.to_string());
+    if diagnostics.refresh_error.is_none() && !detected_application_ids.is_empty() {
+        schedule_local_ai_enrichment(platform.to_string(), detected_application_ids);
     }
 }
 
 struct DeviceAnalysisRunResult {
     warnings: ScanWarningSummary,
+    reconciliation: ApplicationReconciliationSummary,
+    local_ai_detected_application_ids: Vec<String>,
 }
 
 fn scan_cache_diagnostic_for_state(
@@ -412,12 +585,14 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
+    use crate::candidate_resolution;
     use crate::database::models::{
         ApplicationCapabilityRecord, ApplicationMetadataRecord, ApplicationRecord,
-        CapabilityRecord, DetectedApplicationRecord,
+        CapabilityEvidenceRecord, CapabilityRecord, DetectedApplicationRecord,
     };
     use crate::platform::{
-        DiscoveredApplication, LaunchTarget, PlatformError, PlatformKind, PlatformResult,
+        ApplicationDiscoveryReport, DiscoveredApplication, LaunchTarget, PlatformError,
+        PlatformKind, PlatformResult,
     };
 
     use super::*;
@@ -487,22 +662,56 @@ mod tests {
     }
 
     #[test]
-    fn fresh_cache_skips_scanner() -> DatabaseResult<()> {
+    fn fresh_cache_runs_inventory_check_without_reindexing_unchanged_app() -> DatabaseResult<()> {
         let repository = seeded_repository()?;
-        let adapter = FakePlatformAdapter::new(vec![discovered_application(
+        let discovered_preview = discovered_application(
             "Preview",
             Some("com.apple.Preview"),
             "/Applications/Preview.app",
-        )]);
-        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+        );
+        let adapter = FakePlatformAdapter::new(vec![discovered_preview.clone()]);
+        let detected_preview = matched_detected_application(&discovered_preview);
+        repository.upsert_detected_application(&detected_preview)?;
+        repository.upsert_application_metadata(&ApplicationMetadataRecord {
+            id: "metadata-preview-bundle-id".to_string(),
+            detected_application_id: detected_preview.id.clone(),
+            source_type: "info_plist".to_string(),
+            metadata_key: "CFBundleIdentifier".to_string(),
+            metadata_value: "com.apple.Preview".to_string(),
+            collected_at: "2026-08-08 09:00:00".to_string(),
+        })?;
+        repository.upsert_capability_evidence(&capability_evidence(
+            "evidence-preview-image-convert",
+            &detected_preview.id,
+            "image.convert",
+            "curated",
+        ))?;
         let fresh_timestamp = repository.current_timestamp()?;
         repository.upsert_scan_state(&scan_state("macos", &fresh_timestamp, SCAN_CACHE_VERSION))?;
 
         let diagnostics = ensure_device_analysis(&repository, &adapter)?;
+        let persisted_preview = repository
+            .list_persisted_detected_applications_for_platform("macos")?
+            .into_iter()
+            .find(|application| application.detected_application.id == detected_preview.id)
+            .expect("unchanged application should remain detected");
 
-        assert_eq!(adapter.call_count(), 0);
+        assert_eq!(adapter.call_count(), 1);
         assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
+        assert_eq!(
+            diagnostics
+                .inventory_reconciliation
+                .as_ref()
+                .map(|reconciliation| reconciliation.unchanged_count),
+            Some(1)
+        );
         assert_eq!(diagnostics.detected_application_count, 1);
+        assert_eq!(repository.count_application_metadata()?, 1);
+        assert_eq!(repository.count_capability_evidence()?, 1);
+        assert_eq!(
+            persisted_preview.detected_application.detected_at,
+            detected_preview.detected_at
+        );
 
         Ok(())
     }
@@ -566,12 +775,18 @@ mod tests {
             &app_path.to_string_lossy(),
         )]);
         let scheduled_platform = Rc::new(RefCell::new(None));
+        let scheduled_ids = Rc::new(RefCell::new(Vec::new()));
         let scheduled_platform_for_closure = Rc::clone(&scheduled_platform);
+        let scheduled_ids_for_closure = Rc::clone(&scheduled_ids);
 
-        let diagnostics =
-            ensure_device_analysis_with_local_ai_enrichment(&repository, &adapter, |platform| {
+        let diagnostics = ensure_device_analysis_with_local_ai_enrichment(
+            &repository,
+            &adapter,
+            |platform, detected_application_ids| {
                 *scheduled_platform_for_closure.borrow_mut() = Some(platform);
-            })?;
+                *scheduled_ids_for_closure.borrow_mut() = detected_application_ids;
+            },
+        )?;
 
         assert_eq!(adapter.call_count(), 1);
         assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
@@ -585,6 +800,7 @@ mod tests {
             scheduled_platform.borrow().as_deref(),
             Some(PlatformKind::Macos.as_str())
         );
+        assert_eq!(scheduled_ids.borrow().len(), 1);
 
         remove_test_directory(&root);
 
@@ -592,27 +808,30 @@ mod tests {
     }
 
     #[test]
-    fn fresh_cache_schedules_enrichment_without_rescanning() -> DatabaseResult<()> {
+    fn unchanged_inventory_does_not_schedule_local_ai_enrichment() -> DatabaseResult<()> {
         let repository = seeded_repository()?;
-        let adapter = FakePlatformAdapter::new(vec![discovered_application(
+        let discovered_preview = discovered_application(
             "Preview",
             Some("com.apple.Preview"),
             "/Applications/Preview.app",
-        )]);
-        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+        );
+        let adapter = FakePlatformAdapter::new(vec![discovered_preview.clone()]);
+        repository
+            .upsert_detected_application(&matched_detected_application(&discovered_preview))?;
         let fresh_timestamp = repository.current_timestamp()?;
         repository.upsert_scan_state(&scan_state("macos", &fresh_timestamp, SCAN_CACHE_VERSION))?;
         let scheduled = Rc::new(Cell::new(false));
         let scheduled_for_closure = Rc::clone(&scheduled);
 
-        let diagnostics =
-            ensure_device_analysis_with_local_ai_enrichment(&repository, &adapter, |_| {
-                scheduled_for_closure.set(true)
-            })?;
+        let diagnostics = ensure_device_analysis_with_local_ai_enrichment(
+            &repository,
+            &adapter,
+            |_platform, _detected_application_ids| scheduled_for_closure.set(true),
+        )?;
 
-        assert_eq!(adapter.call_count(), 0);
+        assert_eq!(adapter.call_count(), 1);
         assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
-        assert!(scheduled.get());
+        assert!(!scheduled.get());
 
         Ok(())
     }
@@ -624,9 +843,11 @@ mod tests {
         let scheduled = Rc::new(Cell::new(false));
         let scheduled_for_closure = Rc::clone(&scheduled);
 
-        let result = ensure_device_analysis_with_local_ai_enrichment(&repository, &adapter, |_| {
-            scheduled_for_closure.set(true)
-        });
+        let result = ensure_device_analysis_with_local_ai_enrichment(
+            &repository,
+            &adapter,
+            |_platform, _detected_application_ids| scheduled_for_closure.set(true),
+        );
 
         assert!(result.is_err());
         assert_eq!(adapter.call_count(), 1);
@@ -700,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn current_version_reuses_fresh_cache() -> DatabaseResult<()> {
+    fn fresh_cache_inventory_check_detects_removed_applications() -> DatabaseResult<()> {
         let repository = seeded_repository()?;
         let adapter = FakePlatformAdapter::new(vec![]);
         repository.upsert_detected_application(&detected_application("detected-preview"))?;
@@ -709,7 +930,8 @@ mod tests {
 
         ensure_device_analysis(&repository, &adapter)?;
 
-        assert_eq!(adapter.call_count(), 0);
+        assert_eq!(adapter.call_count(), 1);
+        assert_eq!(repository.count_detected_applications()?, 0);
 
         Ok(())
     }
@@ -812,24 +1034,267 @@ mod tests {
     }
 
     #[test]
-    fn manual_force_runs_even_when_cache_is_fresh() -> DatabaseResult<()> {
+    fn updated_application_refreshes_only_affected_derived_state_and_preserves_id(
+    ) -> DatabaseResult<()> {
+        let root = unique_test_directory("updated-app-refresh");
+        let app_path = root.join("Preview.app");
         let repository = seeded_repository()?;
+        repository.upsert_application_capability(&ApplicationCapabilityRecord {
+            application_id: "macos-preview".to_string(),
+            capability_id: "image.convert".to_string(),
+            confidence: 0.95,
+        })?;
+        write_app_bundle(
+            &app_path,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.apple.Preview</string>
+  <key>CFBundleName</key>
+  <string>Preview</string>
+  <key>CFBundleShortVersionString</key>
+  <string>2.0</string>
+</dict>
+</plist>
+"#,
+        );
+        let mut current_preview = discovered_application(
+            "Preview",
+            Some("com.apple.Preview"),
+            &app_path.to_string_lossy(),
+        );
+        current_preview.version = Some("2.0".to_string());
+        let mut previous_preview = matched_detected_application(&current_preview);
+        previous_preview.version = Some("1.0".to_string());
+        let preview_id = previous_preview.id.clone();
+        let other_discovery = discovered_application(
+            "Other Tool",
+            Some("com.example.other-tool"),
+            "/Applications/Other Tool.app",
+        );
+        let other_application = unmatched_detected_application(&other_discovery);
+        let other_id = other_application.id.clone();
+        repository.upsert_detected_application(&previous_preview)?;
+        repository.upsert_detected_application(&other_application)?;
+        repository.upsert_application_metadata(&ApplicationMetadataRecord {
+            id: "metadata-preview-old".to_string(),
+            detected_application_id: preview_id.clone(),
+            source_type: "test".to_string(),
+            metadata_key: "OldKey".to_string(),
+            metadata_value: "old".to_string(),
+            collected_at: "2026-08-08 09:00:00".to_string(),
+        })?;
+        repository.upsert_application_metadata(&ApplicationMetadataRecord {
+            id: "metadata-other".to_string(),
+            detected_application_id: other_id.clone(),
+            source_type: "test".to_string(),
+            metadata_key: "KeepKey".to_string(),
+            metadata_value: "keep".to_string(),
+            collected_at: "2026-08-08 09:00:00".to_string(),
+        })?;
+        repository.upsert_capability_evidence(&capability_evidence(
+            "evidence-preview-old",
+            &preview_id,
+            "image.convert",
+            "test_previous",
+        ))?;
+        repository.upsert_capability_evidence(&capability_evidence(
+            "evidence-other",
+            &other_id,
+            "image.convert",
+            "test_previous",
+        ))?;
+        let adapter = FakePlatformAdapter::new(vec![current_preview, other_discovery]);
+
+        let diagnostics = force_refresh_device_analysis(&repository, &adapter)?;
+        let persisted_preview = repository
+            .list_persisted_detected_applications_for_platform("macos")?
+            .into_iter()
+            .find(|application| application.detected_application.id == preview_id)
+            .expect("updated application should preserve its detected row id");
+        let preview_metadata = repository.list_application_metadata(&preview_id)?;
+        let other_metadata = repository.list_application_metadata(&other_id)?;
+        let preview_evidence = repository.list_capability_evidence(&preview_id)?;
+        let other_evidence = repository.list_capability_evidence(&other_id)?;
+
+        assert_eq!(
+            diagnostics
+                .inventory_reconciliation
+                .as_ref()
+                .map(|reconciliation| reconciliation.updated_count),
+            Some(1)
+        );
+        assert_eq!(
+            diagnostics
+                .inventory_reconciliation
+                .as_ref()
+                .map(|reconciliation| reconciliation.unchanged_count),
+            Some(1)
+        );
+        assert_eq!(
+            persisted_preview.detected_application.version.as_deref(),
+            Some("2.0")
+        );
+        assert!(preview_metadata
+            .iter()
+            .all(|metadata| metadata.metadata_key != "OldKey"));
+        assert!(preview_metadata
+            .iter()
+            .any(|metadata| metadata.metadata_key == "CFBundleIdentifier"));
+        assert_eq!(other_metadata.len(), 1);
+        assert!(preview_evidence
+            .iter()
+            .all(|evidence| evidence.inference_method != "test_previous"));
+        assert_eq!(other_evidence.len(), 1);
+
+        remove_test_directory(&root);
+
+        Ok(())
+    }
+
+    #[test]
+    fn updated_application_collection_failure_preserves_previous_valid_knowledge(
+    ) -> DatabaseResult<()> {
+        let root = unique_test_directory("updated-app-stale");
+        let old_app_path = root.join("Preview.app");
+        let stale_app_path = root.join("Moved Preview.app");
+        let repository = seeded_repository()?;
+        write_app_bundle(
+            &old_app_path,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.apple.Preview</string>
+  <key>CFBundleName</key>
+  <string>Preview</string>
+</dict>
+</plist>
+"#,
+        );
+        let old_discovery = discovered_application(
+            "Preview",
+            Some("com.apple.Preview"),
+            &old_app_path.to_string_lossy(),
+        );
+        let mut current_discovery = discovered_application(
+            "Preview",
+            Some("com.apple.Preview"),
+            &stale_app_path.to_string_lossy(),
+        );
+        current_discovery.version = Some("2.0".to_string());
+        let previous_preview = matched_detected_application(&old_discovery);
+        let preview_id = previous_preview.id.clone();
+        repository.upsert_detected_application(&previous_preview)?;
+        repository.upsert_application_metadata(&ApplicationMetadataRecord {
+            id: "metadata-preview-previous".to_string(),
+            detected_application_id: preview_id.clone(),
+            source_type: "test".to_string(),
+            metadata_key: "PreviousKey".to_string(),
+            metadata_value: "previous".to_string(),
+            collected_at: "2026-08-08 09:00:00".to_string(),
+        })?;
+        repository.upsert_capability_evidence(&capability_evidence(
+            "evidence-preview-previous",
+            &preview_id,
+            "image.convert",
+            "test_previous",
+        ))?;
+        let adapter = FakePlatformAdapter::new(vec![current_discovery]);
+
+        let diagnostics = force_refresh_device_analysis(&repository, &adapter)?;
+        let persisted_preview = repository
+            .list_persisted_detected_applications_for_platform("macos")?
+            .into_iter()
+            .find(|application| application.detected_application.id == preview_id)
+            .expect("unsafe updated application should keep previous row");
+
+        assert_eq!(
+            diagnostics
+                .inventory_reconciliation
+                .as_ref()
+                .map(|reconciliation| reconciliation.updated_count),
+            Some(1)
+        );
+        assert_eq!(
+            diagnostics
+                .scan_warnings
+                .as_ref()
+                .map(|warnings| warnings.stale_paths),
+            Some(1)
+        );
+        assert_eq!(
+            persisted_preview.detected_application.version.as_deref(),
+            Some("1.0")
+        );
+        assert_eq!(
+            persisted_preview.detected_application.path,
+            old_app_path.to_string_lossy()
+        );
+        assert_eq!(repository.count_application_metadata()?, 1);
+        assert_eq!(repository.count_capability_evidence()?, 1);
+
+        remove_test_directory(&root);
+
+        Ok(())
+    }
+
+    #[test]
+    fn manual_force_uses_reconciliation_without_reindexing_unchanged_inventory(
+    ) -> DatabaseResult<()> {
+        let root = unique_test_directory("manual-unchanged-rescan");
+        let app_path = root.join("Preview.app");
+        let repository = seeded_repository()?;
+        repository.upsert_application_capability(&ApplicationCapabilityRecord {
+            application_id: "macos-preview".to_string(),
+            capability_id: "image.convert".to_string(),
+            confidence: 0.95,
+        })?;
+        write_app_bundle(
+            &app_path,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.apple.Preview</string>
+  <key>CFBundleName</key>
+  <string>Preview</string>
+</dict>
+</plist>
+"#,
+        );
         let adapter = FakePlatformAdapter::new(vec![discovered_application(
             "Preview",
             Some("com.apple.Preview"),
-            "/Applications/Preview.app",
+            &app_path.to_string_lossy(),
         )]);
-        repository.upsert_scan_state(&scan_state(
-            "macos",
-            "2026-08-08 09:00:00",
-            SCAN_CACHE_VERSION,
-        ))?;
 
-        let diagnostics = force_refresh_device_analysis(&repository, &adapter)?;
+        let first = force_refresh_device_analysis(&repository, &adapter)?;
+        let metadata_count = repository.count_application_metadata()?;
+        let documentation_count = repository.count_documentation_sources()?;
+        let evidence_count = repository.count_capability_evidence()?;
+        let second = force_refresh_device_analysis(&repository, &adapter)?;
 
-        assert_eq!(adapter.call_count(), 1);
-        assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
-        assert_eq!(diagnostics.detected_application_count, 1);
+        assert_eq!(adapter.call_count(), 2);
+        assert_eq!(first.scan_cache.status, ScanCacheStatus::Fresh);
+        assert_eq!(second.scan_cache.status, ScanCacheStatus::Fresh);
+        assert_eq!(second.detected_application_count, 1);
+        assert_eq!(
+            second
+                .inventory_reconciliation
+                .as_ref()
+                .map(|reconciliation| reconciliation.unchanged_count),
+            Some(1)
+        );
+        assert_eq!(repository.count_application_metadata()?, metadata_count);
+        assert_eq!(
+            repository.count_documentation_sources()?,
+            documentation_count
+        );
+        assert_eq!(repository.count_capability_evidence()?, evidence_count);
+
+        remove_test_directory(&root);
 
         Ok(())
     }
@@ -846,6 +1311,35 @@ mod tests {
         assert_eq!(diagnostics.detected_application_count, 0);
         assert_eq!(repository.count_detected_applications()?, 0);
         assert_eq!(repository.count_scan_state()?, 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn removed_application_is_no_longer_candidate_resolver_eligible() -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        let adapter = FakePlatformAdapter::new(vec![]);
+        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+        repository.upsert_capability_evidence(&capability_evidence(
+            "evidence-preview-image-convert",
+            "detected-preview",
+            "image.convert",
+            "curated",
+        ))?;
+        assert_eq!(
+            candidate_resolution::resolve_candidates(&repository, "macos", "image.convert")
+                .expect("seeded capability should resolve")
+                .len(),
+            1
+        );
+
+        force_refresh_device_analysis(&repository, &adapter)?;
+
+        assert!(
+            candidate_resolution::resolve_candidates(&repository, "macos", "image.convert")
+                .expect("seeded capability should resolve")
+                .is_empty()
+        );
 
         Ok(())
     }
@@ -875,6 +1369,7 @@ mod tests {
 
         use crate::database::seed_initial_data;
         use crate::platform::MacOsPlatformAdapter;
+        use crate::recommendation_pipeline::{self, RecommendationPipelineStatus};
 
         let repository = Repository::open_in_memory()?;
         seed_initial_data(&repository)?;
@@ -885,11 +1380,17 @@ mod tests {
         let first_scan_state = repository
             .get_scan_state("macos")?
             .expect("forced scan should record scan state");
+        let metadata_count_after_first = repository.count_application_metadata()?;
+        let documentation_count_after_first = repository.count_documentation_sources()?;
+        let evidence_count_after_first = repository.count_capability_evidence()?;
 
-        let failing_adapter = FakePlatformAdapter::failing(PlatformKind::Macos);
         let ensure_start = Instant::now();
-        let cached_diagnostics = ensure_device_analysis(&repository, &failing_adapter)?;
+        let cached_diagnostics = ensure_device_analysis(&repository, &MacOsPlatformAdapter)?;
         let ensure_duration = ensure_start.elapsed();
+        let unchanged_reconciliation = cached_diagnostics
+            .inventory_reconciliation
+            .as_ref()
+            .expect("second real inventory check should report reconciliation counts");
 
         std::thread::sleep(Duration::from_secs(1));
 
@@ -947,11 +1448,40 @@ mod tests {
         assert!(forced_diagnostics.detected_application_count > 0);
         assert_eq!(first_scan_state.scanner_version, SCAN_CACHE_VERSION);
         assert_eq!(cached_diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
-        assert_eq!(failing_adapter.call_count(), 0);
         assert_eq!(
             forced_diagnostics.detected_application_count,
             cached_diagnostics.detected_application_count
         );
+        assert_eq!(
+            unchanged_reconciliation.unchanged_count,
+            forced_diagnostics.detected_application_count
+        );
+        assert_eq!(unchanged_reconciliation.new_count, 0);
+        assert_eq!(unchanged_reconciliation.updated_count, 0);
+        assert_eq!(unchanged_reconciliation.removed_count, 0);
+        assert_eq!(
+            repository.count_application_metadata()?,
+            metadata_count_after_first
+        );
+        assert_eq!(
+            repository.count_documentation_sources()?,
+            documentation_count_after_first
+        );
+        assert_eq!(
+            repository.count_capability_evidence()?,
+            evidence_count_after_first
+        );
+        let recommendation_result = recommendation_pipeline::get_recommendations_for_query(
+            &repository,
+            "macos",
+            "How can I convert this image to another format?",
+        )
+        .expect("existing seeded recommendation should still work after reconciliation");
+        assert_eq!(
+            recommendation_result.status,
+            RecommendationPipelineStatus::Recommendations
+        );
+        assert!(!recommendation_result.recommendations.is_empty());
         assert_eq!(second_scan_state.scanner_version, SCAN_CACHE_VERSION);
         assert!(
             second_scan_state.last_successful_scan_at >= first_scan_state.last_successful_scan_at
@@ -1004,6 +1534,48 @@ mod tests {
             version: Some("1.0".to_string()),
             platform: "macos".to_string(),
             detected_at: "2026-08-08 09:00:00".to_string(),
+        }
+    }
+
+    fn matched_detected_application(
+        discovered_application: &DiscoveredApplication,
+    ) -> DetectedApplicationRecord {
+        let mut detected_application =
+            detected_application_sync::detected_application_record_for_discovered_application(
+                discovered_application,
+                "2026-08-08 09:00:00",
+            );
+
+        detected_application.application_id = Some("macos-preview".to_string());
+        detected_application.match_method = "identifier".to_string();
+        detected_application
+    }
+
+    fn unmatched_detected_application(
+        discovered_application: &DiscoveredApplication,
+    ) -> DetectedApplicationRecord {
+        detected_application_sync::detected_application_record_for_discovered_application(
+            discovered_application,
+            "2026-08-08 09:00:00",
+        )
+    }
+
+    fn capability_evidence(
+        id: &str,
+        detected_application_id: &str,
+        capability_id: &str,
+        inference_method: &str,
+    ) -> CapabilityEvidenceRecord {
+        CapabilityEvidenceRecord {
+            id: id.to_string(),
+            detected_application_id: detected_application_id.to_string(),
+            capability_id: capability_id.to_string(),
+            source_type: "test".to_string(),
+            source_reference: "test-source".to_string(),
+            evidence_text: "test evidence".to_string(),
+            confidence: 0.9,
+            inference_method: inference_method.to_string(),
+            collected_at: "2026-08-08 09:00:00".to_string(),
         }
     }
 

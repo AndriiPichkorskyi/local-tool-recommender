@@ -329,6 +329,7 @@ impl Repository {
         Ok(records)
     }
 
+    #[cfg(test)]
     pub fn delete_detected_applications_except(
         &self,
         platform: &str,
@@ -355,6 +356,30 @@ impl Repository {
             .execute(&sql, params_from_iter(values.iter()))
     }
 
+    pub fn delete_detected_applications_for_platform_by_ids(
+        &self,
+        platform: &str,
+        detected_application_ids: &[String],
+    ) -> rusqlite::Result<usize> {
+        if detected_application_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let placeholders = std::iter::repeat_n("?", detected_application_ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "DELETE FROM detected_applications WHERE platform = ? AND id IN ({placeholders})"
+        );
+        let mut values = Vec::with_capacity(detected_application_ids.len() + 1);
+        values.push(platform.to_string());
+        values.extend(detected_application_ids.iter().cloned());
+
+        self.connection
+            .execute(&sql, params_from_iter(values.iter()))
+    }
+
+    #[cfg(test)]
     pub fn delete_collected_application_data_for_platform(
         &self,
         platform: &str,
@@ -387,6 +412,47 @@ impl Repository {
             "#,
             params![platform],
         )?;
+
+        Ok(())
+    }
+
+    pub fn delete_collected_application_data_for_detected_applications(
+        &self,
+        detected_application_ids: &[String],
+    ) -> rusqlite::Result<()> {
+        if detected_application_ids.is_empty() {
+            return Ok(());
+        }
+
+        let placeholders = std::iter::repeat_n("?", detected_application_ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            r#"
+            DELETE FROM capability_evidence
+            WHERE detected_application_id IN ({placeholders})
+            "#
+        );
+        self.connection
+            .execute(&sql, params_from_iter(detected_application_ids.iter()))?;
+
+        let sql = format!(
+            r#"
+            DELETE FROM documentation_sources
+            WHERE detected_application_id IN ({placeholders})
+            "#
+        );
+        self.connection
+            .execute(&sql, params_from_iter(detected_application_ids.iter()))?;
+
+        let sql = format!(
+            r#"
+            DELETE FROM application_metadata
+            WHERE detected_application_id IN ({placeholders})
+            "#
+        );
+        self.connection
+            .execute(&sql, params_from_iter(detected_application_ids.iter()))?;
 
         Ok(())
     }

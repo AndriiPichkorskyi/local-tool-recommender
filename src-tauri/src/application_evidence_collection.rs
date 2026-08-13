@@ -21,35 +21,81 @@ pub struct ApplicationEvidenceCollectionSummary {
     pub warnings: ScanWarningSummary,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CollectedApplicationEvidence {
+    pub detected_application_id: String,
+    pub platform: String,
+    pub evidence: LocalApplicationEvidence,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CollectedApplicationEvidenceBatch {
+    pub summary: ApplicationEvidenceCollectionSummary,
+    pub applications: Vec<CollectedApplicationEvidence>,
+}
+
+#[cfg(test)]
 pub fn collect_detected_application_evidence(
     repository: &Repository,
     applications: &[PersistedDetectedApplicationRecord],
 ) -> DatabaseResult<ApplicationEvidenceCollectionSummary> {
+    let batch = collect_local_application_evidence(applications);
     let collected_at = repository.current_timestamp()?;
+
+    persist_collected_application_evidence(repository, &collected_at, &batch.applications)?;
+
+    Ok(batch.summary)
+}
+
+pub fn collect_local_application_evidence(
+    applications: &[PersistedDetectedApplicationRecord],
+) -> CollectedApplicationEvidenceBatch {
     let mut summary = ApplicationEvidenceCollectionSummary {
         inspected_applications: applications.len(),
         ..ApplicationEvidenceCollectionSummary::default()
     };
+    let applications = applications
+        .iter()
+        .map(|application| {
+            let evidence = collect_evidence_for_application(application);
 
+            update_summary(&mut summary, &evidence);
+
+            CollectedApplicationEvidence {
+                detected_application_id: application.detected_application.id.clone(),
+                platform: application.detected_application.platform.clone(),
+                evidence,
+            }
+        })
+        .collect();
+
+    CollectedApplicationEvidenceBatch {
+        summary,
+        applications,
+    }
+}
+
+pub fn persist_collected_application_evidence(
+    repository: &Repository,
+    collected_at: &str,
+    applications: &[CollectedApplicationEvidence],
+) -> DatabaseResult<()> {
     for application in applications {
-        let evidence = collect_evidence_for_application(application);
-
-        update_summary(&mut summary, &evidence);
         persist_metadata(
             repository,
-            &application.detected_application.id,
-            &collected_at,
-            evidence.metadata,
+            &application.detected_application_id,
+            collected_at,
+            application.evidence.metadata.clone(),
         )?;
         persist_documentation_sources(
             repository,
-            &application.detected_application.id,
-            &collected_at,
-            evidence.documentation_sources,
+            &application.detected_application_id,
+            collected_at,
+            application.evidence.documentation_sources.clone(),
         )?;
     }
 
-    Ok(summary)
+    Ok(())
 }
 
 fn collect_evidence_for_application(

@@ -232,6 +232,64 @@ fn unchanged_documentation_source_is_not_reanalyzed() -> Result<(), Box<dyn Erro
 }
 
 #[test]
+fn targeted_application_analysis_reaches_new_source_despite_old_global_sources(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    insert_detected_application_with_documentation(
+        &repository,
+        "detected-old",
+        "A Old Tool",
+        "docs-old",
+        "Old Tool can recognize text in images.",
+    )?;
+    insert_detected_application_with_documentation(
+        &repository,
+        "detected-new",
+        "Z New Tool",
+        "docs-new",
+        "New Tool can recognize text in images.",
+    )?;
+    let old_extractor =
+        SequenceExtractor::with_responses(vec![FakeExtraction::Proposals(vec![proposal(
+            "Extract text from images",
+            "Recognize text contained in images.",
+            "The old source says image text can be recognized.",
+            "docs-old",
+        )])]);
+    analyze_dynamic_capabilities_for_detected_applications(
+        &repository,
+        PLATFORM,
+        &["detected-old".to_string()],
+        &old_extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(1),
+    )?;
+    let new_extractor =
+        SequenceExtractor::with_responses(vec![FakeExtraction::Proposals(vec![proposal(
+            "Extract text from images",
+            "Recognize text contained in images.",
+            "The new source says image text can be recognized.",
+            "docs-new",
+        )])]);
+
+    let summary = analyze_dynamic_capabilities_for_detected_applications(
+        &repository,
+        PLATFORM,
+        &["detected-new".to_string()],
+        &new_extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(1),
+    )?;
+
+    assert_eq!(summary.sources_considered, 1);
+    assert_eq!(summary.sources_analyzed, 1);
+    assert_eq!(summary.sources_skipped, 0);
+    assert_eq!(new_extractor.calls.get(), 1);
+
+    Ok(())
+}
+
+#[test]
 fn changed_documentation_source_is_eligible_for_reanalysis(
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let (repository, path, _guard) = repository_with_file_documentation(
