@@ -297,6 +297,18 @@ mod tests {
     }
 
     #[test]
+    fn preview_ocr_catalog_mapping_without_detected_app_is_not_returned() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        seed_initial_data(&repository)?;
+
+        let candidates = resolve_candidates(&repository, "macos", "image.ocr")?;
+
+        assert!(candidates.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
     fn detected_app_without_requested_capability_evidence_is_not_returned() -> DatabaseResult<()> {
         let repository = repository_with_capabilities(&["image.resize"])?;
         repository.upsert_detected_application(&detected_application(
@@ -306,6 +318,23 @@ mod tests {
         ))?;
 
         let candidates = resolve_candidates(&repository, "macos", "image.resize")?;
+
+        assert!(candidates.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn detected_preview_without_ocr_evidence_is_not_returned() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        seed_initial_data(&repository)?;
+        repository.upsert_detected_application(&detected_application(
+            "detected-preview",
+            "Preview",
+            Some("macos-preview"),
+        ))?;
+
+        let candidates = resolve_candidates(&repository, "macos", "image.ocr")?;
 
         assert!(candidates.is_empty());
 
@@ -626,6 +655,34 @@ mod tests {
 
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].detected_application.id, "detected-preview");
+        assert_eq!(candidates[0].strongest_evidence.inference_method, "curated");
+
+        Ok(())
+    }
+
+    #[test]
+    fn preview_ocr_candidate_uses_materialized_curated_evidence() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        seed_initial_data(&repository)?;
+        repository.upsert_detected_application(&detected_application(
+            "detected-preview",
+            "Preview",
+            Some("macos-preview"),
+        ))?;
+        let applications = repository.list_persisted_detected_applications()?;
+
+        resolve_detected_application_capabilities(&repository, &applications)?;
+
+        let candidates = resolve_candidates(&repository, "macos", "image.ocr")?;
+
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].detected_application.name, "Preview");
+        assert!(candidates[0].system_tool);
+        assert_eq!(candidates[0].strongest_evidence.capability_id, "image.ocr");
+        assert_eq!(
+            candidates[0].strongest_evidence.source_reference,
+            "application_capabilities:macos-preview:image.ocr"
+        );
         assert_eq!(candidates[0].strongest_evidence.inference_method, "curated");
 
         Ok(())

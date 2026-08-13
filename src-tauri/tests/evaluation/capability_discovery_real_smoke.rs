@@ -3,6 +3,8 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use crate::application_capability_resolution::refresh_curated_application_capability_evidence;
+use crate::candidate_resolution;
 use crate::capability_discovery::{
     analyze_dynamic_capabilities_for_platform, bounded_documentation_text,
     bounded_metadata_summary, source_content_hash, CapabilityDiscoveryResult,
@@ -21,6 +23,7 @@ use crate::device_knowledge::{
 };
 use crate::keyword_intent_engine::{IntentClassificationStatus, KEYWORD_FAST_PATH_INTENT_METHOD};
 use crate::local_ai::OllamaProvider;
+use crate::recommendation_explanation::ExplanationReasonKind;
 use crate::recommendation_pipeline::{self, RecommendationPipelineStatus};
 
 const PLATFORM: &str = "macos";
@@ -441,6 +444,217 @@ fn real_ollama_preview_help_batching_smoke() -> Result<(), Box<dyn Error + Send 
     Ok(())
 }
 
+#[ignore = "mutates the local runtime SQLite database and requires persisted macOS Preview state"]
+#[test]
+fn real_macos_preview_ocr_evidence_smoke() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let Some(database_path) = runtime_database_path() else {
+        eprintln!("real Preview OCR evidence smoke skipped: HOME is not set");
+        return Ok(());
+    };
+
+    if !database_path.exists() {
+        eprintln!(
+            "real Preview OCR evidence smoke skipped: runtime database does not exist at {}",
+            database_path.display()
+        );
+        return Ok(());
+    }
+
+    let repository = match Repository::open(&database_path) {
+        Ok(repository) => repository,
+        Err(error) => {
+            eprintln!(
+                "real Preview OCR evidence smoke skipped: could not open {} writable: {error}",
+                database_path.display()
+            );
+            return Ok(());
+        }
+    };
+    let seed_summary = seed_initial_data(&repository)?;
+    let Some(preview) = runtime_preview_application(&repository)? else {
+        eprintln!("real Preview OCR evidence smoke skipped: detected Preview was not found");
+        return Ok(());
+    };
+    let preview_id = preview.detected_application.id.clone();
+    let sources = repository.list_documentation_sources(&preview_id)?;
+    let preview_help = sources
+        .iter()
+        .find(|source| source.source_reference == "Preview.help");
+    let local_evidence_before = repository
+        .list_capability_evidence(&preview_id)?
+        .into_iter()
+        .filter(|evidence| {
+            evidence.capability_id == "image.ocr" && evidence.source_type != "curated_catalog"
+        })
+        .collect::<Vec<_>>();
+    let curated_count_before = preview_ocr_curated_evidence_count(&repository, &preview_id)?;
+
+    eprintln!(
+        "real Preview OCR evidence smoke initial: db={} seeded_mappings={} preview_id={} docs={} preview_help={} local_ocr_evidence={} curated_ocr_before={}",
+        database_path.display(),
+        seed_summary.application_capabilities_count,
+        preview_id,
+        sources.len(),
+        preview_help.is_some(),
+        local_evidence_before.len(),
+        curated_count_before
+    );
+
+    if let Some(source) = preview_help {
+        if !runtime_documentation_state_is_fresh(&repository, source)? {
+            let provider = OllamaProvider::default();
+            let status = crate::local_ai::local_model_runtime_status(&repository, &provider)?;
+
+            if !status.available || !status.ready || !status.embedding_ready {
+                eprintln!(
+                    "real Preview OCR evidence smoke skipped targeted analysis: Local AI not ready (available={}, ready={}, embedding_ready={})",
+                    status.available, status.ready, status.embedding_ready
+                );
+            } else {
+                let analysis = device_knowledge::run_local_ai_enrichment_for_detected_applications(
+                    &repository,
+                    PLATFORM,
+                    std::slice::from_ref(&preview_id),
+                    &provider,
+                    &provider,
+                    Some(8),
+                )?;
+
+                eprintln!(
+                    "real Preview OCR evidence smoke targeted analysis: considered={} analyzed={} skipped={} failed={} proposals={} evidence={} batches={} max_batch={}",
+                    analysis.sources_considered,
+                    analysis.sources_analyzed,
+                    analysis.sources_skipped,
+                    analysis.sources_failed,
+                    analysis.proposals,
+                    analysis.evidence_records,
+                    analysis.analysis_batches,
+                    analysis.max_batch_sources
+                );
+            }
+        }
+
+        let state = repository.get_documentation_analysis_state(&source.id)?;
+        eprintln!(
+            "real Preview OCR evidence smoke Preview.help state: {:?}",
+            state.as_ref().map(|state| (
+                state.status.as_str(),
+                state.extraction_model.as_str(),
+                state.embedding_model.as_str(),
+                state.proposal_count,
+                state.evidence_count
+            ))
+        );
+        assert!(
+            state
+                .as_ref()
+                .is_some_and(|state| state.status == "succeeded"),
+            "Preview.help should be successfully analyzed before relying on curated fallback"
+        );
+    } else {
+        panic!("detected Preview should have a persisted Preview.help documentation source");
+    }
+
+    let first_refresh = refresh_curated_application_capability_evidence(
+        &repository,
+        std::slice::from_ref(&preview),
+    )?;
+    let curated_count_after_first = preview_ocr_curated_evidence_count(&repository, &preview_id)?;
+    let second_refresh = refresh_curated_application_capability_evidence(
+        &repository,
+        std::slice::from_ref(&preview),
+    )?;
+    let curated_count_after_second = preview_ocr_curated_evidence_count(&repository, &preview_id)?;
+    let preview_evidence = repository.list_capability_evidence(&preview_id)?;
+    let preview_ocr_evidence = preview_evidence
+        .iter()
+        .find(|evidence| {
+            evidence.capability_id == "image.ocr"
+                && evidence.source_type == "curated_catalog"
+                && evidence.source_reference == "application_capabilities:macos-preview:image.ocr"
+                && evidence.inference_method == "curated"
+        })
+        .expect("Preview OCR curated evidence should be persisted");
+    let candidates = candidate_resolution::resolve_candidates(&repository, PLATFORM, "image.ocr")?;
+
+    eprintln!(
+        "real Preview OCR evidence smoke evidence: first_refresh_records={} second_refresh_records={} curated_after_first={} curated_after_second={} evidence_confidence={:.2}",
+        first_refresh.curated_records,
+        second_refresh.curated_records,
+        curated_count_after_first,
+        curated_count_after_second,
+        preview_ocr_evidence.confidence
+    );
+    eprintln!(
+        "real Preview OCR evidence smoke candidates: {}",
+        candidates
+            .iter()
+            .map(|candidate| format!(
+                "{} via {} {:.2}",
+                candidate.detected_application.name,
+                candidate.strongest_evidence.inference_method,
+                candidate.strongest_evidence.confidence
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+
+    assert!(curated_count_after_first >= 1);
+    assert_eq!(curated_count_after_first, curated_count_after_second);
+    assert_eq!(preview_ocr_evidence.confidence, 0.85);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].detected_application.name, "Preview");
+
+    for query in [
+        "extract text from image",
+        "copy text from a photo",
+        "витягнути текст із зображення",
+        "скопіювати текст з фото",
+    ] {
+        let result =
+            recommendation_pipeline::get_recommendations_for_query(&repository, PLATFORM, query)?;
+        let recommendation = result
+            .recommendations
+            .first()
+            .expect("Preview OCR query should return a recommendation");
+
+        eprintln!(
+            "real Preview OCR evidence smoke query='{query}' normalized='{}' method={} status={:?} candidate={} score={:.2} reasons={}",
+            result.normalized_query,
+            result.intent.method,
+            result.status,
+            recommendation.candidate.detected_application.name,
+            recommendation.ranking_score,
+            recommendation
+                .explanation
+                .reasons
+                .iter()
+                .map(|reason| format!("{:?}:{}", reason.kind, reason.text))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        );
+
+        assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
+        assert_eq!(result.intent.capability_id.as_deref(), Some("image.ocr"));
+        assert_eq!(
+            recommendation.candidate.detected_application.name,
+            "Preview"
+        );
+        assert!(recommendation
+            .explanation
+            .reasons
+            .iter()
+            .any(|reason| reason.kind == ExplanationReasonKind::CapabilityEvidence));
+        assert!(recommendation
+            .explanation
+            .reasons
+            .iter()
+            .any(|reason| reason.kind == ExplanationReasonKind::EvidenceSource));
+    }
+
+    Ok(())
+}
+
 struct PreviewBatchingSmokeFixture {
     preview_source_id: String,
     sources_before_preview: usize,
@@ -774,6 +988,59 @@ fn runtime_source_priority(source: &DocumentationSourceRecord, text_preview: &st
     }
 
     4
+}
+
+fn runtime_preview_application(
+    repository: &Repository,
+) -> Result<Option<PersistedDetectedApplicationRecord>, Box<dyn Error + Send + Sync>> {
+    Ok(repository
+        .list_persisted_detected_applications_for_platform(PLATFORM)?
+        .into_iter()
+        .find(|application| {
+            application.detected_application.identifier.as_deref() == Some("com.apple.Preview")
+                || application
+                    .catalog_application
+                    .as_ref()
+                    .is_some_and(|catalog| catalog.id == "macos-preview")
+                || application.detected_application.name == "Preview"
+        }))
+}
+
+fn runtime_documentation_state_is_fresh(
+    repository: &Repository,
+    source: &DocumentationSourceRecord,
+) -> Result<bool, Box<dyn Error + Send + Sync>> {
+    let Some(state) = repository.get_documentation_analysis_state(&source.id)? else {
+        return Ok(false);
+    };
+    let metadata_summary = bounded_metadata_summary(
+        repository,
+        &source.detected_application_id,
+        MAX_METADATA_CHARS,
+    )?;
+    let bounded_text = bounded_documentation_text(source, MAX_SOURCE_CHARS);
+    let content_hash = source_content_hash(source, &bounded_text, &metadata_summary);
+
+    Ok(state.status == "succeeded"
+        && state.source_content_hash == content_hash
+        && state.extraction_model == CAPABILITY_EXTRACTION_MODEL_ID
+        && state.embedding_model == CAPABILITY_EMBEDDING_MODEL_ID)
+}
+
+fn preview_ocr_curated_evidence_count(
+    repository: &Repository,
+    preview_id: &str,
+) -> Result<usize, Box<dyn Error + Send + Sync>> {
+    Ok(repository
+        .list_capability_evidence(preview_id)?
+        .iter()
+        .filter(|evidence| {
+            evidence.capability_id == "image.ocr"
+                && evidence.source_type == "curated_catalog"
+                && evidence.source_reference == "application_capabilities:macos-preview:image.ocr"
+                && evidence.inference_method == "curated"
+        })
+        .count())
 }
 
 fn runtime_database_path() -> Option<PathBuf> {

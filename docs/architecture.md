@@ -610,7 +610,10 @@ Implemented reconciliation rules:
 - Unchanged applications reuse persisted metadata, documentation, evidence,
   embeddings, and successful analysis state while still valid. The scanner may
   run, but unchanged applications are not upserted merely to refresh
-  `detected_at`.
+  `detected_at`. A lightweight curated-catalog evidence refresh may still run
+  for unchanged applications so newly seeded catalog mappings become persisted
+  `capability_evidence` without recollecting metadata, rereading local
+  documentation, or invoking Local AI.
 - New applications are persisted, collected, analyzed where required, and
   indexed through the existing Device Knowledge pipeline.
 - Updated applications recollect only affected metadata/documentation and
@@ -833,6 +836,10 @@ evidence, but it should not become the source of truth.
 Current implementation:
 
 - Curated application-capability mappings exist in `application_capabilities`.
+- Preview has curated `image.ocr` support based on official Apple Preview
+  documentation for Live Text in photos and text recognition in image-based
+  PDFs. This remains catalog evidence only until the detected local Preview row
+  is materialized into `capability_evidence`.
 - `capability_evidence` exists for evidence tied to a concrete detected
   application and an existing capability.
 - The `capabilities` table now stores seeded and discovered canonical
@@ -1852,7 +1859,7 @@ Current seed data:
 
 - 12 capabilities.
 - 20 curated applications.
-- 30 application-capability mappings.
+- 31 application-capability mappings.
 - 24 capability examples: 12 English and 12 Ukrainian.
 - 12 short application instructions.
 - 0 seeded detected applications.

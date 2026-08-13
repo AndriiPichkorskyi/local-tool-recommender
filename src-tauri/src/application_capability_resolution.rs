@@ -159,6 +159,36 @@ pub fn resolve_detected_application_capabilities(
     Ok(summary)
 }
 
+pub(crate) fn refresh_curated_application_capability_evidence(
+    repository: &Repository,
+    applications: &[PersistedDetectedApplicationRecord],
+) -> DatabaseResult<CapabilityResolutionSummary> {
+    let known_capabilities = repository
+        .list_capabilities()?
+        .into_iter()
+        .map(|capability| capability.id)
+        .collect::<HashSet<_>>();
+    let collected_at = repository.current_timestamp()?;
+    let mut summary = CapabilityResolutionSummary {
+        detected_applications_considered: applications.len(),
+        ..CapabilityResolutionSummary::default()
+    };
+
+    for application in applications {
+        let curated_count =
+            persist_curated_evidence(repository, application, &known_capabilities, &collected_at)?;
+
+        if curated_count > 0 {
+            summary.applications_with_evidence += 1;
+        }
+
+        summary.evidence_records += curated_count;
+        summary.curated_records += curated_count;
+    }
+
+    Ok(summary)
+}
+
 fn persist_curated_evidence(
     repository: &Repository,
     application: &PersistedDetectedApplicationRecord,
@@ -561,6 +591,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use crate::database::models::{ApplicationRecord, CapabilityRecord, DetectedApplicationRecord};
+    use crate::database::seed_initial_data;
 
     use super::*;
 
@@ -590,6 +621,36 @@ mod tests {
         assert_eq!(evidence[0].source_type, "curated_catalog");
         assert_eq!(evidence[0].inference_method, "curated");
         assert_eq!(evidence[0].confidence, 0.75);
+
+        Ok(())
+    }
+
+    #[test]
+    fn seeded_preview_ocr_mapping_materializes_curated_evidence() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        seed_initial_data(&repository)?;
+        repository.upsert_detected_application(&detected_application(
+            "detected-preview",
+            "Preview",
+            Some("macos-preview"),
+        ))?;
+        let applications = repository.list_persisted_detected_applications()?;
+
+        let summary = resolve_detected_application_capabilities(&repository, &applications)?;
+        let evidence = repository.list_capability_evidence("detected-preview")?;
+        let preview_ocr = evidence
+            .iter()
+            .find(|record| record.capability_id == "image.ocr")
+            .expect("Preview OCR catalog mapping should be materialized as evidence");
+
+        assert_eq!(summary.curated_records, 5);
+        assert_eq!(preview_ocr.source_type, "curated_catalog");
+        assert_eq!(
+            preview_ocr.source_reference,
+            "application_capabilities:macos-preview:image.ocr"
+        );
+        assert_eq!(preview_ocr.inference_method, "curated");
+        assert_eq!(preview_ocr.confidence, 0.85);
 
         Ok(())
     }

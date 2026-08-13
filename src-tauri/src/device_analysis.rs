@@ -344,10 +344,15 @@ fn run_device_analysis_pipeline(
         &repository.current_timestamp()?,
         &safe_collected_application_evidence(&evidence_batch, &safe_changed_application_ids),
     )?;
-    let capability_resolution_summary =
+    let changed_capability_resolution_summary =
         application_capability_resolution::resolve_detected_application_capabilities(
             repository,
             &safe_changed_applications,
+        )?;
+    let unchanged_curated_refresh_summary =
+        application_capability_resolution::refresh_curated_application_capability_evidence(
+            repository,
+            &plan.unchanged,
         )?;
     let scan_completed_at = repository.current_timestamp()?;
 
@@ -386,11 +391,16 @@ fn run_device_analysis_pipeline(
         );
         eprintln!(
             "[device-analysis] resolved capability evidence for {} applications ({} records: curated={}, metadata_rule={}, documentation_rule={})",
-            capability_resolution_summary.detected_applications_considered,
-            capability_resolution_summary.evidence_records,
-            capability_resolution_summary.curated_records,
-            capability_resolution_summary.metadata_rule_records,
-            capability_resolution_summary.documentation_rule_records
+            changed_capability_resolution_summary.detected_applications_considered,
+            changed_capability_resolution_summary.evidence_records,
+            changed_capability_resolution_summary.curated_records,
+            changed_capability_resolution_summary.metadata_rule_records,
+            changed_capability_resolution_summary.documentation_rule_records
+        );
+        eprintln!(
+            "[device-analysis] refreshed curated evidence for {} unchanged applications ({} records)",
+            unchanged_curated_refresh_summary.detected_applications_considered,
+            unchanged_curated_refresh_summary.curated_records
         );
         eprintln!(
             "[device-analysis] scan warnings: {} total ({} inaccessible locations, {} skipped entries, {} malformed entries, {} unavailable metadata, {} stale paths)",
@@ -956,6 +966,70 @@ mod tests {
         assert_eq!(adapter.call_count(), 1);
         assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
         assert!(!scheduled.get());
+
+        Ok(())
+    }
+
+    #[test]
+    fn unchanged_application_materializes_new_curated_catalog_evidence() -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        repository.upsert_capability(&CapabilityRecord {
+            id: "image.ocr".to_string(),
+            name: "Extract text from image".to_string(),
+            description: "Recognize readable text from an image file.".to_string(),
+        })?;
+        let discovered_preview = discovered_application(
+            "Preview",
+            Some("com.apple.Preview"),
+            "/Applications/Preview.app",
+        );
+        let adapter = FakePlatformAdapter::new(vec![discovered_preview.clone()]);
+        let detected_preview = matched_detected_application(&discovered_preview);
+        let preview_id = detected_preview.id.clone();
+        repository.upsert_detected_application(&detected_preview)?;
+        repository.upsert_scan_state(&scan_state(
+            "macos",
+            &repository.current_timestamp()?,
+            SCAN_CACHE_VERSION,
+        ))?;
+
+        assert!(
+            candidate_resolution::resolve_candidates(&repository, "macos", "image.ocr")
+                .expect("seeded capability should resolve")
+                .is_empty()
+        );
+
+        repository.upsert_application_capability(&ApplicationCapabilityRecord {
+            application_id: "macos-preview".to_string(),
+            capability_id: "image.ocr".to_string(),
+            confidence: 0.85,
+        })?;
+
+        let diagnostics = ensure_device_analysis(&repository, &adapter)?;
+        let preview_evidence = repository.list_capability_evidence(&preview_id)?;
+
+        assert_eq!(
+            diagnostics
+                .inventory_reconciliation
+                .as_ref()
+                .map(|reconciliation| reconciliation.unchanged_count),
+            Some(1)
+        );
+        assert_eq!(repository.count_application_metadata()?, 0);
+        assert_eq!(repository.count_documentation_sources()?, 0);
+        assert!(preview_evidence.iter().any(|evidence| {
+            evidence.capability_id == "image.ocr"
+                && evidence.source_type == "curated_catalog"
+                && evidence.source_reference == "application_capabilities:macos-preview:image.ocr"
+                && evidence.inference_method == "curated"
+                && evidence.confidence == 0.85
+        }));
+        assert_eq!(
+            candidate_resolution::resolve_candidates(&repository, "macos", "image.ocr")
+                .expect("seeded capability should resolve")
+                .len(),
+            1
+        );
 
         Ok(())
     }

@@ -335,6 +335,11 @@ const MAPPINGS: &[MappingSeed] = &[
     },
     MappingSeed {
         application_id: "macos-preview",
+        capability_id: "image.ocr",
+        confidence: 0.85,
+    },
+    MappingSeed {
+        application_id: "macos-preview",
         capability_id: "image.resize",
         confidence: 0.75,
     },
@@ -766,7 +771,7 @@ mod tests {
         assert_eq!(first_seed, second_seed);
         assert_eq!(first_seed.capabilities_count, 12);
         assert_eq!(first_seed.applications_count, 20);
-        assert_eq!(first_seed.application_capabilities_count, 30);
+        assert_eq!(first_seed.application_capabilities_count, 31);
         assert_eq!(first_seed.capability_examples_count, 24);
         assert_eq!(first_seed.application_instructions_count, 12);
         assert_eq!(first_seed.english_examples_count, 12);
@@ -783,6 +788,14 @@ mod tests {
             .expect("macOS Preview should be seeded");
 
         assert_eq!(preview.identifier.as_deref(), Some("com.apple.Preview"));
+        let preview_mappings =
+            repository.list_application_capabilities_for_application("macos-preview")?;
+        let preview_ocr_mapping = preview_mappings
+            .iter()
+            .find(|mapping| mapping.capability_id == "image.ocr")
+            .expect("Preview should be mapped to OCR through the curated catalog");
+
+        assert_eq!(preview_ocr_mapping.confidence, 0.85);
 
         Ok(())
     }

@@ -302,6 +302,7 @@ mod tests {
 
     use serde::Deserialize;
 
+    use crate::application_capability_resolution::resolve_detected_application_capabilities;
     use crate::capability_discovery::{
         CapabilityDiscoveryError, CapabilityDiscoveryResult, CapabilityEmbeddingBatch,
         CapabilityEmbeddingProvider, CapabilityEmbeddingRequest, SemanticShortlistResolverProvider,
@@ -674,6 +675,77 @@ mod tests {
             .reasons
             .iter()
             .any(|reason| reason.kind == ExplanationReasonKind::CapabilityEvidence));
+
+        Ok(())
+    }
+
+    #[test]
+    fn preview_ocr_queries_return_evidence_backed_recommendations() -> DatabaseResult<()> {
+        let repository = seeded_repository_with_preview_ocr_candidate()?;
+
+        for (query, expected_language) in [
+            ("extract text from image", QueryLanguage::English),
+            ("copy text from a photo", QueryLanguage::English),
+            ("витягнути текст із зображення", QueryLanguage::Ukrainian),
+            ("скопіювати текст з фото", QueryLanguage::Ukrainian),
+        ] {
+            let result = run_pipeline(&repository, query)?;
+
+            assert_eq!(
+                result.status,
+                RecommendationPipelineStatus::Recommendations,
+                "{query}"
+            );
+            assert_eq!(result.language, expected_language, "{query}");
+            assert_eq!(
+                result.intent.method, KEYWORD_FAST_PATH_INTENT_METHOD,
+                "{query}"
+            );
+            assert_eq!(result.intent.capability_id.as_deref(), Some("image.ocr"));
+            assert_eq!(result.candidate_count, 1);
+
+            let recommendation = result
+                .recommendations
+                .first()
+                .expect("Preview should be recommended for OCR");
+
+            assert_eq!(
+                recommendation.candidate.detected_application.name,
+                "Preview"
+            );
+            assert_eq!(
+                recommendation
+                    .candidate
+                    .catalog_application
+                    .as_ref()
+                    .map(|application| application.id.as_str()),
+                Some("macos-preview")
+            );
+            assert_eq!(
+                recommendation.candidate.strongest_evidence.source_reference,
+                "application_capabilities:macos-preview:image.ocr"
+            );
+            assert_eq!(
+                recommendation.candidate.strongest_evidence.inference_method,
+                "curated"
+            );
+            assert_eq!(recommendation.ranking_score, 84.5);
+            assert!(recommendation
+                .explanation
+                .reasons
+                .iter()
+                .any(|reason| reason.kind == ExplanationReasonKind::CapabilityEvidence));
+            assert!(recommendation
+                .explanation
+                .reasons
+                .iter()
+                .any(|reason| reason.kind == ExplanationReasonKind::EvidenceSource));
+            assert!(recommendation
+                .explanation
+                .reasons
+                .iter()
+                .any(|reason| reason.kind == ExplanationReasonKind::SystemTool));
+        }
 
         Ok(())
     }
@@ -1257,6 +1329,21 @@ mod tests {
             capability_id,
             confidence,
         ))?;
+
+        Ok(repository)
+    }
+
+    fn seeded_repository_with_preview_ocr_candidate() -> DatabaseResult<Repository> {
+        let repository = seeded_repository()?;
+
+        repository.upsert_detected_application(&detected_application(
+            "detected-preview",
+            "Preview",
+            Some("macos-preview"),
+        ))?;
+        let applications = repository.list_persisted_detected_applications()?;
+
+        resolve_detected_application_capabilities(&repository, &applications)?;
 
         Ok(repository)
     }
