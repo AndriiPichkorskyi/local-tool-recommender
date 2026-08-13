@@ -13,9 +13,14 @@ mod util;
 #[cfg(test)]
 mod tests;
 
-pub use analysis::{
+#[cfg(test)]
+pub(crate) use analysis::{
     analyze_dynamic_capabilities_for_detected_applications,
     analyze_dynamic_capabilities_for_platform,
+};
+pub(crate) use analysis::{
+    analyze_dynamic_capabilities_for_detected_applications_with_control,
+    analyze_dynamic_capabilities_for_platform_with_control,
 };
 pub(crate) use constants::CAPABILITY_EXTRACTION_MODEL_ID;
 pub use constants::{
@@ -37,6 +42,7 @@ pub(crate) use semantic_retrieval::{
     classify_intent_with_semantic_retrieval, classify_intent_with_semantic_retrieval_trace,
     semantic_intent_thresholds, semantic_retrieve,
 };
+pub(crate) use types::CapabilityAnalysisControl;
 pub use types::{
     CapabilityAnalysisSummary, CapabilityEmbeddingProvider, CapabilityExtractionProvider,
     SemanticShortlistResolverProvider,

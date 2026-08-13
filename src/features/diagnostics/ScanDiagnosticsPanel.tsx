@@ -21,6 +21,7 @@ type ScanDiagnosticsPanelProps = {
   onAnalyzeDocs: () => void;
   onRescan: () => void;
   onRetry: () => void;
+  onStopAnalysis: () => void;
   status: DiagnosticsStatus;
 };
 
@@ -34,6 +35,7 @@ export default function ScanDiagnosticsPanel({
   onAnalyzeDocs,
   onRescan,
   onRetry,
+  onStopAnalysis,
   status,
 }: ScanDiagnosticsPanelProps) {
   const [filterQuery, setFilterQuery] = useState("");
@@ -49,6 +51,10 @@ export default function ScanDiagnosticsPanel({
   );
   const isRescanning = status === "rescanning";
   const isAnalyzing = status === "analyzing";
+  const isKnowledgeActive =
+    diagnostics?.deviceKnowledge.enrichmentStatus === "scheduled" ||
+    diagnostics?.deviceKnowledge.enrichmentStatus === "running";
+  const isKnowledgeCancelled = diagnostics?.deviceKnowledge.enrichmentStatus === "cancelled";
 
   if (status === "loading") {
     return (
@@ -111,7 +117,7 @@ export default function ScanDiagnosticsPanel({
         </div>
         <div className="scan-diagnostics__header-actions">
           <Button
-            disabled={isAnalyzing}
+            disabled={isAnalyzing || isKnowledgeActive}
             isLoading={isRescanning}
             onClick={onRescan}
             size="small"
@@ -119,14 +125,19 @@ export default function ScanDiagnosticsPanel({
           >
             Rescan
           </Button>
+          {isAnalyzing || isKnowledgeActive ? (
+            <Button onClick={onStopAnalysis} size="small" variant="danger">
+              Stop
+            </Button>
+          ) : null}
           <Button
-            disabled={isRescanning}
+            disabled={isRescanning || isKnowledgeActive}
             isLoading={isAnalyzing}
             onClick={onAnalyzeDocs}
             size="small"
             variant="secondary"
           >
-            Analyze docs
+            {isKnowledgeCancelled ? "Continue analysis" : "Analyze docs"}
           </Button>
         </div>
       </header>

@@ -150,7 +150,8 @@ export type CapabilityCatalogDiagnostic = {
 
 export type DeviceKnowledgeCompleteness = "ready" | "indexing" | "partial";
 
-export type LocalAiEnrichmentStatus = "scheduled" | "running" | "ready" | "degraded" | "failed";
+export type LocalAiEnrichmentStatus =
+  "scheduled" | "running" | "ready" | "degraded" | "failed" | "cancelled";
 
 export type DeviceKnowledgeDiagnostic = {
   completeness: DeviceKnowledgeCompleteness;
@@ -187,6 +188,7 @@ export type CapabilityAnalysisSummary = {
   analysisBatches: number;
   capabilitiesCreated: number;
   capabilitiesReused: number;
+  cancelled: boolean;
   embeddingModel: string;
   embeddingsWritten: number;
   errors: string[];

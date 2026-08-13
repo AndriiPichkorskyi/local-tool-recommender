@@ -162,7 +162,9 @@ export default function CommandPalette() {
       </form>
 
       <DeviceKnowledgeStatusBar
+        onContinueAnalysis={deviceAnalysis.analyzeDocs}
         onSetupLocalAi={focusLocalAiSetup}
+        onStopAnalysis={deviceAnalysis.stopAnalysis}
         presentation={deviceAnalysis.productPresentation}
       />
 
@@ -179,6 +181,7 @@ export default function CommandPalette() {
         onAnalyzeDocs={deviceAnalysis.analyzeDocs}
         onRescan={deviceAnalysis.rescan}
         onRetry={deviceAnalysis.load}
+        onStopAnalysis={deviceAnalysis.stopAnalysis}
         status={deviceAnalysis.status}
       />
     </section>

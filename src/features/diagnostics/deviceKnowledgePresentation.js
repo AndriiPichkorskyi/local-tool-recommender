@@ -13,6 +13,8 @@
  * @property {boolean} isBusy
  * @property {boolean} shouldPoll
  * @property {boolean} showLocalAiSetup
+ * @property {boolean} showStopAnalysis
+ * @property {boolean} showContinueAnalysis
  */
 
 /**
@@ -20,9 +22,7 @@
  */
 export function deviceKnowledgeStatusPresentation(deviceKnowledge) {
   const summary = deviceKnowledge.lastSummary;
-  const detail = summary
-    ? `Sources ${summary.sourcesConsidered}: analyzed ${summary.sourcesAnalyzed}, reused ${summary.sourcesSkipped}, failed ${summary.sourcesFailed}, evidence ${summary.evidenceRecords}.`
-    : null;
+  const detail = analysisSummaryDetail(summary);
 
   if (deviceKnowledge.enrichmentStatus === "scheduled") {
     return {
@@ -51,6 +51,18 @@ export function deviceKnowledgeStatusPresentation(deviceKnowledge) {
         "Local AI enrichment is unavailable; keyword-supported tasks remain usable.",
       detail,
       label: "Partial",
+      shouldPoll: false,
+      tone: "partial",
+    };
+  }
+
+  if (deviceKnowledge.enrichmentStatus === "cancelled") {
+    return {
+      description:
+        deviceKnowledge.reason ??
+        "Analysis was stopped; completed Device Knowledge remains usable.",
+      detail: stoppedAnalysisDetail(summary) ?? detail,
+      label: "Stopped",
       shouldPoll: false,
       tone: "partial",
     };
@@ -103,6 +115,8 @@ export function productDeviceKnowledgeStatusPresentation({
       isBusy: true,
       shouldPoll: isLoading,
       showLocalAiSetup: false,
+      showStopAnalysis: false,
+      showContinueAnalysis: false,
     };
   }
 
@@ -110,8 +124,11 @@ export function productDeviceKnowledgeStatusPresentation({
     return productErrorPresentation();
   }
 
-  if (activityStatus === "analyzing") {
-    return analyzingDocumentationPresentation();
+  if (
+    activityStatus === "analyzing" &&
+    diagnostics.deviceKnowledge.enrichmentStatus !== "cancelled"
+  ) {
+    return analyzingDocumentationPresentation(diagnostics.deviceKnowledge);
   }
 
   if (
@@ -127,6 +144,8 @@ export function productDeviceKnowledgeStatusPresentation({
       isBusy: true,
       shouldPoll: true,
       showLocalAiSetup: false,
+      showStopAnalysis: false,
+      showContinueAnalysis: false,
     };
   }
 
@@ -144,6 +163,8 @@ export function productDeviceKnowledgeStatusPresentation({
       isBusy: true,
       shouldPoll: true,
       showLocalAiSetup: false,
+      showStopAnalysis: false,
+      showContinueAnalysis: false,
     };
   }
 
@@ -157,6 +178,8 @@ export function productDeviceKnowledgeStatusPresentation({
       isBusy: true,
       shouldPoll: true,
       showLocalAiSetup: false,
+      showStopAnalysis: false,
+      showContinueAnalysis: false,
     };
   }
 
@@ -164,7 +187,24 @@ export function productDeviceKnowledgeStatusPresentation({
     diagnostics.deviceKnowledge.enrichmentStatus === "scheduled" ||
     diagnostics.deviceKnowledge.enrichmentStatus === "running"
   ) {
-    return analyzingDocumentationPresentation();
+    return analyzingDocumentationPresentation(diagnostics.deviceKnowledge);
+  }
+
+  if (diagnostics.deviceKnowledge.enrichmentStatus === "cancelled") {
+    return {
+      state: "partial",
+      title: "Device Knowledge partially ready",
+      message: "Analysis was stopped.",
+      detail:
+        stoppedAnalysisDetail(diagnostics.deviceKnowledge.lastSummary) ??
+        "Completed local knowledge remains usable.",
+      tone: "partial",
+      isBusy: false,
+      shouldPoll: false,
+      showLocalAiSetup: false,
+      showStopAnalysis: false,
+      showContinueAnalysis: true,
+    };
   }
 
   if (diagnostics.deviceKnowledge.enrichmentStatus === "failed") {
@@ -184,6 +224,8 @@ export function productDeviceKnowledgeStatusPresentation({
       isBusy: false,
       shouldPoll: false,
       showLocalAiSetup: true,
+      showStopAnalysis: false,
+      showContinueAnalysis: false,
     };
   }
 
@@ -200,6 +242,8 @@ export function productDeviceKnowledgeStatusPresentation({
       isBusy: false,
       shouldPoll: false,
       showLocalAiSetup: false,
+      showStopAnalysis: false,
+      showContinueAnalysis: false,
     };
   }
 
@@ -212,22 +256,32 @@ export function productDeviceKnowledgeStatusPresentation({
     isBusy: false,
     shouldPoll: false,
     showLocalAiSetup: false,
+    showStopAnalysis: false,
+    showContinueAnalysis: false,
   };
 }
 
 /**
+ * @param {DeviceKnowledgeDiagnostic} deviceKnowledge
  * @returns {ProductDeviceKnowledgePresentation}
  */
-function analyzingDocumentationPresentation() {
+function analyzingDocumentationPresentation(deviceKnowledge) {
   return {
     state: "analyzingDocumentation",
     title: "Basic recommendations are ready",
-    message: "Local AI is analyzing documentation in the background.",
-    detail: "Search remains usable; capability coverage improves as analysis finishes.",
+    message:
+      deviceKnowledge?.reason === "Stopping Local AI documentation analysis."
+        ? "Stopping Local AI documentation analysis."
+        : "Local AI is analyzing documentation in the background.",
+    detail:
+      analysisProgressDetail(deviceKnowledge?.lastSummary) ??
+      "Search remains usable; capability coverage improves as analysis finishes.",
     tone: "busy",
     isBusy: true,
     shouldPoll: true,
     showLocalAiSetup: false,
+    showStopAnalysis: true,
+    showContinueAnalysis: false,
   };
 }
 
@@ -244,7 +298,49 @@ function productErrorPresentation() {
     isBusy: false,
     shouldPoll: false,
     showLocalAiSetup: false,
+    showStopAnalysis: false,
+    showContinueAnalysis: false,
   };
+}
+
+/**
+ * @param {import("../../types/ipc").CapabilityAnalysisSummary | null | undefined} summary
+ */
+function analysisSummaryDetail(summary) {
+  if (!summary) {
+    return null;
+  }
+
+  return `Sources ${summary.sourcesConsidered}: analyzed ${summary.sourcesAnalyzed}, reused ${summary.sourcesSkipped}, failed ${summary.sourcesFailed}, evidence ${summary.evidenceRecords}.`;
+}
+
+/**
+ * @param {import("../../types/ipc").CapabilityAnalysisSummary | null | undefined} summary
+ */
+function analysisProgressDetail(summary) {
+  if (!summary || summary.sourcesConsidered === 0) {
+    return null;
+  }
+
+  return `Analyzing application capabilities - ${completedSourceCount(summary)} / ${summary.sourcesConsidered} sources.`;
+}
+
+/**
+ * @param {import("../../types/ipc").CapabilityAnalysisSummary | null | undefined} summary
+ */
+function stoppedAnalysisDetail(summary) {
+  if (!summary || summary.sourcesConsidered === 0) {
+    return null;
+  }
+
+  return `Analysis stopped after ${completedSourceCount(summary)} / ${summary.sourcesConsidered} sources.`;
+}
+
+/**
+ * @param {import("../../types/ipc").CapabilityAnalysisSummary} summary
+ */
+function completedSourceCount(summary) {
+  return summary.sourcesAnalyzed + summary.sourcesSkipped + summary.sourcesFailed;
 }
 
 /**

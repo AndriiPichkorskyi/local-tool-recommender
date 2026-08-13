@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
 use serde::Serialize;
 
 use crate::database::models::{DetectedApplicationRecord, DocumentationSourceRecord};
 use crate::keyword_intent_engine::IntentClassification;
+use crate::local_ai::LocalAiCancellationCheck;
 use crate::local_ai::LocalModelGenerationMetrics;
 use crate::query_normalization::NormalizedQuery;
 
@@ -99,6 +102,7 @@ pub struct CapabilityAnalysisSummary {
     pub sources_analyzed: usize,
     pub sources_skipped: usize,
     pub sources_failed: usize,
+    pub cancelled: bool,
     pub analysis_batches: usize,
     pub max_batch_sources: usize,
     pub proposals: usize,
@@ -109,6 +113,45 @@ pub struct CapabilityAnalysisSummary {
     pub extraction_model: String,
     pub embedding_model: String,
     pub errors: Vec<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CapabilityAnalysisControl {
+    should_cancel: LocalAiCancellationCheck,
+    on_progress: Arc<dyn Fn(&CapabilityAnalysisSummary) + Send + Sync>,
+}
+
+impl CapabilityAnalysisControl {
+    pub(crate) fn new(
+        should_cancel: LocalAiCancellationCheck,
+        on_progress: Arc<dyn Fn(&CapabilityAnalysisSummary) + Send + Sync>,
+    ) -> Self {
+        Self {
+            should_cancel,
+            on_progress,
+        }
+    }
+
+    pub(crate) fn should_cancel(&self) -> bool {
+        (self.should_cancel)()
+    }
+
+    pub(crate) fn cancellation_check(&self) -> LocalAiCancellationCheck {
+        Arc::clone(&self.should_cancel)
+    }
+
+    pub(crate) fn report_progress(&self, summary: &CapabilityAnalysisSummary) {
+        (self.on_progress)(summary);
+    }
+}
+
+impl Default for CapabilityAnalysisControl {
+    fn default() -> Self {
+        Self {
+            should_cancel: Arc::new(|| false),
+            on_progress: Arc::new(|_| {}),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]

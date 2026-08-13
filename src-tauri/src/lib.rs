@@ -84,7 +84,8 @@ pub fn run() {
             commands::select_local_intent_model,
             commands::pull_local_intent_model,
             commands::pull_local_embedding_model,
-            commands::analyze_dynamic_capabilities
+            commands::analyze_dynamic_capabilities,
+            commands::stop_local_ai_enrichment
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

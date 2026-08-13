@@ -1,6 +1,8 @@
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -18,8 +20,17 @@ const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const EMBEDDING_TIMEOUT: Duration = Duration::from_secs(60);
 const PULL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+const INFERENCE_GATE_CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 pub type LocalModelProviderResult<T> = Result<T, LocalModelProviderError>;
+pub(crate) type LocalAiCancellationCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+static LOCAL_AI_INFERENCE_GATE: OnceLock<LocalAiInferenceGate> = OnceLock::new();
+
+thread_local! {
+    static LOCAL_AI_INFERENCE_PERMIT_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static LOCAL_AI_CANCELLATION_CHECK: RefCell<Option<LocalAiCancellationCheck>> = RefCell::new(None);
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +149,9 @@ pub enum LocalModelProviderError {
     ModelMissing {
         model_id: String,
     },
+    Cancelled {
+        operation: String,
+    },
 }
 
 impl fmt::Display for LocalModelProviderError {
@@ -179,11 +193,212 @@ impl fmt::Display for LocalModelProviderError {
             Self::ModelMissing { model_id } => {
                 write!(formatter, "model '{model_id}' is not installed in Ollama")
             }
+            Self::Cancelled { operation } => {
+                write!(
+                    formatter,
+                    "local model request was cancelled before {operation}"
+                )
+            }
         }
     }
 }
 
 impl Error for LocalModelProviderError {}
+
+struct LocalAiInferenceGate {
+    state: Mutex<LocalAiInferenceGateState>,
+    available: Condvar,
+}
+
+impl Default for LocalAiInferenceGate {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(LocalAiInferenceGateState::default()),
+            available: Condvar::new(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct LocalAiInferenceGateState {
+    in_use: bool,
+    active_requests: usize,
+    max_observed_concurrency: usize,
+}
+
+struct LocalAiInferencePermit {
+    gate: &'static LocalAiInferenceGate,
+    reentrant: bool,
+}
+
+impl Drop for LocalAiInferencePermit {
+    fn drop(&mut self) {
+        LOCAL_AI_INFERENCE_PERMIT_DEPTH.with(|depth| {
+            depth.set(depth.get().saturating_sub(1));
+        });
+
+        if self.reentrant {
+            return;
+        }
+
+        if let Ok(mut state) = self.gate.state.lock() {
+            state.active_requests = state.active_requests.saturating_sub(1);
+            state.in_use = false;
+            self.gate.available.notify_one();
+        }
+    }
+}
+
+struct LocalAiCancellationScope {
+    previous: Option<LocalAiCancellationCheck>,
+}
+
+impl LocalAiCancellationScope {
+    fn push(cancellation_check: LocalAiCancellationCheck) -> Self {
+        let previous = LOCAL_AI_CANCELLATION_CHECK.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            slot.replace(cancellation_check)
+        });
+
+        Self { previous }
+    }
+}
+
+impl Drop for LocalAiCancellationScope {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        LOCAL_AI_CANCELLATION_CHECK.with(|slot| {
+            *slot.borrow_mut() = previous;
+        });
+    }
+}
+
+pub(crate) fn with_local_ai_cancellation_check<T>(
+    cancellation_check: LocalAiCancellationCheck,
+    run: impl FnOnce() -> T,
+) -> T {
+    let _scope = LocalAiCancellationScope::push(cancellation_check);
+
+    run()
+}
+
+fn with_serialized_local_ai_inference<T>(
+    operation: &str,
+    run: impl FnOnce() -> LocalModelProviderResult<T>,
+) -> LocalModelProviderResult<T> {
+    let _permit = acquire_local_ai_inference_permit(operation)?;
+
+    run()
+}
+
+pub(crate) fn notify_local_ai_inference_gate() {
+    local_ai_inference_gate().available.notify_all();
+}
+
+fn acquire_local_ai_inference_permit(
+    operation: &str,
+) -> LocalModelProviderResult<LocalAiInferencePermit> {
+    if LOCAL_AI_INFERENCE_PERMIT_DEPTH.with(|depth| depth.get() > 0) {
+        LOCAL_AI_INFERENCE_PERMIT_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        return Ok(LocalAiInferencePermit {
+            gate: local_ai_inference_gate(),
+            reentrant: true,
+        });
+    }
+
+    let gate = local_ai_inference_gate();
+    let mut state = gate
+        .state
+        .lock()
+        .map_err(|_| gate_poisoned_error(operation))?;
+
+    while state.in_use {
+        if local_ai_cancellation_requested() {
+            return Err(LocalModelProviderError::Cancelled {
+                operation: operation.to_string(),
+            });
+        }
+
+        let (next_state, _timeout) = gate
+            .available
+            .wait_timeout(state, INFERENCE_GATE_CANCEL_CHECK_INTERVAL)
+            .map_err(|_| gate_poisoned_error(operation))?;
+        state = next_state;
+    }
+
+    if local_ai_cancellation_requested() {
+        return Err(LocalModelProviderError::Cancelled {
+            operation: operation.to_string(),
+        });
+    }
+
+    state.in_use = true;
+    state.active_requests += 1;
+    state.max_observed_concurrency = state.max_observed_concurrency.max(state.active_requests);
+    drop(state);
+
+    LOCAL_AI_INFERENCE_PERMIT_DEPTH.with(|depth| depth.set(depth.get() + 1));
+
+    Ok(LocalAiInferencePermit {
+        gate,
+        reentrant: false,
+    })
+}
+
+fn local_ai_inference_gate() -> &'static LocalAiInferenceGate {
+    LOCAL_AI_INFERENCE_GATE.get_or_init(LocalAiInferenceGate::default)
+}
+
+fn local_ai_cancellation_requested() -> bool {
+    LOCAL_AI_CANCELLATION_CHECK.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|cancellation_check| cancellation_check())
+    })
+}
+
+fn gate_poisoned_error(operation: &str) -> LocalModelProviderError {
+    LocalModelProviderError::Request {
+        operation: operation.to_string(),
+        message: "local AI inference gate is poisoned".to_string(),
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct LocalAiInferenceGateDiagnostics {
+    pub(crate) active_requests: usize,
+    pub(crate) max_observed_concurrency: usize,
+}
+
+#[cfg(test)]
+pub(crate) fn local_ai_inference_gate_diagnostics() -> LocalAiInferenceGateDiagnostics {
+    let state = local_ai_inference_gate()
+        .state
+        .lock()
+        .expect("local AI inference gate should be readable");
+
+    LocalAiInferenceGateDiagnostics {
+        active_requests: state.active_requests,
+        max_observed_concurrency: state.max_observed_concurrency,
+    }
+}
+
+#[cfg(test)]
+fn reset_local_ai_inference_gate_diagnostics() {
+    let gate = local_ai_inference_gate();
+    let mut state = gate
+        .state
+        .lock()
+        .expect("local AI inference gate should be resettable");
+
+    assert!(
+        !state.in_use,
+        "local AI inference gate cannot be reset while in use"
+    );
+    state.active_requests = 0;
+    state.max_observed_concurrency = 0;
+}
 
 #[derive(Debug, Clone)]
 pub struct OllamaProvider {
@@ -269,32 +484,34 @@ impl OllamaProvider {
         timeout: Duration,
         num_predict: u64,
     ) -> LocalModelProviderResult<LocalModelStructuredGeneration> {
-        let body = json!({
-            "model": model_id,
-            "prompt": prompt,
-            "stream": false,
-            "format": schema,
-            "options": {
-                "temperature": 0,
-                "seed": 7,
-                "num_predict": num_predict
-            },
-            "keep_alive": "5m",
-            "think": false
-        });
-        let started = Instant::now();
-        let response = self.post_json::<Value, OllamaGenerateResponse>(
-            "/api/generate",
-            &body,
-            operation,
-            timeout,
-        )?;
-        let elapsed_ms = started.elapsed().as_millis();
-        let metrics = metrics_from_generate_response(elapsed_ms, &response);
+        with_serialized_local_ai_inference(operation, || {
+            let body = json!({
+                "model": model_id,
+                "prompt": prompt,
+                "stream": false,
+                "format": schema,
+                "options": {
+                    "temperature": 0,
+                    "seed": 7,
+                    "num_predict": num_predict
+                },
+                "keep_alive": "5m",
+                "think": false
+            });
+            let started = Instant::now();
+            let response = self.post_json::<Value, OllamaGenerateResponse>(
+                "/api/generate",
+                &body,
+                operation,
+                timeout,
+            )?;
+            let elapsed_ms = started.elapsed().as_millis();
+            let metrics = metrics_from_generate_response(elapsed_ms, &response);
 
-        Ok(LocalModelStructuredGeneration {
-            response: response.response,
-            metrics: Some(metrics),
+            Ok(LocalModelStructuredGeneration {
+                response: response.response,
+                metrics: Some(metrics),
+            })
         })
     }
 
@@ -303,24 +520,26 @@ impl OllamaProvider {
         model_id: &str,
         input: &[String],
     ) -> LocalModelProviderResult<LocalEmbeddingResponse> {
-        let body = json!({
-            "model": model_id,
-            "input": input,
-            "keep_alive": "5m"
-        });
-        let started = Instant::now();
-        let response = self.post_json::<Value, OllamaEmbedResponse>(
-            "/api/embed",
-            &body,
-            "embed",
-            EMBEDDING_TIMEOUT,
-        )?;
-        let elapsed_ms = started.elapsed().as_millis();
+        with_serialized_local_ai_inference("embed", || {
+            let body = json!({
+                "model": model_id,
+                "input": input,
+                "keep_alive": "5m"
+            });
+            let started = Instant::now();
+            let response = self.post_json::<Value, OllamaEmbedResponse>(
+                "/api/embed",
+                &body,
+                "embed",
+                EMBEDDING_TIMEOUT,
+            )?;
+            let elapsed_ms = started.elapsed().as_millis();
 
-        Ok(LocalEmbeddingResponse {
-            model_version: response.model.unwrap_or_else(|| model_id.to_string()),
-            embeddings: response.embeddings,
-            elapsed_ms,
+            Ok(LocalEmbeddingResponse {
+                model_version: response.model.unwrap_or_else(|| model_id.to_string()),
+                embeddings: response.embeddings,
+                elapsed_ms,
+            })
         })
     }
 
@@ -840,10 +1059,17 @@ pub(crate) struct OllamaRunningModel {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Barrier, Mutex, MutexGuard, OnceLock,
+    };
+    use std::thread;
 
     use crate::database::{DatabaseResult, Repository};
 
     use super::*;
+
+    static LOCAL_AI_GATE_TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
     #[test]
     fn installed_model_listing_is_decorated_with_compatibility() {
@@ -901,6 +1127,106 @@ mod tests {
         assert_eq!(provider.pull_count.get(), 0);
 
         Ok(())
+    }
+
+    #[test]
+    fn local_ai_inference_gate_serializes_concurrent_callers() {
+        let _lock = local_ai_gate_test_lock();
+        reset_local_ai_inference_gate_diagnostics();
+        let start = Arc::new(Barrier::new(3));
+        let active_requests = Arc::new(AtomicUsize::new(0));
+        let max_observed = Arc::new(AtomicUsize::new(0));
+
+        let handles = (0..2)
+            .map(|_| {
+                let start = Arc::clone(&start);
+                let active_requests = Arc::clone(&active_requests);
+                let max_observed = Arc::clone(&max_observed);
+
+                thread::spawn(move || {
+                    start.wait();
+                    with_serialized_local_ai_inference("fixture_inference", || {
+                        let active = active_requests.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_observed.fetch_max(active, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(50));
+                        active_requests.fetch_sub(1, Ordering::SeqCst);
+
+                        Ok(())
+                    })
+                    .expect("fixture inference should complete");
+                })
+            })
+            .collect::<Vec<_>>();
+
+        start.wait();
+
+        for handle in handles {
+            handle.join().expect("fixture thread should not panic");
+        }
+
+        assert_eq!(max_observed.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            local_ai_inference_gate_diagnostics().max_observed_concurrency,
+            1
+        );
+    }
+
+    #[test]
+    fn cancellation_prevents_waiting_request_from_starting_after_permit_releases() {
+        let _lock = local_ai_gate_test_lock();
+        reset_local_ai_inference_gate_diagnostics();
+        let holder_started = Arc::new(AtomicBool::new(false));
+        let holder_started_for_thread = Arc::clone(&holder_started);
+        let holder = thread::spawn(move || {
+            with_serialized_local_ai_inference("held_fixture_inference", || {
+                holder_started_for_thread.store(true, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(150));
+
+                Ok(())
+            })
+            .expect("holder inference should complete");
+        });
+
+        while !holder_started.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        let cancellation_requested = Arc::new(AtomicBool::new(false));
+        let request_started = Arc::new(AtomicUsize::new(0));
+        let waiter_cancellation = Arc::clone(&cancellation_requested);
+        let waiter_started = Arc::clone(&request_started);
+        let waiter = thread::spawn(move || {
+            with_local_ai_cancellation_check(
+                Arc::new(move || waiter_cancellation.load(Ordering::SeqCst)),
+                || {
+                    with_serialized_local_ai_inference("cancelled_fixture_inference", || {
+                        waiter_started.fetch_add(1, Ordering::SeqCst);
+
+                        Ok(())
+                    })
+                },
+            )
+        });
+
+        thread::sleep(Duration::from_millis(25));
+        cancellation_requested.store(true, Ordering::SeqCst);
+        notify_local_ai_inference_gate();
+
+        let result = waiter.join().expect("waiter thread should not panic");
+        holder.join().expect("holder thread should not panic");
+
+        assert!(matches!(
+            result,
+            Err(LocalModelProviderError::Cancelled { .. })
+        ));
+        assert_eq!(request_started.load(Ordering::SeqCst), 0);
+    }
+
+    fn local_ai_gate_test_lock() -> MutexGuard<'static, ()> {
+        LOCAL_AI_GATE_TEST_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .expect("local AI gate tests should serialize shared gate diagnostics")
     }
 
     struct FakeLocalModelProvider {

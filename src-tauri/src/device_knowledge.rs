@@ -1,17 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::capability_discovery::{
-    self, CapabilityAnalysisSummary, CapabilityDiscoveryError, CapabilityEmbeddingProvider,
-    CapabilityExtractionProvider, CAPABILITY_EMBEDDING_MODEL_ID, CAPABILITY_EXTRACTION_MODEL_ID,
+    self, CapabilityAnalysisControl, CapabilityAnalysisSummary, CapabilityDiscoveryError,
+    CapabilityEmbeddingProvider, CapabilityExtractionProvider, CAPABILITY_EMBEDDING_MODEL_ID,
+    CAPABILITY_EXTRACTION_MODEL_ID,
 };
 use crate::database::Repository;
-use crate::local_ai::{LocalModelProviderError, LocalModelRuntimeStatus};
+use crate::local_ai::{self, LocalModelProviderError, LocalModelRuntimeStatus};
 use serde::Serialize;
 
 static LOCAL_AI_ENRICHMENT_STATE: OnceLock<Mutex<BTreeMap<String, RuntimeEnrichmentState>>> =
     OnceLock::new();
+static LOCAL_AI_ENRICHMENT_CANCELLATION: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +31,7 @@ pub enum LocalAiEnrichmentStatus {
     Ready,
     Degraded,
     Failed,
+    Cancelled,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -83,13 +86,14 @@ where
     E: CapabilityExtractionProvider,
     M: CapabilityEmbeddingProvider,
 {
-    run_local_ai_enrichment(platform, || {
-        capability_discovery::analyze_dynamic_capabilities_for_platform(
+    run_local_ai_enrichment(platform, |control| {
+        capability_discovery::analyze_dynamic_capabilities_for_platform_with_control(
             repository,
             platform,
             extractor,
             embedder,
             max_sources,
+            control,
         )
     })
 }
@@ -106,14 +110,15 @@ where
     E: CapabilityExtractionProvider,
     M: CapabilityEmbeddingProvider,
 {
-    run_local_ai_enrichment(platform, || {
-        capability_discovery::analyze_dynamic_capabilities_for_detected_applications(
+    run_local_ai_enrichment(platform, |control| {
+        capability_discovery::analyze_dynamic_capabilities_for_detected_applications_with_control(
             repository,
             platform,
             detected_application_ids,
             extractor,
             embedder,
             max_sources,
+            control,
         )
     })
 }
@@ -123,13 +128,24 @@ fn run_local_ai_enrichment<F>(
     analyze: F,
 ) -> Result<CapabilityAnalysisSummary, CapabilityDiscoveryError>
 where
-    F: FnOnce() -> Result<CapabilityAnalysisSummary, CapabilityDiscoveryError>,
+    F: FnOnce(
+        CapabilityAnalysisControl,
+    ) -> Result<CapabilityAnalysisSummary, CapabilityDiscoveryError>,
 {
     let Some(_guard) = LocalAiEnrichmentRun::try_acquire(platform)? else {
         return Ok(already_running_summary(platform));
     };
 
-    let result = analyze();
+    if local_ai_enrichment_cancellation_requested(platform) {
+        let summary = cancelled_summary();
+        clear_local_ai_enrichment_cancellation(platform);
+        finish_local_ai_enrichment(platform, LocalAiEnrichmentStatus::Cancelled, &summary);
+
+        return Ok(summary);
+    }
+
+    let result = analyze(analysis_control(platform));
+    clear_local_ai_enrichment_cancellation(platform);
 
     match &result {
         Ok(summary) => finish_local_ai_enrichment(platform, status_from_summary(summary), summary),
@@ -137,6 +153,39 @@ where
     }
 
     result
+}
+
+pub fn request_local_ai_enrichment_cancellation(platform: &str) -> DeviceKnowledgeDiagnostic {
+    let mut should_request_cancellation = false;
+
+    set_runtime_state_if(platform, |current| {
+        let current = current?;
+
+        if !matches!(
+            current.status,
+            LocalAiEnrichmentStatus::Scheduled | LocalAiEnrichmentStatus::Running
+        ) {
+            return Some(current);
+        }
+
+        should_request_cancellation = true;
+
+        Some(RuntimeEnrichmentState {
+            status: current.status,
+            reason: Some("Stopping Local AI documentation analysis.".to_string()),
+            updated_at: Some(runtime_timestamp()),
+            summary: current.summary,
+        })
+    });
+
+    if should_request_cancellation {
+        set_local_ai_enrichment_cancellation(platform);
+        local_ai::notify_local_ai_inference_gate();
+    } else {
+        clear_local_ai_enrichment_cancellation(platform);
+    }
+
+    runtime_diagnostic(platform).unwrap_or_else(default_ready_diagnostic)
 }
 
 pub fn mark_local_ai_enrichment_scheduled(platform: &str) -> DeviceKnowledgeDiagnostic {
@@ -199,6 +248,9 @@ fn finish_local_ai_enrichment(
         LocalAiEnrichmentStatus::Failed => {
             Some("Local AI enrichment failed; base Device Knowledge remains usable.".to_string())
         }
+        LocalAiEnrichmentStatus::Cancelled => {
+            Some("Analysis was stopped; completed Device Knowledge remains usable.".to_string())
+        }
         LocalAiEnrichmentStatus::Scheduled | LocalAiEnrichmentStatus::Running => None,
     };
 
@@ -237,6 +289,10 @@ fn fail_local_ai_enrichment(platform: &str, error: &CapabilityDiscoveryError) {
 }
 
 fn status_from_summary(summary: &CapabilityAnalysisSummary) -> LocalAiEnrichmentStatus {
+    if summary.cancelled {
+        return LocalAiEnrichmentStatus::Cancelled;
+    }
+
     if summary.sources_failed == 0 && summary.errors.is_empty() {
         return LocalAiEnrichmentStatus::Ready;
     }
@@ -251,6 +307,48 @@ fn status_from_summary(summary: &CapabilityAnalysisSummary) -> LocalAiEnrichment
     }
 
     LocalAiEnrichmentStatus::Failed
+}
+
+fn analysis_control(platform: &str) -> CapabilityAnalysisControl {
+    let cancellation_platform = platform.to_string();
+    let progress_platform = platform.to_string();
+
+    CapabilityAnalysisControl::new(
+        Arc::new(move || local_ai_enrichment_cancellation_requested(&cancellation_platform)),
+        Arc::new(move |summary| update_local_ai_enrichment_progress(&progress_platform, summary)),
+    )
+}
+
+fn cancelled_summary() -> CapabilityAnalysisSummary {
+    CapabilityAnalysisSummary {
+        extraction_model: CAPABILITY_EXTRACTION_MODEL_ID.to_string(),
+        embedding_model: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+        cancelled: true,
+        ..CapabilityAnalysisSummary::default()
+    }
+}
+
+fn update_local_ai_enrichment_progress(platform: &str, summary: &CapabilityAnalysisSummary) {
+    let reason = if local_ai_enrichment_cancellation_requested(platform) {
+        "Stopping Local AI documentation analysis."
+    } else {
+        "Local AI enrichment is running."
+    };
+
+    set_runtime_state_if(platform, |current| {
+        let current = current?;
+
+        if current.status != LocalAiEnrichmentStatus::Running {
+            return Some(current);
+        }
+
+        Some(RuntimeEnrichmentState {
+            status: LocalAiEnrichmentStatus::Running,
+            reason: Some(reason.to_string()),
+            updated_at: Some(runtime_timestamp()),
+            summary: Some(summary.clone()),
+        })
+    });
 }
 
 struct LocalAiEnrichmentRun {
@@ -390,6 +488,18 @@ fn derive_device_knowledge_diagnostic(
         }
     }
 
+    if let Some(runtime) = runtime {
+        if runtime.status == LocalAiEnrichmentStatus::Cancelled {
+            return diagnostic(
+                DeviceKnowledgeCompleteness::Partial,
+                LocalAiEnrichmentStatus::Cancelled,
+                runtime.reason.clone(),
+                runtime.updated_at.clone(),
+                runtime.summary.clone(),
+            );
+        }
+    }
+
     if let Some(reason) = degraded_readiness_reason(readiness) {
         return diagnostic(
             DeviceKnowledgeCompleteness::Partial,
@@ -485,9 +595,9 @@ fn completeness_for_terminal_status(
             DeviceKnowledgeCompleteness::Indexing
         }
         LocalAiEnrichmentStatus::Ready => DeviceKnowledgeCompleteness::Ready,
-        LocalAiEnrichmentStatus::Degraded | LocalAiEnrichmentStatus::Failed => {
-            DeviceKnowledgeCompleteness::Partial
-        }
+        LocalAiEnrichmentStatus::Degraded
+        | LocalAiEnrichmentStatus::Failed
+        | LocalAiEnrichmentStatus::Cancelled => DeviceKnowledgeCompleteness::Partial,
     }
 }
 
@@ -549,6 +659,31 @@ fn runtime_state(platform: &str) -> Option<RuntimeEnrichmentState> {
         .and_then(|states| states.get(platform).cloned())
 }
 
+fn set_local_ai_enrichment_cancellation(platform: &str) {
+    if let Ok(mut cancellations) = LOCAL_AI_ENRICHMENT_CANCELLATION
+        .get_or_init(|| Mutex::new(BTreeSet::new()))
+        .lock()
+    {
+        cancellations.insert(platform.to_string());
+    }
+}
+
+fn clear_local_ai_enrichment_cancellation(platform: &str) {
+    if let Ok(mut cancellations) = LOCAL_AI_ENRICHMENT_CANCELLATION
+        .get_or_init(|| Mutex::new(BTreeSet::new()))
+        .lock()
+    {
+        cancellations.remove(platform);
+    }
+}
+
+fn local_ai_enrichment_cancellation_requested(platform: &str) -> bool {
+    LOCAL_AI_ENRICHMENT_CANCELLATION
+        .get_or_init(|| Mutex::new(BTreeSet::new()))
+        .lock()
+        .is_ok_and(|cancellations| cancellations.contains(platform))
+}
+
 #[cfg(test)]
 fn clear_runtime_state(platform: &str) {
     if let Ok(mut states) = LOCAL_AI_ENRICHMENT_STATE
@@ -557,6 +692,7 @@ fn clear_runtime_state(platform: &str) {
     {
         states.remove(platform);
     }
+    clear_local_ai_enrichment_cancellation(platform);
 }
 
 fn runtime_timestamp() -> String {
@@ -969,6 +1105,105 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn cancellation_stops_enrichment_and_continue_resumes_pending_sources() -> DatabaseResult<()> {
+        let platform = "macos-device-knowledge-cancel-continue";
+        let repository =
+            repository_with_documentation_sources("cancel-continue-docs", platform, 3)?;
+        let canceling_extractor = CancelDuringSecondExtractor {
+            platform,
+            calls: Cell::new(0),
+        };
+
+        let cancelled = run_local_ai_enrichment_for_platform(
+            &repository,
+            platform,
+            &canceling_extractor,
+            &CountingEmbedder::default(),
+            Some(2),
+        )
+        .expect("cancellation should finish cleanly");
+        let cancelled_status =
+            device_knowledge_diagnostic(&repository, platform, &ready_readiness())?;
+
+        assert!(cancelled.cancelled);
+        assert_eq!(cancelled.sources_considered, 3);
+        assert_eq!(cancelled.sources_analyzed, 1);
+        assert_eq!(cancelled.sources_failed, 0);
+        assert_eq!(canceling_extractor.calls.get(), 2);
+        assert_eq!(
+            repository.count_documentation_analysis_states_by_status("succeeded")?,
+            1
+        );
+        assert_eq!(
+            repository.count_documentation_analysis_states_by_status("failed")?,
+            0
+        );
+        assert_eq!(repository.count_capability_evidence()?, 1);
+        assert_eq!(
+            cancelled_status.enrichment_status,
+            LocalAiEnrichmentStatus::Cancelled
+        );
+        assert_eq!(
+            cancelled_status.completeness,
+            DeviceKnowledgeCompleteness::Partial
+        );
+
+        let continue_extractor = RecordingExtractor::successful();
+        let continued = run_local_ai_enrichment_for_platform(
+            &repository,
+            platform,
+            &continue_extractor,
+            &CountingEmbedder::default(),
+            Some(2),
+        )
+        .expect("continued enrichment should process pending sources");
+        let ready_status = device_knowledge_diagnostic(&repository, platform, &ready_readiness())?;
+
+        assert!(!continued.cancelled);
+        assert_eq!(continued.sources_considered, 3);
+        assert_eq!(continued.sources_skipped, 1);
+        assert_eq!(continued.sources_analyzed, 2);
+        assert_eq!(continue_extractor.calls.get(), 2);
+        assert_eq!(
+            repository.count_documentation_analysis_states_by_status("succeeded")?,
+            3
+        );
+        assert_eq!(
+            ready_status.enrichment_status,
+            LocalAiEnrichmentStatus::Ready
+        );
+        assert_eq!(
+            ready_status.completeness,
+            DeviceKnowledgeCompleteness::Ready
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn stop_without_active_enrichment_does_not_cancel_next_run() -> DatabaseResult<()> {
+        let platform = "macos-device-knowledge-stop-without-active-run";
+        let repository = repository_with_documentation("stop-without-active-docs", platform)?;
+
+        let status = request_local_ai_enrichment_cancellation(platform);
+        assert_eq!(status.enrichment_status, LocalAiEnrichmentStatus::Ready);
+
+        let summary = run_local_ai_enrichment_for_platform(
+            &repository,
+            platform,
+            &RecordingExtractor::successful(),
+            &CountingEmbedder::default(),
+            Some(1),
+        )
+        .expect("next enrichment should not inherit a stale cancellation request");
+
+        assert!(!summary.cancelled);
+        assert_eq!(summary.sources_analyzed, 1);
+
+        Ok(())
+    }
+
     fn repository_with_documentation(
         source_id: &str,
         platform: &str,
@@ -1107,6 +1342,36 @@ mod tests {
                 assert_eq!(status.enrichment_status, LocalAiEnrichmentStatus::Running);
                 assert_eq!(status.completeness, DeviceKnowledgeCompleteness::Indexing);
                 self.checked_running.set(true);
+            }
+
+            Ok(CapabilityExtractionResponse {
+                proposals: vec![CapabilityProposal {
+                    name: "Extract text from images".to_string(),
+                    description: "Recognize text in local image files.".to_string(),
+                    evidence_summary: "The source says local image text can be recognized."
+                        .to_string(),
+                    source_id: request.documentation_source.id,
+                }],
+                metrics: None,
+            })
+        }
+    }
+
+    struct CancelDuringSecondExtractor<'a> {
+        platform: &'a str,
+        calls: Cell<usize>,
+    }
+
+    impl CapabilityExtractionProvider for CancelDuringSecondExtractor<'_> {
+        fn extract_capabilities(
+            &self,
+            request: CapabilityExtractionRequest,
+        ) -> Result<CapabilityExtractionResponse, CapabilityDiscoveryError> {
+            let next_call = self.calls.get() + 1;
+            self.calls.set(next_call);
+
+            if next_call == 2 {
+                request_local_ai_enrichment_cancellation(self.platform);
             }
 
             Ok(CapabilityExtractionResponse {

@@ -185,6 +185,14 @@ kbd {
   gap: 8px;
 }
 
+.device-knowledge-status__actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .device-knowledge-status__indicator {
   width: 9px;
   height: 9px;

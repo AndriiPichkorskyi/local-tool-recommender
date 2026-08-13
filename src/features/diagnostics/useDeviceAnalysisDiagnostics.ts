@@ -5,6 +5,7 @@ import {
   forceDeviceAnalysisRescan,
   formatTauriError,
   getScanDiagnostics,
+  stopLocalAiEnrichment,
 } from "../../services/tauri";
 import type { ScanDiagnostics } from "../../types/ipc";
 import { productDeviceKnowledgeStatusPresentation } from "./deviceKnowledgePresentation.js";
@@ -13,6 +14,37 @@ export type DiagnosticsStatus = "loading" | "ready" | "rescanning" | "analyzing"
 
 const ACTIVE_DEVICE_ANALYSIS_POLL_INTERVAL_MS = 750;
 const DEVICE_KNOWLEDGE_POLL_INTERVAL_MS = 1_500;
+
+function enrichmentIsActive(diagnostics: ScanDiagnostics | null): boolean {
+  return (
+    diagnostics?.deviceKnowledge.enrichmentStatus === "scheduled" ||
+    diagnostics?.deviceKnowledge.enrichmentStatus === "running"
+  );
+}
+
+function completedSourceCount(summary: {
+  sourcesAnalyzed: number;
+  sourcesFailed: number;
+  sourcesSkipped: number;
+}): number {
+  return summary.sourcesAnalyzed + summary.sourcesSkipped + summary.sourcesFailed;
+}
+
+function analysisCompletionMessage(summary: {
+  cancelled: boolean;
+  capabilitiesCreated: number;
+  evidenceRecords: number;
+  sourcesAnalyzed: number;
+  sourcesConsidered: number;
+  sourcesFailed: number;
+  sourcesSkipped: number;
+}): string {
+  if (summary.cancelled) {
+    return `Analysis stopped after ${completedSourceCount(summary)}/${summary.sourcesConsidered} source(s).`;
+  }
+
+  return `Analyzed ${summary.sourcesAnalyzed} source(s), reused ${summary.sourcesSkipped}, failed ${summary.sourcesFailed}, created ${summary.capabilitiesCreated}, evidence ${summary.evidenceRecords}.`;
+}
 
 export function useDeviceAnalysisDiagnostics() {
   const [diagnostics, setDiagnostics] = useState<ScanDiagnostics | null>(null);
@@ -153,7 +185,7 @@ export function useDeviceAnalysisDiagnostics() {
   }, [refreshFromDiagnostics, status]);
 
   const analyzeDocs = useCallback(async () => {
-    if (status === "rescanning" || status === "analyzing") {
+    if (status === "rescanning" || status === "analyzing" || enrichmentIsActive(diagnostics)) {
       return;
     }
 
@@ -166,9 +198,7 @@ export function useDeviceAnalysisDiagnostics() {
       const nextDiagnostics = await getScanDiagnostics();
 
       setDiagnostics(nextDiagnostics);
-      setAnalysisMessage(
-        `Analyzed ${summary.sourcesAnalyzed} source(s), reused ${summary.capabilitiesReused}, created ${summary.capabilitiesCreated}, evidence ${summary.evidenceRecords}.`,
-      );
+      setAnalysisMessage(analysisCompletionMessage(summary));
       if (nextDiagnostics.refreshError) {
         setErrorMessage(nextDiagnostics.refreshError);
         setStatus("failed");
@@ -184,7 +214,31 @@ export function useDeviceAnalysisDiagnostics() {
       }
       setStatus("failed");
     }
-  }, [status]);
+  }, [diagnostics, status]);
+
+  const stopAnalysis = useCallback(async () => {
+    if (status !== "analyzing" && !enrichmentIsActive(diagnostics)) {
+      return;
+    }
+
+    setErrorMessage("");
+    setAnalysisMessage("Stopping analysis...");
+
+    try {
+      const nextDiagnostics = await stopLocalAiEnrichment();
+
+      setDiagnostics(nextDiagnostics);
+      if (nextDiagnostics.refreshError) {
+        setErrorMessage(nextDiagnostics.refreshError);
+        setStatus("failed");
+      } else if (status !== "analyzing") {
+        setStatus("ready");
+      }
+    } catch (error: unknown) {
+      setErrorMessage(formatTauriError(error));
+      setStatus("failed");
+    }
+  }, [diagnostics, status]);
 
   return {
     analysisMessage,
@@ -195,5 +249,6 @@ export function useDeviceAnalysisDiagnostics() {
     productPresentation,
     rescan,
     status,
+    stopAnalysis,
   };
 }

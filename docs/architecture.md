@@ -465,7 +465,7 @@ Current reconciliation behavior:
   explicitly over the platform.
 - The shared `device_knowledge` service owns the process-local automatic Local
   AI enrichment execution status. The observable execution states are
-  `scheduled`, `running`, `ready`, `degraded`, and `failed`.
+  `scheduled`, `running`, `ready`, `degraded`, `failed`, and `cancelled`.
 - Device Knowledge completeness is reported separately as `ready`, `indexing`,
   or `partial`, so a Local AI problem does not make the base device analysis look
   failed.
@@ -491,7 +491,10 @@ embedding model are unchanged. A changed source, changed extraction model,
 changed embedding model, or previous failed state is eligible for analysis
 again. Automatic and explicit analysis use the same bounded drain: the eligible
 pending/stale set is processed in deterministic batches until the current scope
-is complete or a provider-wide failure stops the run.
+is complete, cancellation is requested, or a provider-wide failure stops the
+run. User cancellation is represented as `cancelled`, not as provider failure:
+completed source outcomes remain persisted, untouched sources remain pending for
+Continue analysis, and Device Knowledge is reported as partial but usable.
 
 ### Current first-run lifecycle
 
@@ -560,6 +563,15 @@ Current first-run behavior:
 - Automatic and manual enrichment share the same runtime status. A manual
   Analyze docs request made while automatic enrichment is running observes the
   existing running state instead of starting a competing analysis job.
+- A user Stop request is backend-owned by the same service. Cancellation is
+  checked before batches, before sources, before Local AI requests, after
+  in-flight requests complete, and before the next batch. The app does not kill
+  Ollama, reset SQLite, delete accepted evidence, or mark untouched sources as
+  failed.
+- The product status strip can stop scheduled/running enrichment and can
+  continue a cancelled run through the same analysis path. Continue resumes from
+  persisted `documentation_analysis_state` and processes only pending/stale
+  sources.
 - If Local AI provider/model/embedding infrastructure is unavailable, the status
   is degraded/partial; the application does not install Ollama, pull models, or
   delete previously accepted Local AI evidence.
@@ -1040,12 +1052,19 @@ Current implementation:
 - `src-tauri/src/local_ai.rs` implements the runtime Local AI provider
   boundary. It defines `LocalModelProvider`, the Ollama-backed provider,
   evaluated compatible generative model metadata, selected-model runtime
-  status, structured generation helpers, and embedding API access. The
-  historical closed-set classifier now lives only in test/evaluation code.
+  status, structured generation helpers, embedding API access, and the
+  process-local inference gate shared by Ollama-backed generation and embedding
+  calls. The historical closed-set classifier now lives only in test/evaluation
+  code.
 - `OllamaProvider` is the first implemented provider. Ollama-specific endpoint
   handling, local model listing, model pull, generation request/response
   parsing, and running-model/memory benchmark access stay inside the provider
   layer.
+- Runtime Ollama generation and embedding calls are serialized by one
+  backend-owned process-local gate with concurrency 1, so documentation
+  extraction, capability embeddings, semantic query embeddings, and Qwen
+  shortlist resolution cannot start concurrent heavy Local AI requests from this
+  application. The deterministic Keyword Fast Path does not acquire this gate.
 - Future local runtimes should fit behind the same provider concept:
 
 ```text
@@ -2013,9 +2032,10 @@ Rust/Tauri:
   existing dynamic capability-analysis pipeline, drains pending/stale
   documentation sources in bounded batches, preserves
   `documentation_analysis_state` idempotency, tracks
-  scheduled/running/ready/degraded/failed execution state in process memory, and
-  uses a small process-local guard to avoid duplicate automatic/manual
-  enrichment runs for the same platform.
+  scheduled/running/ready/degraded/failed/cancelled execution state in process
+  memory, handles backend-owned Stop/Continue cancellation, and uses a small
+  process-local guard to avoid duplicate automatic/manual enrichment runs for
+  the same platform.
 - `src-tauri/src/detected_application_sync.rs`: owns deterministic application
   reconciliation comparison. It converts scanner output through catalog
   matching, classifies persisted/current applications as unchanged, new,
@@ -2106,6 +2126,12 @@ Implemented Tauri commands:
   duplicating an automatic enrichment run already active for the same platform,
   and the manual action updates the same enrichment status model as the
   automatic path.
+- `stop_local_ai_enrichment`: requests backend-owned cancellation of the active
+  scheduled/running Local AI Device Knowledge enrichment for the current
+  platform, wakes any waiter on the shared Local AI inference gate, and returns
+  refreshed scan diagnostics with the same Device Knowledge status model. It
+  does not delete evidence, reset SQLite, mark untouched sources failed, or kill
+  Ollama.
 
 There are no runtime Tauri commands reserved for fixture data.
 
@@ -2122,8 +2148,9 @@ Current SQLite-backed data available to frontend through IPC:
   tools.
 - Backend-owned Device Knowledge status, including Device Knowledge
   completeness (`ready`, `indexing`, or `partial`), Local AI enrichment
-  execution state (`scheduled`, `running`, `ready`, `degraded`, or `failed`), a
-  bounded safe reason, and the most recent enrichment summary where available.
+  execution state (`scheduled`, `running`, `ready`, `degraded`, `failed`, or
+  `cancelled`), a bounded safe reason, and the most recent enrichment summary
+  where available.
 - Process-local device-analysis phase diagnostics for the active startup or
   manual scan (`idle`, `scanningApplications`, `collectingKnowledge`, or
   `failed`). This is a UI observability signal only; it is not persisted and is

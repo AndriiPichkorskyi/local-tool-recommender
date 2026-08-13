@@ -8,7 +8,7 @@ use super::constants::{
 use super::embeddings::{
     capability_semantic_text, dot_product, ensure_capability_embeddings, normalize_vector,
 };
-use super::error::CapabilityDiscoveryResult;
+use super::error::{CapabilityDiscoveryError, CapabilityDiscoveryResult};
 use super::types::{CapabilityEmbeddingProvider, CapabilityEmbeddingRequest, CapabilityProposal};
 use super::util::{
     jaccard, looks_like_image_text_extraction, normalize_text, proposal_semantic_text, slugify,
@@ -16,6 +16,7 @@ use super::util::{
 };
 use crate::database::models::CapabilityRecord;
 use crate::database::Repository;
+use crate::local_ai::LocalModelProviderError;
 
 pub(super) struct CanonicalCapabilityResolution {
     pub(super) capability: CapabilityRecord,
@@ -74,7 +75,11 @@ where
         return Ok(None);
     }
 
-    if ensure_capability_embeddings(repository, capabilities, embedder).is_err() {
+    if let Err(error) = ensure_capability_embeddings(repository, capabilities, embedder) {
+        if capability_discovery_error_is_cancelled(&error) {
+            return Err(error);
+        }
+
         return Ok(None);
     }
 
@@ -84,6 +89,7 @@ where
         texts: vec![proposal_text],
     }) {
         Ok(batch) => batch.embeddings.first().cloned(),
+        Err(error) if capability_discovery_error_is_cancelled(&error) => return Err(error),
         Err(_) => None,
     };
     let Some(proposal_embedding) = proposal_embedding else {
@@ -113,6 +119,13 @@ where
     Ok(best_match.and_then(|(score, capability)| {
         (score >= CANONICAL_SEMANTIC_REUSE_SCORE).then_some(capability)
     }))
+}
+
+fn capability_discovery_error_is_cancelled(error: &CapabilityDiscoveryError) -> bool {
+    matches!(
+        error,
+        CapabilityDiscoveryError::Provider(LocalModelProviderError::Cancelled { .. })
+    )
 }
 
 fn exact_or_near_text_match(

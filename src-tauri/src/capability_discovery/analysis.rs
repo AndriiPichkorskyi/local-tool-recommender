@@ -11,8 +11,11 @@ use super::document_text::{
     source_content_hash,
 };
 use super::embeddings::ensure_capability_embeddings;
-use super::error::CapabilityDiscoveryResult;
-use super::types::{CapabilityAnalysisSummary, CapabilityExtractionRequest, CapabilityProposal};
+use super::error::{CapabilityDiscoveryError, CapabilityDiscoveryResult};
+use super::types::{
+    CapabilityAnalysisControl, CapabilityAnalysisSummary, CapabilityExtractionRequest,
+    CapabilityProposal,
+};
 use super::types::{CapabilityEmbeddingProvider, CapabilityExtractionProvider};
 use super::util::stable_record_id;
 use crate::database::models::{
@@ -20,7 +23,9 @@ use crate::database::models::{
     PersistedDetectedApplicationRecord,
 };
 use crate::database::Repository;
+use crate::local_ai::{self, LocalModelProviderError};
 
+#[cfg(test)]
 pub fn analyze_dynamic_capabilities_for_platform<E, M>(
     repository: &Repository,
     platform: &str,
@@ -40,9 +45,35 @@ where
         extractor,
         embedder,
         max_sources,
+        CapabilityAnalysisControl::default(),
     )
 }
 
+pub(crate) fn analyze_dynamic_capabilities_for_platform_with_control<E, M>(
+    repository: &Repository,
+    platform: &str,
+    extractor: &E,
+    embedder: &M,
+    max_sources: Option<usize>,
+    control: CapabilityAnalysisControl,
+) -> CapabilityDiscoveryResult<CapabilityAnalysisSummary>
+where
+    E: CapabilityExtractionProvider,
+    M: CapabilityEmbeddingProvider,
+{
+    let applications = repository.list_persisted_detected_applications_for_platform(platform)?;
+
+    analyze_dynamic_capabilities_for_applications(
+        repository,
+        applications,
+        extractor,
+        embedder,
+        max_sources,
+        control,
+    )
+}
+
+#[cfg(test)]
 pub fn analyze_dynamic_capabilities_for_detected_applications<E, M>(
     repository: &Repository,
     platform: &str,
@@ -71,6 +102,40 @@ where
         extractor,
         embedder,
         max_sources,
+        CapabilityAnalysisControl::default(),
+    )
+}
+
+pub(crate) fn analyze_dynamic_capabilities_for_detected_applications_with_control<E, M>(
+    repository: &Repository,
+    platform: &str,
+    detected_application_ids: &[String],
+    extractor: &E,
+    embedder: &M,
+    max_sources: Option<usize>,
+    control: CapabilityAnalysisControl,
+) -> CapabilityDiscoveryResult<CapabilityAnalysisSummary>
+where
+    E: CapabilityExtractionProvider,
+    M: CapabilityEmbeddingProvider,
+{
+    let requested_ids = detected_application_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let applications = repository
+        .list_persisted_detected_applications_for_platform(platform)?
+        .into_iter()
+        .filter(|application| requested_ids.contains(application.detected_application.id.as_str()))
+        .collect::<Vec<_>>();
+
+    analyze_dynamic_capabilities_for_applications(
+        repository,
+        applications,
+        extractor,
+        embedder,
+        max_sources,
+        control,
     )
 }
 
@@ -80,6 +145,7 @@ fn analyze_dynamic_capabilities_for_applications<E, M>(
     extractor: &E,
     embedder: &M,
     max_sources: Option<usize>,
+    control: CapabilityAnalysisControl,
 ) -> CapabilityDiscoveryResult<CapabilityAnalysisSummary>
 where
     E: CapabilityExtractionProvider,
@@ -93,12 +159,20 @@ where
     };
 
     if batch_size == 0 {
+        control.report_progress(&summary);
         return Ok(summary);
     }
 
     let pending_sources = pending_analysis_sources(repository, applications, &mut summary)?;
+    control.report_progress(&summary);
 
     for batch in pending_sources.chunks(batch_size) {
+        if control.should_cancel() {
+            summary.cancelled = true;
+            control.report_progress(&summary);
+            break;
+        }
+
         if batch.is_empty() {
             continue;
         }
@@ -106,7 +180,20 @@ where
         summary.analysis_batches += 1;
         summary.max_batch_sources = summary.max_batch_sources.max(batch.len());
 
-        if analyze_pending_source_batch(repository, batch, extractor, embedder, &mut summary)? {
+        if analyze_pending_source_batch(
+            repository,
+            batch,
+            extractor,
+            embedder,
+            &mut summary,
+            &control,
+        )? {
+            break;
+        }
+
+        if control.should_cancel() {
+            summary.cancelled = true;
+            control.report_progress(&summary);
             break;
         }
     }
@@ -167,13 +254,27 @@ fn analyze_pending_source_batch<E, M>(
     extractor: &E,
     embedder: &M,
     summary: &mut CapabilityAnalysisSummary,
+    control: &CapabilityAnalysisControl,
 ) -> CapabilityDiscoveryResult<bool>
 where
     E: CapabilityExtractionProvider,
     M: CapabilityEmbeddingProvider,
 {
     for pending_source in batch {
-        if analyze_pending_source(repository, pending_source, extractor, embedder, summary)? {
+        if control.should_cancel() {
+            summary.cancelled = true;
+            control.report_progress(summary);
+            return Ok(true);
+        }
+
+        if analyze_pending_source(
+            repository,
+            pending_source,
+            extractor,
+            embedder,
+            summary,
+            control,
+        )? {
             return Ok(true);
         }
     }
@@ -187,6 +288,7 @@ fn analyze_pending_source<E, M>(
     extractor: &E,
     embedder: &M,
     summary: &mut CapabilityAnalysisSummary,
+    control: &CapabilityAnalysisControl,
 ) -> CapabilityDiscoveryResult<bool>
 where
     E: CapabilityExtractionProvider,
@@ -199,21 +301,55 @@ where
         metadata_summary: pending_source.metadata_summary.clone(),
     };
 
-    match extractor.extract_capabilities(request) {
+    if control.should_cancel() {
+        summary.cancelled = true;
+        control.report_progress(summary);
+        return Ok(true);
+    }
+
+    match local_ai::with_local_ai_cancellation_check(control.cancellation_check(), || {
+        extractor.extract_capabilities(request)
+    }) {
         Ok(response) => {
-            summary.sources_analyzed += 1;
+            if control.should_cancel() {
+                summary.cancelled = true;
+                control.report_progress(summary);
+                return Ok(true);
+            }
+
             let proposal_count = response.proposals.len();
             summary.proposals += proposal_count;
             let mut evidence_for_source = 0;
 
             for proposal in &response.proposals {
-                let accepted = accept_capability_proposal(
-                    repository,
-                    &pending_source.application,
-                    &pending_source.source,
-                    proposal,
-                    embedder,
-                )?;
+                if control.should_cancel() {
+                    summary.cancelled = true;
+                    control.report_progress(summary);
+                    return Ok(true);
+                }
+
+                let accepted = match local_ai::with_local_ai_cancellation_check(
+                    control.cancellation_check(),
+                    || {
+                        accept_capability_proposal(
+                            repository,
+                            &pending_source.application,
+                            &pending_source.source,
+                            proposal,
+                            embedder,
+                        )
+                    },
+                ) {
+                    Ok(accepted) => accepted,
+                    Err(CapabilityDiscoveryError::Provider(
+                        LocalModelProviderError::Cancelled { .. },
+                    )) => {
+                        summary.cancelled = true;
+                        control.report_progress(summary);
+                        return Ok(true);
+                    }
+                    Err(error) => return Err(error),
+                };
                 evidence_for_source += 1;
                 summary.evidence_records += 1;
 
@@ -226,8 +362,15 @@ where
                 if accepted.embedding_written {
                     summary.embeddings_written += 1;
                 }
+
+                if control.should_cancel() {
+                    summary.cancelled = true;
+                    control.report_progress(summary);
+                    return Ok(true);
+                }
             }
 
+            summary.sources_analyzed += 1;
             persist_analysis_state(
                 repository,
                 &pending_source.source,
@@ -240,7 +383,22 @@ where
                 },
             )?;
 
+            if control.should_cancel() {
+                summary.cancelled = true;
+            }
+            control.report_progress(summary);
+
+            if summary.cancelled {
+                return Ok(true);
+            }
+
             Ok(false)
+        }
+        Err(CapabilityDiscoveryError::Provider(LocalModelProviderError::Cancelled { .. })) => {
+            summary.cancelled = true;
+            control.report_progress(summary);
+
+            Ok(true)
         }
         Err(error) => {
             summary.sources_failed += 1;
@@ -258,6 +416,8 @@ where
                     evidence_count: 0,
                 },
             )?;
+
+            control.report_progress(summary);
 
             Ok(source_error_stops_current_drain(&error))
         }

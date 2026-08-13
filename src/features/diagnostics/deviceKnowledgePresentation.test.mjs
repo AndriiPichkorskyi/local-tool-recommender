@@ -53,6 +53,21 @@ test("device knowledge failed status does not imply base analysis failed", () =>
   assert.equal(presentation.description.includes("base Device Knowledge remains usable"), true);
 });
 
+test("device knowledge cancelled status is terminal partial state", () => {
+  const presentation = deviceKnowledgeStatusPresentation(
+    deviceKnowledge("cancelled", {
+      cancelled: true,
+      sourcesAnalyzed: 4,
+      sourcesConsidered: 8,
+      sourcesSkipped: 2,
+    }),
+  );
+
+  assert.equal(presentation.label, "Stopped");
+  assert.equal(presentation.shouldPoll, false);
+  assert.equal(presentation.detail.includes("6 / 8"), true);
+});
+
 test("product status shows device scan phase without blocking search", () => {
   const presentation = productDeviceKnowledgeStatusPresentation({
     diagnostics: scanDiagnostics({
@@ -92,13 +107,21 @@ test("product status shows collection phase when base knowledge is being refresh
 test("product status treats background documentation analysis as usable indexing", () => {
   const presentation = productDeviceKnowledgeStatusPresentation({
     diagnostics: scanDiagnostics({
-      deviceKnowledge: deviceKnowledge("running"),
+      deviceKnowledge: deviceKnowledge("running", {
+        sourcesAnalyzed: 10,
+        sourcesConsidered: 34,
+        sourcesFailed: 1,
+        sourcesSkipped: 1,
+      }),
     }),
   });
 
   assert.equal(presentation.state, "analyzingDocumentation");
   assert.equal(presentation.isBusy, true);
   assert.equal(presentation.shouldPoll, true);
+  assert.equal(presentation.showStopAnalysis, true);
+  assert.equal(presentation.showContinueAnalysis, false);
+  assert.equal(presentation.detail.includes("12 / 34"), true);
   assert.equal(presentation.message.includes("background"), true);
   assertNoRawRuntimeState(presentation);
 });
@@ -111,7 +134,34 @@ test("product status treats manual documentation analysis as usable background w
 
   assert.equal(presentation.state, "analyzingDocumentation");
   assert.equal(presentation.isBusy, true);
+  assert.equal(presentation.showStopAnalysis, true);
   assert.equal(presentation.message.includes("background"), true);
+  assertNoRawRuntimeState(presentation);
+});
+
+test("product status shows stopped documentation analysis as partial with continue action", () => {
+  const presentation = productDeviceKnowledgeStatusPresentation({
+    diagnostics: scanDiagnostics({
+      deviceKnowledge: deviceKnowledge(
+        "cancelled",
+        {
+          cancelled: true,
+          sourcesAnalyzed: 10,
+          sourcesConsidered: 34,
+          sourcesFailed: 1,
+          sourcesSkipped: 1,
+        },
+        "Analysis was stopped; completed Device Knowledge remains usable.",
+      ),
+    }),
+  });
+
+  assert.equal(presentation.state, "partial");
+  assert.equal(presentation.isBusy, false);
+  assert.equal(presentation.showStopAnalysis, false);
+  assert.equal(presentation.showContinueAnalysis, true);
+  assert.equal(presentation.message, "Analysis was stopped.");
+  assert.equal(presentation.detail.includes("12 / 34"), true);
   assertNoRawRuntimeState(presentation);
 });
 
@@ -210,6 +260,7 @@ function deviceKnowledge(enrichmentStatus, summaryOverrides = {}, reason = null)
             analysisBatches: 0,
             capabilitiesCreated: 0,
             capabilitiesReused: 0,
+            cancelled: false,
             embeddingModel: "qwen3-embedding:0.6b",
             embeddingsWritten: 0,
             errors: [],
@@ -289,6 +340,7 @@ function assertNoRawRuntimeState(presentation) {
     "running",
     "degraded",
     "failed",
+    "cancelled",
     "scanningApplications",
     "collectingKnowledge",
   ]) {

@@ -467,6 +467,22 @@ pub fn analyze_dynamic_capabilities(
     })
 }
 
+#[tauri::command]
+pub fn stop_local_ai_enrichment(app_handle: AppHandle) -> CommandResult<ScanDiagnostics> {
+    log_command("stop_local_ai_enrichment");
+
+    let repository = open_repository(&app_handle)?;
+    let adapter = platform::current_platform_adapter();
+    let platform = adapter.platform();
+
+    device_knowledge::request_local_ai_enrichment_cancellation(platform.as_str());
+
+    let diagnostics = device_analysis::load_cached_scan_diagnostics(&repository, adapter.as_ref())
+        .map_err(CommandError::from_backend_error)?;
+
+    with_device_knowledge_diagnostic(&repository, platform.as_str(), diagnostics)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::application_matching;

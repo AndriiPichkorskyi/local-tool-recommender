@@ -6,12 +6,16 @@ type ProductDeviceKnowledgePresentation = ReturnType<
 >;
 
 type DeviceKnowledgeStatusBarProps = {
+  onContinueAnalysis: () => void;
   onSetupLocalAi: () => void;
+  onStopAnalysis: () => void;
   presentation: ProductDeviceKnowledgePresentation;
 };
 
 export default function DeviceKnowledgeStatusBar({
+  onContinueAnalysis,
   onSetupLocalAi,
+  onStopAnalysis,
   presentation,
 }: DeviceKnowledgeStatusBarProps) {
   return (
@@ -29,11 +33,23 @@ export default function DeviceKnowledgeStatusBar({
         </div>
       </div>
 
-      {presentation.showLocalAiSetup ? (
-        <Button onClick={onSetupLocalAi} size="small" variant="secondary">
-          Set up Local AI
-        </Button>
-      ) : null}
+      <div className="device-knowledge-status__actions">
+        {presentation.showStopAnalysis ? (
+          <Button onClick={onStopAnalysis} size="small" variant="danger">
+            Stop
+          </Button>
+        ) : null}
+        {presentation.showContinueAnalysis ? (
+          <Button onClick={onContinueAnalysis} size="small" variant="secondary">
+            Continue analysis
+          </Button>
+        ) : null}
+        {presentation.showLocalAiSetup ? (
+          <Button onClick={onSetupLocalAi} size="small" variant="secondary">
+            Set up Local AI
+          </Button>
+        ) : null}
+      </div>
     </section>
   );
 }

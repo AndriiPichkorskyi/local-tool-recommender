@@ -110,6 +110,13 @@ export function analyzeDynamicCapabilities(batchSize = 8): Promise<CapabilityAna
 }
 
 /**
+ * Requests backend-owned cancellation of the active Local AI Device Knowledge enrichment run.
+ */
+export function stopLocalAiEnrichment(): Promise<ScanDiagnostics> {
+  return invoke<ScanDiagnostics>("stop_local_ai_enrichment");
+}
+
+/**
  * Formats structured Tauri IPC errors and ordinary JavaScript errors for UI states.
  */
 export function formatTauriError(error: unknown): string {
