@@ -114,6 +114,7 @@ export type ScanDiagnostics = {
   capabilityAnalysis: CapabilityAnalysisDiagnostic;
   capabilityCatalog: CapabilityCatalogDiagnostic;
   detectedApplicationCount: number;
+  deviceAnalysisPhase: DeviceAnalysisPhaseDiagnostic;
   deviceKnowledge: DeviceKnowledgeDiagnostic;
   embeddingIndex: EmbeddingIndexDiagnostic;
   inventoryReconciliation: InventoryReconciliationDiagnostic | null;
@@ -123,6 +124,15 @@ export type ScanDiagnostics = {
   scanWarnings: ScanWarningSummary | null;
   systemToolCount: number;
   systemTools: SystemToolDiagnostic[];
+};
+
+export type DeviceAnalysisPhaseStatus =
+  "idle" | "scanningApplications" | "collectingKnowledge" | "failed";
+
+export type DeviceAnalysisPhaseDiagnostic = {
+  phase: DeviceAnalysisPhaseStatus;
+  reason: string | null;
+  updatedAt: string | null;
 };
 
 export type InventoryReconciliationDiagnostic = {

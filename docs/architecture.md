@@ -539,11 +539,16 @@ Current first-run behavior:
   recommendations where available.
 - If Local AI is unavailable, Device Knowledge may become partial/degraded
   rather than complete.
-- The UI/system state should expose partial/degraded knowledge instead of
-  implying the device has been fully analyzed.
+- The command palette exposes Device Knowledge readiness as a compact
+  product-facing status near the task input, so partial/degraded knowledge is
+  visible without sending the user into diagnostics.
 - Local AI analysis is scheduled in the background after base analysis and does
   not block the primary recommendation UI until every local documentation source
   has been analyzed.
+- When Local AI is unavailable, the product status presents Device Knowledge as
+  partially ready, keeps keyword-supported tasks usable, and links to the
+  existing Local AI setup panel instead of installing or pulling models
+  automatically.
 - A process-local guard prevents concurrent automatic/manual Local AI enrichment
   runs for the same platform. Duplicate attempts become a recoverable no-op.
 - Automatic and manual enrichment share the same runtime status. A manual
@@ -1862,6 +1867,7 @@ the current MVP foundation.
 | Database-backed catalog/test access      | Implemented                                     |
 | Database-backed main CommandPalette flow | Implemented for recommendations + diagnostics   |
 | Diagnostic scan-results view             | Implemented                                     |
+| Product Device Knowledge status          | Implemented in CommandPalette                   |
 | Device Knowledge status diagnostics      | Implemented                                     |
 | SQLite scan state                        | Implemented as reconciliation marker/diagnostic |
 | Device Knowledge refresh                 | Implemented with incremental reconciliation     |
@@ -1900,12 +1906,22 @@ Frontend:
 
 - `src/App.tsx`: root shell and development-only IPC status badge.
 - `src/features/command-palette/CommandPalette.tsx`: compact UI shell whose
-  primary task input calls the real recommendation pipeline and whose secondary
-  diagnostic section remains separate.
+  primary task input calls the real recommendation pipeline, shows the
+  product-facing Device Knowledge/Local AI readiness strip near the search
+  input, and keeps diagnostics as a secondary surface.
+- `src/features/diagnostics/DeviceKnowledgeStatusBar.tsx`: compact
+  product-facing Device Knowledge readiness presentation for scanning,
+  collection, background documentation analysis, ready, partial/degraded Local
+  AI, and update-error states. It does not block task input and its Local AI
+  setup action moves focus to the existing Local model status/setup panel.
 - `src/features/diagnostics/ScanDiagnosticsPanel.tsx`: compact diagnostic view
   for real persisted device-analysis results and backend-owned Device Knowledge
-  status. It polls read-only diagnostics only while enrichment is
-  `scheduled`/`running`, then stops after a terminal status.
+  status. It receives shared diagnostics state/actions from the command palette
+  instead of starting its own scan or polling loop.
+- `src/features/diagnostics/useDeviceAnalysisDiagnostics.ts`: shared frontend
+  state owner for startup `ensure_device_analysis`, manual Rescan, explicit
+  Analyze docs, bounded active polling, and product/diagnostic presentation
+  state.
 - `src/features/diagnostics/diagnosticFilter.ts`: simple client-side filter for
   already-loaded diagnostic application records.
 - `src/features/local-model/LocalModelStatusPanel.tsx`: compact optional Local
@@ -1981,7 +1997,9 @@ Rust/Tauri:
   metadata/documentation collection for affected applications, deterministic
   capability resolution, scan-state updates, manual force refresh, and
   scheduling targeted non-blocking Local AI enrichment after a valid base
-  analysis.
+  analysis. It also owns a small process-local phase marker for active startup
+  or manual scans so the frontend can distinguish application scanning from
+  local knowledge collection without persisting job history.
 - `src-tauri/src/device_knowledge.rs`: shared bounded Local AI Device Knowledge
   enrichment service and backend-owned enrichment status source. It wraps the
   existing dynamic capability-analysis pipeline, preserves
@@ -1995,8 +2013,9 @@ Rust/Tauri:
   updated, or removed, preserves stable detected IDs, applies detected
   application upserts/pruning, and exposes persisted state reads.
 - `src-tauri/src/scan_diagnostics.rs`: aggregates persisted scan diagnostics
-  cache state, inventory reconciliation counts, and Device Knowledge status for
-  the frontend without duplicating domain joins in React.
+  cache state, the active runtime device-analysis phase, inventory
+  reconciliation counts, and Device Knowledge status for the frontend without
+  duplicating domain joins in React.
 - `src-tauri/src/commands/mod.rs`: Tauri command handlers and DTO mapping.
 - `src-tauri/src/database/mod.rs`: database path, initialization, debug smoke
   check entry points.
@@ -2096,6 +2115,10 @@ Current SQLite-backed data available to frontend through IPC:
   completeness (`ready`, `indexing`, or `partial`), Local AI enrichment
   execution state (`scheduled`, `running`, `ready`, `degraded`, or `failed`), a
   bounded safe reason, and the most recent enrichment summary where available.
+- Process-local device-analysis phase diagnostics for the active startup or
+  manual scan (`idle`, `scanningApplications`, `collectingKnowledge`, or
+  `failed`). This is a UI observability signal only; it is not persisted and is
+  not a second scan cache or job-history system.
 - Scan cache state from SQLite, including latest successful scan timestamp,
   scanner version, current cache version, cache status, and refresh interval.
   This state is now a marker for latest successful inventory reconciliation; it

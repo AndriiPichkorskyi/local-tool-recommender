@@ -19,6 +19,7 @@ use crate::platform::ScanWarningSummary;
 pub struct ScanDiagnostics {
     pub last_scan_at: Option<String>,
     pub scan_cache: ScanCacheDiagnostic,
+    pub device_analysis_phase: DeviceAnalysisPhaseDiagnostic,
     pub inventory_reconciliation: Option<InventoryReconciliationDiagnostic>,
     pub refresh_error: Option<String>,
     pub scan_warnings: Option<ScanWarningSummary>,
@@ -43,6 +44,33 @@ pub struct ScanCacheDiagnostic {
     pub refresh_interval_seconds: i64,
     pub status: ScanCacheStatus,
     pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAnalysisPhaseDiagnostic {
+    pub phase: DeviceAnalysisPhaseStatus,
+    pub reason: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+impl DeviceAnalysisPhaseDiagnostic {
+    pub fn idle() -> Self {
+        Self {
+            phase: DeviceAnalysisPhaseStatus::Idle,
+            reason: None,
+            updated_at: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceAnalysisPhaseStatus {
+    Idle,
+    ScanningApplications,
+    CollectingKnowledge,
+    Failed,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -144,6 +172,7 @@ pub fn load_scan_diagnostics(
     repository: &Repository,
     platform: &str,
     scan_cache: ScanCacheDiagnostic,
+    device_analysis_phase: DeviceAnalysisPhaseDiagnostic,
     refresh_error: Option<String>,
     scan_warnings: Option<ScanWarningSummary>,
     inventory_reconciliation: Option<InventoryReconciliationDiagnostic>,
@@ -188,6 +217,7 @@ pub fn load_scan_diagnostics(
     Ok(ScanDiagnostics {
         last_scan_at,
         scan_cache,
+        device_analysis_phase,
         inventory_reconciliation,
         refresh_error,
         scan_warnings,
@@ -351,6 +381,7 @@ mod tests {
             &repository,
             "macos",
             test_scan_cache(None),
+            DeviceAnalysisPhaseDiagnostic::idle(),
             None,
             None,
             None,
@@ -358,6 +389,10 @@ mod tests {
 
         assert_eq!(diagnostics.last_scan_at, None);
         assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Missing);
+        assert_eq!(
+            diagnostics.device_analysis_phase.phase,
+            DeviceAnalysisPhaseStatus::Idle
+        );
         assert_eq!(diagnostics.refresh_error, None);
         assert_eq!(diagnostics.scan_warnings, None);
         assert_eq!(diagnostics.detected_application_count, 0);
@@ -413,6 +448,11 @@ mod tests {
             &repository,
             "macos",
             test_scan_cache(Some("2026-08-08 12:00:00")),
+            DeviceAnalysisPhaseDiagnostic {
+                phase: DeviceAnalysisPhaseStatus::CollectingKnowledge,
+                reason: Some("test phase".to_string()),
+                updated_at: Some("2026-08-08 12:00:01".to_string()),
+            },
             None,
             Some(ScanWarningSummary {
                 unavailable_metadata: 2,
@@ -431,6 +471,10 @@ mod tests {
             Some("2026-08-08 12:00:00")
         );
         assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
+        assert_eq!(
+            diagnostics.device_analysis_phase.phase,
+            DeviceAnalysisPhaseStatus::CollectingKnowledge
+        );
         assert_eq!(
             diagnostics
                 .scan_warnings
@@ -510,6 +554,7 @@ mod tests {
             &repository,
             "macos",
             test_scan_cache(Some(&scan_completed_at)),
+            DeviceAnalysisPhaseDiagnostic::idle(),
             None,
             None,
             None,

@@ -1,5 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::application_capability_resolution;
 use crate::application_evidence_collection::{
@@ -11,12 +12,79 @@ use crate::detected_application_sync::{
     self, ApplicationReconciliationPlan, ApplicationReconciliationSummary,
 };
 use crate::platform::{PlatformAdapter, ScanWarningSummary};
-use crate::scan_diagnostics::{self, ScanCacheDiagnostic, ScanCacheStatus, ScanDiagnostics};
+use crate::scan_diagnostics::{
+    self, DeviceAnalysisPhaseDiagnostic, DeviceAnalysisPhaseStatus, ScanCacheDiagnostic,
+    ScanCacheStatus, ScanDiagnostics,
+};
 
 pub const SCAN_CACHE_VERSION: i64 = 1;
 pub const SCAN_CACHE_REFRESH_INTERVAL_SECONDS: i64 = 24 * 60 * 60;
 
 static SCAN_GUARD: OnceLock<Mutex<()>> = OnceLock::new();
+static DEVICE_ANALYSIS_PHASE_STATE: OnceLock<Mutex<BTreeMap<String, RuntimeDeviceAnalysisPhase>>> =
+    OnceLock::new();
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RuntimeDeviceAnalysisPhase {
+    phase: DeviceAnalysisPhaseStatus,
+    reason: Option<String>,
+    updated_at: Option<String>,
+}
+
+pub fn device_analysis_phase_diagnostic(platform: &str) -> DeviceAnalysisPhaseDiagnostic {
+    let Some(phase_state) = DEVICE_ANALYSIS_PHASE_STATE.get() else {
+        return DeviceAnalysisPhaseDiagnostic::idle();
+    };
+    let Ok(phase_state) = phase_state.lock() else {
+        return DeviceAnalysisPhaseDiagnostic {
+            phase: DeviceAnalysisPhaseStatus::Failed,
+            reason: Some("device analysis phase state is unavailable".to_string()),
+            updated_at: Some(runtime_timestamp()),
+        };
+    };
+
+    phase_state
+        .get(platform)
+        .map(|phase| DeviceAnalysisPhaseDiagnostic {
+            phase: phase.phase.clone(),
+            reason: phase.reason.clone(),
+            updated_at: phase.updated_at.clone(),
+        })
+        .unwrap_or_else(DeviceAnalysisPhaseDiagnostic::idle)
+}
+
+fn set_device_analysis_phase(
+    platform: &str,
+    phase: DeviceAnalysisPhaseStatus,
+    reason: Option<String>,
+) {
+    let Ok(mut phase_state) = DEVICE_ANALYSIS_PHASE_STATE
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+    else {
+        return;
+    };
+
+    phase_state.insert(
+        platform.to_string(),
+        RuntimeDeviceAnalysisPhase {
+            phase,
+            reason,
+            updated_at: Some(runtime_timestamp()),
+        },
+    );
+}
+
+fn mark_device_analysis_failed(platform: &str) {
+    set_device_analysis_phase(
+        platform,
+        DeviceAnalysisPhaseStatus::Failed,
+        Some(
+            "Device Knowledge could not be refreshed; previously indexed recommendations may still be available."
+                .to_string(),
+        ),
+    );
+}
 
 pub fn load_cached_scan_diagnostics(
     repository: &Repository,
@@ -25,7 +93,15 @@ pub fn load_cached_scan_diagnostics(
     let platform = adapter.platform().as_str();
     let scan_cache = scan_cache_diagnostic(repository, platform)?;
 
-    scan_diagnostics::load_scan_diagnostics(repository, platform, scan_cache, None, None, None)
+    scan_diagnostics::load_scan_diagnostics(
+        repository,
+        platform,
+        scan_cache,
+        device_analysis_phase_diagnostic(platform),
+        None,
+        None,
+        None,
+    )
 }
 
 #[cfg(test)]
@@ -47,6 +123,7 @@ pub fn ensure_device_analysis(
                 repository,
                 platform,
                 preserved_cache,
+                device_analysis_phase_diagnostic(platform),
                 Some(error.to_string()),
                 None,
                 None,
@@ -88,6 +165,7 @@ where
                 repository,
                 platform.as_str(),
                 preserved_cache,
+                device_analysis_phase_diagnostic(platform.as_str()),
                 Some(error.to_string()),
                 None,
                 None,
@@ -155,17 +233,45 @@ fn run_incremental_device_analysis(
     adapter: &dyn PlatformAdapter,
 ) -> DatabaseResult<DeviceAnalysisRunResult> {
     let platform = adapter.platform().as_str().to_string();
-    let discovery_report = adapter.discover_applications_with_warnings()?;
-    let plan = detected_application_sync::reconcile_discovered_applications_for_platform(
+    set_device_analysis_phase(
+        &platform,
+        DeviceAnalysisPhaseStatus::ScanningApplications,
+        Some("Checking installed applications.".to_string()),
+    );
+
+    let discovery_report = match adapter.discover_applications_with_warnings() {
+        Ok(discovery_report) => discovery_report,
+        Err(error) => {
+            mark_device_analysis_failed(&platform);
+            return Err(error.into());
+        }
+    };
+    let plan = match detected_application_sync::reconcile_discovered_applications_for_platform(
         repository,
         &platform,
         discovery_report.applications,
-    )?;
+    ) {
+        Ok(plan) => plan,
+        Err(error) => {
+            mark_device_analysis_failed(&platform);
+            return Err(error);
+        }
+    };
     let changed_applications = plan.changed_current_applications();
+    if !changed_applications.is_empty() {
+        set_device_analysis_phase(
+            &platform,
+            DeviceAnalysisPhaseStatus::CollectingKnowledge,
+            Some("Collecting metadata and local documentation.".to_string()),
+        );
+    }
     let evidence_batch =
         application_evidence_collection::collect_local_application_evidence(&changed_applications);
 
-    repository.begin_immediate_transaction()?;
+    if let Err(error) = repository.begin_immediate_transaction() {
+        mark_device_analysis_failed(&platform);
+        return Err(error.into());
+    }
 
     let result = run_device_analysis_pipeline(
         repository,
@@ -177,11 +283,17 @@ fn run_incremental_device_analysis(
 
     match result {
         Ok(run_result) => {
-            repository.commit_transaction()?;
+            if let Err(error) = repository.commit_transaction() {
+                mark_device_analysis_failed(&platform);
+                return Err(error.into());
+            }
+
+            set_device_analysis_phase(&platform, DeviceAnalysisPhaseStatus::Idle, None);
 
             Ok(run_result)
         }
         Err(error) => {
+            mark_device_analysis_failed(&platform);
             if let Err(rollback_error) = repository.rollback_transaction() {
                 return Err(std::io::Error::other(format!(
                     "device analysis failed: {error}; rollback failed: {rollback_error}",
@@ -403,6 +515,7 @@ fn load_scan_diagnostics_with_run_result(
         repository,
         platform,
         scan_cache,
+        device_analysis_phase_diagnostic(platform),
         None,
         Some(run_result.warnings.clone()),
         Some(
@@ -530,6 +643,13 @@ fn acquire_scan_guard() -> DatabaseResult<MutexGuard<'static, ()>> {
         .get_or_init(|| Mutex::new(()))
         .lock()
         .map_err(|_| std::io::Error::other("device analysis scan guard is poisoned").into())
+}
+
+fn runtime_timestamp() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs().to_string())
+        .unwrap_or_else(|_| "0".to_string())
 }
 
 fn timestamp_seconds(value: &str) -> Option<i64> {
@@ -729,6 +849,10 @@ mod tests {
 
         assert_eq!(adapter.call_count(), 1);
         assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
+        assert_eq!(
+            diagnostics.device_analysis_phase.phase,
+            DeviceAnalysisPhaseStatus::Idle
+        );
         assert_eq!(repository.count_scan_state()?, 1);
         assert_eq!(repository.count_detected_applications()?, 1);
 
@@ -966,6 +1090,10 @@ mod tests {
         assert_eq!(repository.count_detected_applications()?, 1);
         assert_eq!(repository.count_application_metadata()?, 1);
         assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Stale);
+        assert_eq!(
+            diagnostics.device_analysis_phase.phase,
+            DeviceAnalysisPhaseStatus::Failed
+        );
         assert!(diagnostics.refresh_error.is_some());
 
         Ok(())

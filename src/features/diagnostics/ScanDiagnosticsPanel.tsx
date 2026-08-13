@@ -1,16 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import EmptyState from "../../components/states/EmptyState";
 import ErrorState from "../../components/states/ErrorState";
 import LoadingState from "../../components/states/LoadingState";
 import Button from "../../components/ui/Button";
 import Input from "../../components/ui/Input";
-import {
-  analyzeDynamicCapabilities,
-  ensureDeviceAnalysis,
-  forceDeviceAnalysisRescan,
-  formatTauriError,
-  getScanDiagnostics,
-} from "../../services/tauri";
 import type {
   CapabilityEvidenceRecord,
   CatalogMatchStatus,
@@ -19,84 +12,36 @@ import type {
 } from "../../types/ipc";
 import { deviceKnowledgeStatusPresentation } from "./deviceKnowledgePresentation.js";
 import { filterDiagnosticApplications } from "./diagnosticFilter";
+import type { DiagnosticsStatus } from "./useDeviceAnalysisDiagnostics";
 
-type DiagnosticsStatus = "loading" | "ready" | "rescanning" | "analyzing" | "failed";
-const DEVICE_KNOWLEDGE_POLL_INTERVAL_MS = 1_500;
+type ScanDiagnosticsPanelProps = {
+  analysisMessage: string;
+  diagnostics: ScanDiagnostics | null;
+  errorMessage: string;
+  onAnalyzeDocs: () => void;
+  onRescan: () => void;
+  onRetry: () => void;
+  status: DiagnosticsStatus;
+};
 
 /**
  * Compact diagnostic view for real persisted device-analysis results.
  */
-export default function ScanDiagnosticsPanel() {
-  const [diagnostics, setDiagnostics] = useState<ScanDiagnostics | null>(null);
+export default function ScanDiagnosticsPanel({
+  analysisMessage,
+  diagnostics,
+  errorMessage,
+  onAnalyzeDocs,
+  onRescan,
+  onRetry,
+  status,
+}: ScanDiagnosticsPanelProps) {
   const [filterQuery, setFilterQuery] = useState("");
-  const [status, setStatus] = useState<DiagnosticsStatus>("loading");
-  const [errorMessage, setErrorMessage] = useState("");
-  const [analysisMessage, setAnalysisMessage] = useState("");
-
-  useEffect(() => {
-    let isCancelled = false;
-
-    ensureDiagnostics()
-      .then((nextDiagnostics) => {
-        if (!isCancelled) {
-          setDiagnostics(nextDiagnostics);
-          if (nextDiagnostics.refreshError) {
-            setErrorMessage(nextDiagnostics.refreshError);
-            setStatus("failed");
-          } else {
-            setStatus("ready");
-          }
-        }
-      })
-      .catch((error: unknown) => {
-        if (!isCancelled) {
-          setErrorMessage(formatTauriError(error));
-          setStatus("failed");
-        }
-      });
-
-    return () => {
-      isCancelled = true;
-    };
-  }, []);
 
   const knowledgePresentation = useMemo(
     () => (diagnostics ? deviceKnowledgeStatusPresentation(diagnostics.deviceKnowledge) : null),
     [diagnostics],
   );
-
-  useEffect(() => {
-    if (!knowledgePresentation?.shouldPoll) {
-      return;
-    }
-
-    let isCancelled = false;
-    const timer = window.setInterval(() => {
-      getScanDiagnostics()
-        .then((nextDiagnostics) => {
-          if (!isCancelled) {
-            setDiagnostics(nextDiagnostics);
-            if (nextDiagnostics.refreshError) {
-              setErrorMessage(nextDiagnostics.refreshError);
-              setStatus("failed");
-            } else if (status !== "rescanning" && status !== "analyzing") {
-              setStatus("ready");
-            }
-          }
-        })
-        .catch((error: unknown) => {
-          if (!isCancelled) {
-            setErrorMessage(formatTauriError(error));
-            setStatus("failed");
-          }
-        });
-    }, DEVICE_KNOWLEDGE_POLL_INTERVAL_MS);
-
-    return () => {
-      isCancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [knowledgePresentation?.shouldPoll, status]);
 
   const filteredApplications = useMemo(
     () => (diagnostics ? filterDiagnosticApplications(diagnostics.applications, filterQuery) : []),
@@ -104,62 +49,6 @@ export default function ScanDiagnosticsPanel() {
   );
   const isRescanning = status === "rescanning";
   const isAnalyzing = status === "analyzing";
-
-  async function handleRescan() {
-    if (isRescanning || isAnalyzing) {
-      return;
-    }
-
-    setStatus("rescanning");
-    setErrorMessage("");
-
-    try {
-      const nextDiagnostics = await forceDeviceAnalysisRescan();
-
-      setDiagnostics(nextDiagnostics);
-      if (nextDiagnostics.refreshError) {
-        setErrorMessage(nextDiagnostics.refreshError);
-        setStatus("failed");
-      } else {
-        setStatus("ready");
-      }
-    } catch (error: unknown) {
-      setErrorMessage(formatTauriError(error));
-      setStatus("failed");
-    }
-  }
-
-  async function handleCapabilityAnalysis() {
-    if (isRescanning || isAnalyzing) {
-      return;
-    }
-
-    setStatus("analyzing");
-    setErrorMessage("");
-    setAnalysisMessage("");
-
-    try {
-      const summary = await analyzeDynamicCapabilities(8);
-      const nextDiagnostics = await getScanDiagnostics();
-
-      setDiagnostics(nextDiagnostics);
-      setAnalysisMessage(
-        `Analyzed ${summary.sourcesAnalyzed} source(s), reused ${summary.capabilitiesReused}, created ${summary.capabilitiesCreated}, evidence ${summary.evidenceRecords}.`,
-      );
-      setStatus(nextDiagnostics.refreshError ? "failed" : "ready");
-      if (nextDiagnostics.refreshError) {
-        setErrorMessage(nextDiagnostics.refreshError);
-      }
-    } catch (error: unknown) {
-      setErrorMessage(formatTauriError(error));
-      try {
-        setDiagnostics(await getScanDiagnostics());
-      } catch {
-        // Keep the original Analyze docs error visible when diagnostics refresh also fails.
-      }
-      setStatus("failed");
-    }
-  }
 
   if (status === "loading") {
     return (
@@ -177,24 +66,7 @@ export default function ScanDiagnosticsPanel() {
       <section className="scan-diagnostics" aria-label="Device analysis">
         <ErrorState
           description={errorMessage || "Could not read persisted scan diagnostics."}
-          onRetry={() => {
-            setStatus("loading");
-            setErrorMessage("");
-            loadDiagnostics()
-              .then((nextDiagnostics) => {
-                setDiagnostics(nextDiagnostics);
-                if (nextDiagnostics.refreshError) {
-                  setErrorMessage(nextDiagnostics.refreshError);
-                  setStatus("failed");
-                } else {
-                  setStatus("ready");
-                }
-              })
-              .catch((error: unknown) => {
-                setErrorMessage(formatTauriError(error));
-                setStatus("failed");
-              });
-          }}
+          onRetry={onRetry}
           title="Device analysis unavailable"
         />
       </section>
@@ -210,7 +82,7 @@ export default function ScanDiagnosticsPanel() {
       <section className="scan-diagnostics" aria-label="Device analysis">
         <EmptyState
           action={
-            <Button isLoading={isRescanning} onClick={handleRescan} variant="primary">
+            <Button isLoading={isRescanning} onClick={onRescan} variant="primary">
               Scan device
             </Button>
           }
@@ -241,7 +113,7 @@ export default function ScanDiagnosticsPanel() {
           <Button
             disabled={isAnalyzing}
             isLoading={isRescanning}
-            onClick={handleRescan}
+            onClick={onRescan}
             size="small"
             variant="primary"
           >
@@ -250,7 +122,7 @@ export default function ScanDiagnosticsPanel() {
           <Button
             disabled={isRescanning}
             isLoading={isAnalyzing}
-            onClick={handleCapabilityAnalysis}
+            onClick={onAnalyzeDocs}
             size="small"
             variant="secondary"
           >
@@ -346,14 +218,6 @@ export default function ScanDiagnosticsPanel() {
       )}
     </section>
   );
-}
-
-async function ensureDiagnostics(): Promise<ScanDiagnostics> {
-  return ensureDeviceAnalysis();
-}
-
-async function loadDiagnostics(): Promise<ScanDiagnostics> {
-  return ensureDiagnostics();
 }
 
 function DeviceKnowledgeStatusSummary({

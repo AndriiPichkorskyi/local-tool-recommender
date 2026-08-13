@@ -6,7 +6,9 @@ import Button from "../../components/ui/Button";
 import Input from "../../components/ui/Input";
 import { formatTauriError, getRecommendationsForQuery } from "../../services/tauri";
 import type { RecommendationPipelineResult } from "../../types/ipc";
+import DeviceKnowledgeStatusBar from "../diagnostics/DeviceKnowledgeStatusBar";
 import ScanDiagnosticsPanel from "../diagnostics/ScanDiagnosticsPanel";
+import { useDeviceAnalysisDiagnostics } from "../diagnostics/useDeviceAnalysisDiagnostics";
 import LocalModelStatusPanel from "../local-model/LocalModelStatusPanel";
 import RecommendationList from "../recommendations/RecommendationList";
 import {
@@ -37,6 +39,8 @@ export default function CommandPalette() {
   const [query, setQuery] = useState("");
   const [queryError, setQueryError] = useState("");
   const requestSequence = useRef(0);
+  const localAiSetupRef = useRef<HTMLDivElement>(null);
+  const deviceAnalysis = useDeviceAnalysisDiagnostics();
   const isLoading = state.status === "loading";
 
   async function submitQuery(nextQuery = query) {
@@ -72,6 +76,11 @@ export default function CommandPalette() {
         status: "error",
       });
     }
+  }
+
+  function focusLocalAiSetup() {
+    localAiSetupRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    localAiSetupRef.current?.focus({ preventScroll: true });
   }
 
   function renderBody() {
@@ -152,11 +161,26 @@ export default function CommandPalette() {
         </Button>
       </form>
 
+      <DeviceKnowledgeStatusBar
+        onSetupLocalAi={focusLocalAiSetup}
+        presentation={deviceAnalysis.productPresentation}
+      />
+
       <div className="command-palette__body">{renderBody()}</div>
 
-      <LocalModelStatusPanel />
+      <div ref={localAiSetupRef} tabIndex={-1} className="command-palette__local-ai-anchor">
+        <LocalModelStatusPanel />
+      </div>
 
-      <ScanDiagnosticsPanel />
+      <ScanDiagnosticsPanel
+        analysisMessage={deviceAnalysis.analysisMessage}
+        diagnostics={deviceAnalysis.diagnostics}
+        errorMessage={deviceAnalysis.errorMessage}
+        onAnalyzeDocs={deviceAnalysis.analyzeDocs}
+        onRescan={deviceAnalysis.rescan}
+        onRetry={deviceAnalysis.load}
+        status={deviceAnalysis.status}
+      />
     </section>
   );
 }

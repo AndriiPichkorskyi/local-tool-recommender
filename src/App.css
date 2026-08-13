@@ -167,9 +167,66 @@ kbd {
   flex: 1;
 }
 
+.device-knowledge-status {
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid #e3e6df;
+  background: #f8faf7;
+}
+
+.device-knowledge-status__content {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+}
+
+.device-knowledge-status__indicator {
+  width: 9px;
+  height: 9px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: #247f6d;
+  box-shadow: 0 0 0 3px rgba(36, 127, 109, 0.12);
+}
+
+.device-knowledge-status h2 {
+  font-size: 0.88rem;
+}
+
+.device-knowledge-status p {
+  color: #647066;
+  font-size: 0.8rem;
+}
+
+.device-knowledge-status--busy .device-knowledge-status__indicator {
+  background: #315f8f;
+  box-shadow: 0 0 0 3px rgba(49, 95, 143, 0.12);
+}
+
+.device-knowledge-status--partial .device-knowledge-status__indicator,
+.device-knowledge-status--localAiUnavailable .device-knowledge-status__indicator {
+  background: #906820;
+  box-shadow: 0 0 0 3px rgba(144, 104, 32, 0.14);
+}
+
+.device-knowledge-status--error .device-knowledge-status__indicator {
+  background: #b6473b;
+  box-shadow: 0 0 0 3px rgba(182, 71, 59, 0.12);
+}
+
 .command-palette__body {
   min-height: 300px;
   padding: 14px;
+}
+
+.command-palette__local-ai-anchor:focus {
+  outline: 3px solid rgba(36, 151, 130, 0.18);
+  outline-offset: -3px;
 }
 
 .local-model {
@@ -938,6 +995,7 @@ kbd {
 
   .command-palette__header,
   .command-palette__search,
+  .device-knowledge-status,
   .scan-diagnostics__header,
   .recommendation-item__header,
   .instruction-panel__footer {
@@ -955,6 +1013,10 @@ kbd {
   .scan-diagnostics__filter p {
     padding-bottom: 0;
     white-space: normal;
+  }
+
+  .device-knowledge-status {
+    align-items: stretch;
   }
 
   .recommendation-item__actions {

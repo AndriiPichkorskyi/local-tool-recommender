@@ -1,6 +1,19 @@
 // @ts-check
 
 /** @typedef {import("../../types/ipc").DeviceKnowledgeDiagnostic} DeviceKnowledgeDiagnostic */
+/** @typedef {import("../../types/ipc").ScanDiagnostics} ScanDiagnostics */
+
+/**
+ * @typedef {Object} ProductDeviceKnowledgePresentation
+ * @property {"scanningApplications" | "collectingKnowledge" | "analyzingDocumentation" | "ready" | "partial" | "localAiUnavailable" | "error"} state
+ * @property {string} title
+ * @property {string} message
+ * @property {string | null} detail
+ * @property {"busy" | "ready" | "partial" | "localAiUnavailable" | "error"} tone
+ * @property {boolean} isBusy
+ * @property {boolean} shouldPoll
+ * @property {boolean} showLocalAiSetup
+ */
 
 /**
  * @param {DeviceKnowledgeDiagnostic} deviceKnowledge
@@ -62,4 +75,194 @@ export function deviceKnowledgeStatusPresentation(deviceKnowledge) {
     shouldPoll: false,
     tone: "ready",
   };
+}
+
+/**
+ * Product-facing readiness copy for the command palette surface.
+ *
+ * @param {{ activityStatus?: "loading" | "ready" | "rescanning" | "analyzing" | "failed", diagnostics: ScanDiagnostics | null, isLoading?: boolean, errorMessage?: string }} input
+ * @returns {ProductDeviceKnowledgePresentation}
+ */
+export function productDeviceKnowledgeStatusPresentation({
+  activityStatus = "ready",
+  diagnostics,
+  isLoading = false,
+  errorMessage = "",
+}) {
+  if (!diagnostics) {
+    if (errorMessage) {
+      return productErrorPresentation();
+    }
+
+    return {
+      state: "scanningApplications",
+      title: "Checking installed applications",
+      message: "Preparing local app knowledge in the background.",
+      detail: "You can still search for keyword-supported tasks.",
+      tone: "busy",
+      isBusy: true,
+      shouldPoll: isLoading,
+      showLocalAiSetup: false,
+    };
+  }
+
+  if (activityStatus === "failed" && errorMessage) {
+    return productErrorPresentation();
+  }
+
+  if (activityStatus === "analyzing") {
+    return analyzingDocumentationPresentation();
+  }
+
+  if (
+    activityStatus === "rescanning" &&
+    diagnostics.deviceAnalysisPhase.phase !== "collectingKnowledge"
+  ) {
+    return {
+      state: "scanningApplications",
+      title: "Checking installed applications",
+      message: "Refreshing the local app inventory.",
+      detail: "Basic keyword-supported recommendations stay available while this runs.",
+      tone: "busy",
+      isBusy: true,
+      shouldPoll: true,
+      showLocalAiSetup: false,
+    };
+  }
+
+  if (diagnostics.refreshError || diagnostics.deviceAnalysisPhase.phase === "failed") {
+    return productErrorPresentation();
+  }
+
+  if (diagnostics.deviceAnalysisPhase.phase === "scanningApplications") {
+    return {
+      state: "scanningApplications",
+      title: "Checking installed applications",
+      message: "Looking for local apps before updating Device Knowledge.",
+      detail: "Basic keyword-supported recommendations stay available while this runs.",
+      tone: "busy",
+      isBusy: true,
+      shouldPoll: true,
+      showLocalAiSetup: false,
+    };
+  }
+
+  if (diagnostics.deviceAnalysisPhase.phase === "collectingKnowledge") {
+    return {
+      state: "collectingKnowledge",
+      title: "Collecting local app knowledge",
+      message: "Reading app metadata and local documentation for changed applications.",
+      detail: "You can keep searching while Device Knowledge catches up.",
+      tone: "busy",
+      isBusy: true,
+      shouldPoll: true,
+      showLocalAiSetup: false,
+    };
+  }
+
+  if (
+    diagnostics.deviceKnowledge.enrichmentStatus === "scheduled" ||
+    diagnostics.deviceKnowledge.enrichmentStatus === "running"
+  ) {
+    return analyzingDocumentationPresentation();
+  }
+
+  if (diagnostics.deviceKnowledge.enrichmentStatus === "failed") {
+    return productErrorPresentation();
+  }
+
+  if (
+    diagnostics.deviceKnowledge.enrichmentStatus === "degraded" &&
+    reasonLooksLikeLocalAiUnavailable(diagnostics.deviceKnowledge.reason)
+  ) {
+    return {
+      state: "localAiUnavailable",
+      title: "Device Knowledge partially ready",
+      message: "Local AI is unavailable, so capability coverage is limited.",
+      detail: "Keyword-supported tasks and existing local knowledge remain usable.",
+      tone: "localAiUnavailable",
+      isBusy: false,
+      shouldPoll: false,
+      showLocalAiSetup: true,
+    };
+  }
+
+  if (
+    diagnostics.deviceKnowledge.enrichmentStatus === "degraded" ||
+    diagnostics.deviceKnowledge.completeness === "partial"
+  ) {
+    return {
+      state: "partial",
+      title: "Device Knowledge partially ready",
+      message: "Some local capability coverage is still incomplete.",
+      detail: "Keyword-supported tasks and existing local knowledge remain usable.",
+      tone: "partial",
+      isBusy: false,
+      shouldPoll: false,
+      showLocalAiSetup: false,
+    };
+  }
+
+  return {
+    state: "ready",
+    title: "Device Knowledge ready",
+    message: "Local app knowledge is up to date.",
+    detail: diagnostics.deviceKnowledge.reason ?? null,
+    tone: "ready",
+    isBusy: false,
+    shouldPoll: false,
+    showLocalAiSetup: false,
+  };
+}
+
+/**
+ * @returns {ProductDeviceKnowledgePresentation}
+ */
+function analyzingDocumentationPresentation() {
+  return {
+    state: "analyzingDocumentation",
+    title: "Basic recommendations are ready",
+    message: "Local AI is analyzing documentation in the background.",
+    detail: "Search remains usable; capability coverage improves as analysis finishes.",
+    tone: "busy",
+    isBusy: true,
+    shouldPoll: true,
+    showLocalAiSetup: false,
+  };
+}
+
+/**
+ * @returns {ProductDeviceKnowledgePresentation}
+ */
+function productErrorPresentation() {
+  return {
+    state: "error",
+    title: "Could not update Device Knowledge",
+    message: "Previously indexed recommendations may still be available.",
+    detail: "Try again from Device analysis when you are ready.",
+    tone: "error",
+    isBusy: false,
+    shouldPoll: false,
+    showLocalAiSetup: false,
+  };
+}
+
+/**
+ * @param {string | null} reason
+ */
+function reasonLooksLikeLocalAiUnavailable(reason) {
+  if (!reason) {
+    return false;
+  }
+
+  const lowerReason = reason.toLowerCase();
+
+  return (
+    lowerReason.includes("local ai") ||
+    lowerReason.includes("ollama") ||
+    lowerReason.includes("provider") ||
+    lowerReason.includes("model") ||
+    lowerReason.includes("embedding") ||
+    lowerReason.includes("unavailable")
+  );
 }
