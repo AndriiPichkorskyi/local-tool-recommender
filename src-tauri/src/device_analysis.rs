@@ -58,6 +58,26 @@ pub fn ensure_device_analysis(
     }
 }
 
+pub fn ensure_device_analysis_with_local_ai_enrichment<S>(
+    repository: &Repository,
+    adapter: &dyn PlatformAdapter,
+    schedule_local_ai_enrichment: S,
+) -> DatabaseResult<ScanDiagnostics>
+where
+    S: FnOnce(String),
+{
+    let platform = adapter.platform().as_str().to_string();
+    let diagnostics = ensure_device_analysis(repository, adapter)?;
+
+    schedule_local_ai_enrichment_if_base_ready(
+        &platform,
+        &diagnostics,
+        schedule_local_ai_enrichment,
+    );
+
+    Ok(diagnostics)
+}
+
 pub fn force_refresh_device_analysis(
     repository: &Repository,
     adapter: &dyn PlatformAdapter,
@@ -67,6 +87,26 @@ pub fn force_refresh_device_analysis(
     let run_result = run_full_device_analysis(repository, adapter)?;
 
     load_scan_diagnostics_with_warnings(repository, adapter, run_result.warnings)
+}
+
+pub fn force_refresh_device_analysis_with_local_ai_enrichment<S>(
+    repository: &Repository,
+    adapter: &dyn PlatformAdapter,
+    schedule_local_ai_enrichment: S,
+) -> DatabaseResult<ScanDiagnostics>
+where
+    S: FnOnce(String),
+{
+    let platform = adapter.platform().as_str().to_string();
+    let diagnostics = force_refresh_device_analysis(repository, adapter)?;
+
+    schedule_local_ai_enrichment_if_base_ready(
+        &platform,
+        &diagnostics,
+        schedule_local_ai_enrichment,
+    );
+
+    Ok(diagnostics)
 }
 
 pub fn scan_cache_diagnostic(
@@ -201,6 +241,18 @@ fn load_scan_diagnostics_with_warnings(
     let scan_cache = scan_cache_diagnostic(repository, platform)?;
 
     scan_diagnostics::load_scan_diagnostics(repository, platform, scan_cache, None, Some(warnings))
+}
+
+fn schedule_local_ai_enrichment_if_base_ready<S>(
+    platform: &str,
+    diagnostics: &ScanDiagnostics,
+    schedule_local_ai_enrichment: S,
+) where
+    S: FnOnce(String),
+{
+    if diagnostics.refresh_error.is_none() {
+        schedule_local_ai_enrichment(platform.to_string());
+    }
 }
 
 struct DeviceAnalysisRunResult {
@@ -355,13 +407,14 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
     use crate::database::models::{
-        ApplicationMetadataRecord, ApplicationRecord, CapabilityRecord, DetectedApplicationRecord,
+        ApplicationCapabilityRecord, ApplicationMetadataRecord, ApplicationRecord,
+        CapabilityRecord, DetectedApplicationRecord,
     };
     use crate::platform::{
         DiscoveredApplication, LaunchTarget, PlatformError, PlatformKind, PlatformResult,
@@ -469,6 +522,116 @@ mod tests {
         assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
         assert_eq!(repository.count_scan_state()?, 1);
         assert_eq!(repository.count_detected_applications()?, 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn clean_first_run_builds_base_device_knowledge_and_schedules_local_ai() -> DatabaseResult<()> {
+        let root = unique_test_directory("first-run-device-knowledge");
+        let app_path = root.join("Preview.app");
+        let repository = seeded_repository()?;
+        repository.upsert_application_capability(&ApplicationCapabilityRecord {
+            application_id: "macos-preview".to_string(),
+            capability_id: "image.convert".to_string(),
+            confidence: 0.95,
+        })?;
+        write_app_bundle(
+            &app_path,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.apple.Preview</string>
+  <key>CFBundleName</key>
+  <string>Preview</string>
+  <key>CFBundleHelpBookFolder</key>
+  <string>Preview Help</string>
+  <key>CFBundleHelpBookName</key>
+  <string>Preview Help</string>
+</dict>
+</plist>
+"#,
+        );
+        fs::create_dir_all(
+            app_path
+                .join("Contents")
+                .join("Resources")
+                .join("Preview Help"),
+        )
+        .expect("fixture help book should be created");
+        let adapter = FakePlatformAdapter::new(vec![discovered_application(
+            "Preview",
+            Some("com.apple.Preview"),
+            &app_path.to_string_lossy(),
+        )]);
+        let scheduled_platform = Rc::new(RefCell::new(None));
+        let scheduled_platform_for_closure = Rc::clone(&scheduled_platform);
+
+        let diagnostics =
+            ensure_device_analysis_with_local_ai_enrichment(&repository, &adapter, |platform| {
+                *scheduled_platform_for_closure.borrow_mut() = Some(platform);
+            })?;
+
+        assert_eq!(adapter.call_count(), 1);
+        assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
+        assert_eq!(diagnostics.detected_application_count, 1);
+        assert_eq!(repository.count_scan_state()?, 1);
+        assert_eq!(repository.count_detected_applications()?, 1);
+        assert!(repository.count_application_metadata()? > 0);
+        assert!(repository.count_documentation_sources()? > 0);
+        assert!(repository.count_capability_evidence()? > 0);
+        assert_eq!(
+            scheduled_platform.borrow().as_deref(),
+            Some(PlatformKind::Macos.as_str())
+        );
+
+        remove_test_directory(&root);
+
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_cache_schedules_enrichment_without_rescanning() -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        let adapter = FakePlatformAdapter::new(vec![discovered_application(
+            "Preview",
+            Some("com.apple.Preview"),
+            "/Applications/Preview.app",
+        )]);
+        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+        let fresh_timestamp = repository.current_timestamp()?;
+        repository.upsert_scan_state(&scan_state("macos", &fresh_timestamp, SCAN_CACHE_VERSION))?;
+        let scheduled = Rc::new(Cell::new(false));
+        let scheduled_for_closure = Rc::clone(&scheduled);
+
+        let diagnostics =
+            ensure_device_analysis_with_local_ai_enrichment(&repository, &adapter, |_| {
+                scheduled_for_closure.set(true)
+            })?;
+
+        assert_eq!(adapter.call_count(), 0);
+        assert_eq!(diagnostics.scan_cache.status, ScanCacheStatus::Fresh);
+        assert!(scheduled.get());
+
+        Ok(())
+    }
+
+    #[test]
+    fn base_analysis_failure_does_not_schedule_local_ai() -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        let adapter = FakePlatformAdapter::failing(PlatformKind::Macos);
+        let scheduled = Rc::new(Cell::new(false));
+        let scheduled_for_closure = Rc::clone(&scheduled);
+
+        let result = ensure_device_analysis_with_local_ai_enrichment(&repository, &adapter, |_| {
+            scheduled_for_closure.set(true)
+        });
+
+        assert!(result.is_err());
+        assert_eq!(adapter.call_count(), 1);
+        assert_eq!(repository.count_scan_state()?, 0);
+        assert!(!scheduled.get());
 
         Ok(())
     }

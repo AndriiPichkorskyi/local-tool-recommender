@@ -35,9 +35,10 @@ Week 4 architectural boundary update:
 - Device Knowledge is the persisted device-specific knowledge in the existing
   SQLite/repository model. It is not a separate database or schema abstraction.
 - Current implementation details in this document must be read separately from
-  target Week 4 lifecycle behavior. Planned first-run indexing and incremental
-  reconciliation are not automatically implemented unless explicitly listed as
-  current behavior.
+  target lifecycle behavior. Automatic first-run indexing is implemented as a
+  bounded base device-analysis stage plus non-blocking Local AI enrichment;
+  broad incremental application reconciliation remains target behavior for a
+  later card.
 
 ## 1. Architecture Overview
 
@@ -149,9 +150,10 @@ Current status of that target:
   application sync into SQLite, SQLite initialization, migrations, repository
   layer, metadata/documentation/evidence persistence schema, macOS local
   metadata/documentation collection, deterministic capability evidence
-  resolution, bounded local-AI capability extraction from persisted
-  documentation/metadata, dynamic capability canonicalization, SQLite-backed
-  capability embeddings, semantic capability retrieval with OOD rejection,
+  resolution, automatic bounded local-AI capability extraction from persisted
+  documentation/metadata after base device analysis, dynamic capability
+  canonicalization, SQLite-backed capability embeddings, semantic capability
+  retrieval with OOD rejection,
   optional Qwen shortlist resolution, candidate resolution, deterministic
   ranking, deterministic recommendation explanation generation, SQLite-backed
   scan caching, Ollama local-AI provider integration, keyword-fast-path hybrid
@@ -234,7 +236,9 @@ primary recommendation results. It does not submit natural-language intent
 queries and does not rank applications. It can show dynamic capability catalog
 counts, embedding index status, documentation-analysis status/errors, and can
 start a bounded explicit documentation capability-analysis pass for development
-verification.
+verification. Normal first-run Device Knowledge creation no longer depends on
+that button because `ensure_device_analysis` schedules the same enrichment
+service automatically after the base analysis succeeds.
 
 ## 3. Platform Adapter Architecture
 
@@ -381,8 +385,9 @@ evidence persistence have accepted it.
 
 ### Current implementation
 
-The current device-analysis lifecycle is cache-aware but still snapshot-based
-when it refreshes:
+The current first-run/device-analysis lifecycle is cache-aware, automatically
+starts bounded Local AI enrichment after a valid base analysis, and is still
+snapshot-based when it refreshes:
 
 ```text
 ensure_device_analysis
@@ -410,23 +415,30 @@ read persisted diagnostics      run full device-analysis pipeline
                                 |
                                 v
                          update scan_state only on success
+                                |
+                                v
+                         schedule non-blocking Local AI enrichment
 ```
 
 Current full refresh behavior:
 
 - Fresh cache reads persisted diagnostics without scanning.
+- Fresh cache still schedules the idempotent bounded Local AI enrichment path so
+  previously collected documentation can be analyzed without forcing a rescan.
 - Missing, stale, or scanner-version-mismatched cache runs a full platform
   scan.
-- Manual Rescan also runs a full platform scan.
+- Manual Rescan also runs a full platform scan and schedules the same
+  non-blocking enrichment path after the base refresh succeeds.
 - Detected applications absent from the latest scanner output are pruned for
   the platform.
 - Collected application metadata, documentation sources, documentation-analysis
   state linked through those sources, and non-Local-AI capability evidence for
   the platform are regenerated during the current full-snapshot refresh.
-- Existing `local_ai_documentation` evidence is not produced by
-  `ensure_device_analysis`; it is written only by the explicit
-  `analyze_dynamic_capabilities` path and remains tied to its owning detected
-  application until repository ownership rules remove that device state.
+- `local_ai_documentation` evidence is produced by the shared
+  `device_knowledge` enrichment service. `ensure_device_analysis` and manual
+  Rescan schedule that service in the background after base analysis succeeds;
+  the diagnostic `analyze_dynamic_capabilities` command can still run the same
+  service explicitly.
 - The scan marker is updated only after discovery, sync, collection, and
   deterministic capability resolution succeed.
 - If an automatic refresh fails while an older cache exists, the previous
@@ -434,21 +446,18 @@ Current full refresh behavior:
 
 The current full refresh is not yet application-level incremental
 reconciliation. It does not classify every application as unchanged, new,
-changed, or removed and then process only affected applications. It also does
-not automatically run Local AI documentation analysis as part of
-`ensure_device_analysis`; the implemented local-AI documentation analysis path
-is a bounded explicit diagnostic/development action exposed by
-`analyze_dynamic_capabilities`.
+changed, or removed and then process only affected applications.
 
-`documentation_analysis_state` does provide source-level reuse for that explicit
-Local AI analysis path: a documentation source already marked `succeeded` is
-skipped when the source content hash, extraction model, and embedding model are
-unchanged. A changed source, changed extraction model, changed embedding model,
-or previous failed state is eligible for analysis again.
+`documentation_analysis_state` provides source-level reuse for both automatic
+and explicit Local AI analysis: a documentation source already marked
+`succeeded` is skipped when the source content hash, extraction model, and
+embedding model are unchanged. A changed source, changed extraction model,
+changed embedding model, or previous failed state is eligible for analysis
+again.
 
-### Target Week 4 first-run lifecycle
+### Current first-run lifecycle
 
-The target first-run Device Knowledge lifecycle is:
+The current first-run Device Knowledge lifecycle is:
 
 ```text
 First application run
@@ -484,7 +493,7 @@ Ensure capability embeddings
 Device Knowledge ready
 ```
 
-Target first-run behavior:
+Current first-run behavior:
 
 - Local AI is required for full dynamic capability discovery and full semantic
   coverage, but not for every application function.
@@ -496,9 +505,11 @@ Target first-run behavior:
   rather than complete.
 - The UI/system state should expose partial/degraded knowledge instead of
   implying the device has been fully analyzed.
-- Local AI analysis may run incrementally or in the background where
-  appropriate and should not freeze the primary recommendation UI for a long
-  indexing operation.
+- Local AI analysis is scheduled in the background after base analysis and does
+  not block the primary recommendation UI until every local documentation source
+  has been analyzed.
+- A process-local guard prevents concurrent automatic/manual Local AI enrichment
+  runs for the same platform. Duplicate attempts become a recoverable no-op.
 - The lifecycle remains local-first. It does not imply a cloud-AI dependency,
   online crawling, or continuous filesystem monitoring.
 
@@ -687,10 +698,12 @@ Current implementation:
   concrete `detected_applications` row.
 - Deterministic capability rules read bounded text from local documentation
   sources and only match explicit phrases for existing seeded capabilities.
-- A bounded explicit local-AI analysis path can read persisted documentation
-  sources plus a clipped metadata summary, ask Qwen3 1.7B for structured
-  capability proposals, and persist only backend-validated accepted evidence.
-  The prompt instructs the model to use only the supplied source, avoid general
+- A bounded Local AI analysis service can read persisted documentation sources
+  plus a clipped metadata summary, ask Qwen3 1.7B for structured capability
+  proposals, and persist only backend-validated accepted evidence. It is
+  scheduled automatically after successful base device analysis and remains
+  available through the diagnostic `analyze_dynamic_capabilities` command. The
+  prompt instructs the model to use only the supplied source, avoid general
   application knowledge, return JSON only, and never assign persistent IDs.
 - Documentation analysis is incremental through
   `documentation_analysis_state`, which records the source content hash,
@@ -1762,50 +1775,50 @@ the current MVP foundation.
 
 ## 16. Current vs Planned Implementation Status
 
-| Component                                | Status                                        |
-| ---------------------------------------- | --------------------------------------------- |
-| React command-palette UI                 | Implemented with diagnostic scan panel        |
-| Reusable MVP UI components/states        | Implemented                                   |
-| Frontend Tauri service layer             | Implemented                                   |
-| Tauri IPC                                | Implemented                                   |
-| Rust backend structure                   | Implemented                                   |
-| SQLite initialization                    | Implemented                                   |
-| SQLite migrations                        | Implemented                                   |
-| Repository layer                         | Implemented                                   |
-| Curated capability/application seed      | Implemented                                   |
-| Database-backed catalog/test access      | Implemented                                   |
-| Database-backed main CommandPalette flow | Implemented for recommendations + diagnostics |
-| Diagnostic scan-results view             | Implemented                                   |
-| SQLite scan cache                        | Implemented with 24h TTL and versioning       |
-| Current Device Knowledge refresh         | Implemented as cache-aware full snapshot      |
-| Target incremental reconciliation        | Planned Week 4 lifecycle boundary             |
-| Platform adapter abstraction             | Implemented                                   |
-| macOS adapter module                     | Implemented with application scanning         |
-| Windows adapter module                   | Implemented with registry scanning            |
-| Linux adapter module                     | Implemented with `.desktop` scanning          |
-| Real Windows/Linux discovery behavior    | Basic implementation                          |
-| Real macOS application scanner           | Implemented                                   |
-| System-tool scanner                      | Planned                                       |
-| Application normalization/catalog match  | Implemented deterministic matching            |
-| Metadata collection                      | Implemented for macOS local bundles           |
-| Documentation discovery                  | Implemented for bounded macOS local docs      |
-| Capability evidence table/model          | Implemented schema and repository API         |
-| Deterministic capability resolver        | Implemented                                   |
-| Dynamic capability catalog               | Implemented with seeded/discovered origins    |
-| Local-AI capability extraction           | Implemented as bounded explicit doc analysis  |
-| Capability embedding cache               | Implemented in SQLite                         |
-| Query normalization                      | Implemented                                   |
-| Keyword intent baseline                  | Implemented                                   |
-| Semantic intent retrieval                | Implemented as keyword-miss fallback          |
-| Hybrid intent routing                    | Implemented with seeded keyword fast path     |
-| Lightweight local model                  | Implemented with Ollama provider              |
-| Legacy closed-set local intent           | Test/evaluation only                          |
-| Candidate resolver                       | Implemented                                   |
-| Deterministic ranking                    | Implemented                                   |
-| Recommendation explanation generation    | Implemented in backend/IPC pipeline           |
-| End-to-end recommendation pipeline       | Implemented in backend/IPC                    |
-| Application launcher                     | Planned                                       |
-| Screen capture/OCR                       | Planned                                       |
+| Component                                | Status                                         |
+| ---------------------------------------- | ---------------------------------------------- |
+| React command-palette UI                 | Implemented with diagnostic scan panel         |
+| Reusable MVP UI components/states        | Implemented                                    |
+| Frontend Tauri service layer             | Implemented                                    |
+| Tauri IPC                                | Implemented                                    |
+| Rust backend structure                   | Implemented                                    |
+| SQLite initialization                    | Implemented                                    |
+| SQLite migrations                        | Implemented                                    |
+| Repository layer                         | Implemented                                    |
+| Curated capability/application seed      | Implemented                                    |
+| Database-backed catalog/test access      | Implemented                                    |
+| Database-backed main CommandPalette flow | Implemented for recommendations + diagnostics  |
+| Diagnostic scan-results view             | Implemented                                    |
+| SQLite scan cache                        | Implemented with 24h TTL and versioning        |
+| Current Device Knowledge refresh         | Implemented as base snapshot + auto enrichment |
+| Target incremental reconciliation        | Planned Week 4 lifecycle boundary              |
+| Platform adapter abstraction             | Implemented                                    |
+| macOS adapter module                     | Implemented with application scanning          |
+| Windows adapter module                   | Implemented with registry scanning             |
+| Linux adapter module                     | Implemented with `.desktop` scanning           |
+| Real Windows/Linux discovery behavior    | Basic implementation                           |
+| Real macOS application scanner           | Implemented                                    |
+| System-tool scanner                      | Planned                                        |
+| Application normalization/catalog match  | Implemented deterministic matching             |
+| Metadata collection                      | Implemented for macOS local bundles            |
+| Documentation discovery                  | Implemented for bounded macOS local docs       |
+| Capability evidence table/model          | Implemented schema and repository API          |
+| Deterministic capability resolver        | Implemented                                    |
+| Dynamic capability catalog               | Implemented with seeded/discovered origins     |
+| Local-AI capability extraction           | Implemented as auto enrichment + diagnostics   |
+| Capability embedding cache               | Implemented in SQLite                          |
+| Query normalization                      | Implemented                                    |
+| Keyword intent baseline                  | Implemented                                    |
+| Semantic intent retrieval                | Implemented as keyword-miss fallback           |
+| Hybrid intent routing                    | Implemented with seeded keyword fast path      |
+| Lightweight local model                  | Implemented with Ollama provider               |
+| Legacy closed-set local intent           | Test/evaluation only                           |
+| Candidate resolver                       | Implemented                                    |
+| Deterministic ranking                    | Implemented                                    |
+| Recommendation explanation generation    | Implemented in backend/IPC pipeline            |
+| End-to-end recommendation pipeline       | Implemented in backend/IPC                     |
+| Application launcher                     | Planned                                        |
+| Screen capture/OCR                       | Planned                                        |
 
 ## Current Repository Modules
 
@@ -1888,7 +1901,13 @@ Rust/Tauri:
   `docs/research/intent-engine-comparison.md`.
 - `src-tauri/src/device_analysis.rs`: cache-aware orchestration for scanning,
   matching, metadata/documentation collection, capability resolution, scan-state
-  updates, and manual force refresh.
+  updates, manual force refresh, and scheduling non-blocking Local AI enrichment
+  after a valid base analysis.
+- `src-tauri/src/device_knowledge.rs`: shared bounded Local AI Device Knowledge
+  enrichment service. It wraps the existing dynamic capability-analysis
+  pipeline, preserves `documentation_analysis_state` idempotency, and uses a
+  small process-local guard to avoid duplicate automatic/manual enrichment runs
+  for the same platform.
 - `src-tauri/src/detected_application_sync.rs`: orchestrates scanner output,
   catalog matching, detected application upsert, platform-scoped pruning, and
   persisted state reads.
@@ -1926,9 +1945,12 @@ Implemented Tauri commands:
   state without triggering a scan.
 - `ensure_device_analysis`: returns fresh-enough SQLite-backed diagnostics or
   runs the full device-analysis pipeline when the cache is missing, stale, or
-  produced by an older scanner version.
+  produced by an older scanner version. After a valid base analysis response, it
+  schedules bounded Local AI Device Knowledge enrichment in the background.
 - `force_device_analysis_rescan`: always runs the full device-analysis pipeline
-  and returns updated diagnostics. This is the manual Rescan path.
+  and returns updated diagnostics. This is the manual Rescan path, and it also
+  schedules bounded background Local AI enrichment after the base refresh
+  succeeds.
 - `resolve_recommendation_candidates`: validates a capability ID and returns
   detected current-platform candidate tools with persisted supporting evidence.
   The command is read-only and does not rank, launch, infer, or fabricate
@@ -1959,12 +1981,12 @@ Implemented Tauri commands:
 - `pull_local_embedding_model`: explicitly pulls the recommended embedding
   model through the Ollama provider API after user action. It is not called
   during application startup.
-- `analyze_dynamic_capabilities`: runs a bounded explicit local-AI
-  documentation capability-analysis pass for the current platform. It reads
+- `analyze_dynamic_capabilities`: runs the same bounded Local AI Device
+  Knowledge enrichment service explicitly for diagnostics/development. It reads
   persisted documentation sources and bounded metadata summaries, validates
   accepted proposals in the backend, writes accepted `capability_evidence`, and
-  updates `documentation_analysis_state`. It is not currently part of automatic
-  first-run or subsequent-start device analysis.
+  updates `documentation_analysis_state`. A small backend guard prevents it from
+  duplicating an automatic enrichment run already active for the same platform.
 
 There are no runtime Tauri commands reserved for fixture data.
 
@@ -1983,11 +2005,11 @@ Current SQLite-backed data available to frontend through IPC:
   scanner version, current cache version, cache status, and refresh interval.
 - Persisted local application metadata and documentation sources collected for
   detected macOS applications; these support deterministic documentation rules
-  and bounded explicit Local AI capability analysis.
+  and bounded automatic or explicit Local AI capability analysis.
 - Persisted deterministic capability evidence from curated mappings and
   conservative local evidence rules, plus backend-validated Local AI
-  documentation evidence when the explicit analysis path has accepted source
-  grounded proposals.
+  documentation evidence when automatic enrichment or the explicit diagnostic
+  action has accepted source-grounded proposals.
 - Candidate-resolution results derived from persisted detected applications and
   capability evidence for a requested existing capability.
 - Ranked recommendation results derived from candidate-resolution output and
@@ -2007,8 +2029,9 @@ Current SQLite-backed data available to frontend through IPC:
   catalog. They do not receive detected applications, application paths,
   metadata, documentation/evidence rows, candidate lists, ranking factors,
   launch targets, or other device-analysis details.
-- Documentation-extraction Local AI prompts receive only bounded
-  source-aware documentation and metadata summaries for explicit analysis.
+- Documentation-extraction Local AI prompts receive only bounded source-aware
+  documentation and metadata summaries for automatic enrichment or explicit
+  diagnostic analysis.
 
 There is no second hardcoded backend catalog or recommendation fixture in the
 runtime React UI.

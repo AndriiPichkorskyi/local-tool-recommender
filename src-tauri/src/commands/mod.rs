@@ -2,11 +2,12 @@ use std::error::Error;
 use std::fmt;
 
 use crate::candidate_resolution::{self, CandidateResolutionError, RecommendationCandidate};
-use crate::capability_discovery::{self, CapabilityAnalysisSummary, CapabilityDiscoveryError};
+use crate::capability_discovery::{CapabilityAnalysisSummary, CapabilityDiscoveryError};
 use crate::database;
 use crate::database::models::PersistedDetectedApplicationRecord;
 use crate::database::Repository;
 use crate::device_analysis;
+use crate::device_knowledge;
 use crate::local_ai::{self, LocalModelRuntimeStatus, LocalModelSelectionError, OllamaProvider};
 #[cfg(test)]
 use crate::platform::DiscoveredApplication;
@@ -149,6 +150,61 @@ fn open_repository(app_handle: &AppHandle) -> CommandResult<Repository> {
     database::initialize_database(&database_path).map_err(CommandError::from_backend_error)
 }
 
+fn schedule_automatic_local_ai_enrichment(app_handle: &AppHandle, platform: String) {
+    let app_handle = app_handle.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = run_automatic_local_ai_enrichment(app_handle, platform);
+        }
+
+        #[cfg(debug_assertions)]
+        {
+            let result = run_automatic_local_ai_enrichment(app_handle, platform.clone());
+            log_automatic_local_ai_enrichment_result(&platform, result);
+        }
+    });
+}
+
+#[cfg(debug_assertions)]
+fn log_automatic_local_ai_enrichment_result(
+    platform: &str,
+    result: Result<CapabilityAnalysisSummary, String>,
+) {
+    match result {
+        Ok(summary) => eprintln!(
+            "[device-knowledge] automatic local AI enrichment for {platform}: considered={}, analyzed={}, skipped={}, failed={}, evidence={}, embeddings={}",
+            summary.sources_considered,
+            summary.sources_analyzed,
+            summary.sources_skipped,
+            summary.sources_failed,
+            summary.evidence_records,
+            summary.embeddings_written
+        ),
+        Err(error) => {
+            eprintln!("[device-knowledge] automatic local AI enrichment for {platform} failed: {error}")
+        }
+    }
+}
+
+fn run_automatic_local_ai_enrichment(
+    app_handle: AppHandle,
+    platform: String,
+) -> Result<CapabilityAnalysisSummary, String> {
+    let repository = open_repository(&app_handle).map_err(|error| error.message)?;
+    let provider = OllamaProvider::default();
+
+    device_knowledge::run_local_ai_enrichment_for_platform(
+        &repository,
+        &platform,
+        &provider,
+        &provider,
+        None,
+    )
+    .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub fn get_os_info() -> CommandResult<OsInfo> {
     log_command("get_os_info");
@@ -207,8 +263,12 @@ pub fn ensure_device_analysis(app_handle: AppHandle) -> CommandResult<ScanDiagno
     let repository = open_repository(&app_handle)?;
     let adapter = platform::current_platform_adapter();
 
-    device_analysis::ensure_device_analysis(&repository, adapter.as_ref())
-        .map_err(CommandError::from_backend_error)
+    device_analysis::ensure_device_analysis_with_local_ai_enrichment(
+        &repository,
+        adapter.as_ref(),
+        |platform| schedule_automatic_local_ai_enrichment(&app_handle, platform),
+    )
+    .map_err(CommandError::from_backend_error)
 }
 
 #[tauri::command]
@@ -218,8 +278,12 @@ pub fn force_device_analysis_rescan(app_handle: AppHandle) -> CommandResult<Scan
     let repository = open_repository(&app_handle)?;
     let adapter = platform::current_platform_adapter();
 
-    device_analysis::force_refresh_device_analysis(&repository, adapter.as_ref())
-        .map_err(CommandError::from_backend_error)
+    device_analysis::force_refresh_device_analysis_with_local_ai_enrichment(
+        &repository,
+        adapter.as_ref(),
+        |platform| schedule_automatic_local_ai_enrichment(&app_handle, platform),
+    )
+    .map_err(CommandError::from_backend_error)
 }
 
 #[tauri::command]
@@ -347,7 +411,7 @@ pub fn analyze_dynamic_capabilities(
     let adapter = platform::current_platform_adapter();
     let provider = OllamaProvider::default();
 
-    capability_discovery::analyze_dynamic_capabilities_for_platform(
+    device_knowledge::run_local_ai_enrichment_for_platform(
         &repository,
         adapter.platform().as_str(),
         &provider,

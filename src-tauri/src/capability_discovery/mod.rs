@@ -14,13 +14,14 @@ mod util;
 mod tests;
 
 pub use analysis::analyze_dynamic_capabilities_for_platform;
+pub(crate) use constants::CAPABILITY_EXTRACTION_MODEL_ID;
 pub use constants::{
     CAPABILITY_EMBEDDING_MODEL_ID, DISCOVERED_CAPABILITY_ORIGIN, SEEDED_CAPABILITY_ORIGIN,
 };
 #[cfg(test)]
 pub(crate) use constants::{
-    CAPABILITY_EXTRACTION_MODEL_ID, LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD,
-    SEMANTIC_INTENT_METHOD, SEMANTIC_SHORTLIST_RESOLVER_METHOD,
+    LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD, SEMANTIC_INTENT_METHOD,
+    SEMANTIC_SHORTLIST_RESOLVER_METHOD,
 };
 #[cfg(test)]
 pub(crate) use embeddings::ensure_capability_embeddings;
@@ -34,14 +35,15 @@ pub(crate) use semantic_retrieval::{
     semantic_intent_thresholds, semantic_retrieve,
 };
 pub use types::{
-    CapabilityAnalysisSummary, CapabilityEmbeddingProvider, SemanticShortlistResolverProvider,
+    CapabilityAnalysisSummary, CapabilityEmbeddingProvider, CapabilityExtractionProvider,
+    SemanticShortlistResolverProvider,
 };
 #[cfg(test)]
 pub(crate) use types::{
-    CapabilityEmbeddingBatch, CapabilityEmbeddingRequest, CapabilityExtractionProvider,
-    CapabilityExtractionRequest, CapabilityExtractionResponse, CapabilityProposal,
-    SemanticCapabilityMatch, SemanticIntentThresholds, SemanticShortlistResolverRequest,
-    SemanticShortlistResolverResponse, TracedSemanticIntentClassification,
+    CapabilityEmbeddingBatch, CapabilityEmbeddingRequest, CapabilityExtractionRequest,
+    CapabilityExtractionResponse, CapabilityProposal, SemanticCapabilityMatch,
+    SemanticIntentThresholds, SemanticShortlistResolverRequest, SemanticShortlistResolverResponse,
+    TracedSemanticIntentClassification,
 };
 
 #[cfg(test)]
