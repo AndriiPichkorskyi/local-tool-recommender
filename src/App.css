@@ -320,6 +320,61 @@ kbd {
   font-weight: 700;
 }
 
+.scan-diagnostics__knowledge-status {
+  margin: 10px 0 12px;
+  padding: 10px;
+  display: grid;
+  gap: 5px;
+  background: #ffffff;
+  border: 1px solid #dfe6dc;
+  border-radius: 8px;
+}
+
+.scan-diagnostics__knowledge-status div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.scan-diagnostics__knowledge-status span {
+  color: #6f7b72;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.scan-diagnostics__knowledge-status strong {
+  color: #25302b;
+  font-size: 0.92rem;
+}
+
+.scan-diagnostics__knowledge-status p {
+  color: #647066;
+  font-size: 0.8rem;
+}
+
+.scan-diagnostics__knowledge-status--ready {
+  border-color: #add2c8;
+  background: #f4fbf8;
+}
+
+.scan-diagnostics__knowledge-status--indexing {
+  border-color: #b8cfe4;
+  background: #f5f9fd;
+}
+
+.scan-diagnostics__knowledge-status--partial {
+  border-color: #ebd49b;
+  background: #fffaf0;
+}
+
+.scan-diagnostics__knowledge-status--failed {
+  border-color: #efc5bf;
+  background: #fff7f5;
+}
+
 .scan-diagnostics__system-tools {
   margin-bottom: 12px;
   display: flex;

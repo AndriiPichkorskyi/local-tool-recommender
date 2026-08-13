@@ -9,6 +9,7 @@ import {
   ensureDeviceAnalysis,
   forceDeviceAnalysisRescan,
   formatTauriError,
+  getScanDiagnostics,
 } from "../../services/tauri";
 import type {
   CapabilityEvidenceRecord,
@@ -16,9 +17,11 @@ import type {
   DetectedApplicationDiagnostic,
   ScanDiagnostics,
 } from "../../types/ipc";
+import { deviceKnowledgeStatusPresentation } from "./deviceKnowledgePresentation.js";
 import { filterDiagnosticApplications } from "./diagnosticFilter";
 
 type DiagnosticsStatus = "loading" | "ready" | "rescanning" | "analyzing" | "failed";
+const DEVICE_KNOWLEDGE_POLL_INTERVAL_MS = 1_500;
 
 /**
  * Compact diagnostic view for real persisted device-analysis results.
@@ -33,7 +36,7 @@ export default function ScanDiagnosticsPanel() {
   useEffect(() => {
     let isCancelled = false;
 
-    loadDiagnostics()
+    ensureDiagnostics()
       .then((nextDiagnostics) => {
         if (!isCancelled) {
           setDiagnostics(nextDiagnostics);
@@ -56,6 +59,44 @@ export default function ScanDiagnosticsPanel() {
       isCancelled = true;
     };
   }, []);
+
+  const knowledgePresentation = useMemo(
+    () => (diagnostics ? deviceKnowledgeStatusPresentation(diagnostics.deviceKnowledge) : null),
+    [diagnostics],
+  );
+
+  useEffect(() => {
+    if (!knowledgePresentation?.shouldPoll) {
+      return;
+    }
+
+    let isCancelled = false;
+    const timer = window.setInterval(() => {
+      getScanDiagnostics()
+        .then((nextDiagnostics) => {
+          if (!isCancelled) {
+            setDiagnostics(nextDiagnostics);
+            if (nextDiagnostics.refreshError) {
+              setErrorMessage(nextDiagnostics.refreshError);
+              setStatus("failed");
+            } else if (status !== "rescanning" && status !== "analyzing") {
+              setStatus("ready");
+            }
+          }
+        })
+        .catch((error: unknown) => {
+          if (!isCancelled) {
+            setErrorMessage(formatTauriError(error));
+            setStatus("failed");
+          }
+        });
+    }, DEVICE_KNOWLEDGE_POLL_INTERVAL_MS);
+
+    return () => {
+      isCancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [knowledgePresentation?.shouldPoll, status]);
 
   const filteredApplications = useMemo(
     () => (diagnostics ? filterDiagnosticApplications(diagnostics.applications, filterQuery) : []),
@@ -99,7 +140,7 @@ export default function ScanDiagnosticsPanel() {
 
     try {
       const summary = await analyzeDynamicCapabilities(8);
-      const nextDiagnostics = await loadDiagnostics();
+      const nextDiagnostics = await getScanDiagnostics();
 
       setDiagnostics(nextDiagnostics);
       setAnalysisMessage(
@@ -111,6 +152,11 @@ export default function ScanDiagnosticsPanel() {
       }
     } catch (error: unknown) {
       setErrorMessage(formatTauriError(error));
+      try {
+        setDiagnostics(await getScanDiagnostics());
+      } catch {
+        // Keep the original Analyze docs error visible when diagnostics refresh also fails.
+      }
       setStatus("failed");
     }
   }
@@ -171,6 +217,9 @@ export default function ScanDiagnosticsPanel() {
           description="No persisted device scan results are available yet."
           title="No device scan results yet"
         />
+        {knowledgePresentation ? (
+          <DeviceKnowledgeStatusSummary presentation={knowledgePresentation} />
+        ) : null}
         {status === "failed" ? (
           <p className="scan-diagnostics__error" role="alert">
             {errorMessage || "Scan failed."}
@@ -220,10 +269,17 @@ export default function ScanDiagnosticsPanel() {
           {analysisMessage}
         </p>
       ) : null}
+      {knowledgePresentation ? (
+        <DeviceKnowledgeStatusSummary presentation={knowledgePresentation} />
+      ) : null}
 
       <dl className="scan-diagnostics__stats">
         <DiagnosticStat label="Last scan" value={formatScanTimestamp(diagnostics.lastScanAt)} />
         <DiagnosticStat label="Cache" value={cacheStatusLabel(diagnostics.scanCache.status)} />
+        <DiagnosticStat
+          label="Device Knowledge"
+          value={knowledgePresentation?.label ?? "Unknown"}
+        />
         <DiagnosticStat
           label="Detected applications"
           value={diagnostics.detectedApplicationCount.toString()}
@@ -288,8 +344,32 @@ export default function ScanDiagnosticsPanel() {
   );
 }
 
-async function loadDiagnostics(): Promise<ScanDiagnostics> {
+async function ensureDiagnostics(): Promise<ScanDiagnostics> {
   return ensureDeviceAnalysis();
+}
+
+async function loadDiagnostics(): Promise<ScanDiagnostics> {
+  return ensureDiagnostics();
+}
+
+function DeviceKnowledgeStatusSummary({
+  presentation,
+}: {
+  presentation: ReturnType<typeof deviceKnowledgeStatusPresentation>;
+}) {
+  return (
+    <div
+      className={`scan-diagnostics__knowledge-status scan-diagnostics__knowledge-status--${presentation.tone}`}
+      aria-live={presentation.shouldPoll ? "polite" : undefined}
+    >
+      <div>
+        <span>Device Knowledge</span>
+        <strong>{presentation.label}</strong>
+      </div>
+      <p>{presentation.description}</p>
+      {presentation.detail ? <p>{presentation.detail}</p> : null}
+    </div>
+  );
 }
 
 function DiagnosticStat({ label, value }: { label: string; value: string }) {

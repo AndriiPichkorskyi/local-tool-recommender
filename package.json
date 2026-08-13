@@ -11,7 +11,7 @@
     "format:check": "prettier --check . --ignore-unknown",
     "typecheck": "tsc --noEmit",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml",
-    "test:frontend": "node --test src/features/recommendations/recommendationPresentation.test.mjs",
+    "test:frontend": "node --test src/features/recommendations/recommendationPresentation.test.mjs src/features/diagnostics/deviceKnowledgePresentation.test.mjs",
     "check": "npm run lint && npm run format:check && npm run typecheck && npm run test:frontend && cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings && cargo test --manifest-path src-tauri/Cargo.toml",
     "preview": "vite preview",
     "tauri": "tauri"

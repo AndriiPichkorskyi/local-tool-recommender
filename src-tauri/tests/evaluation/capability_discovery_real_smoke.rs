@@ -9,6 +9,9 @@ use crate::capability_discovery::{
 };
 use crate::database::models::{DocumentationSourceRecord, PersistedDetectedApplicationRecord};
 use crate::database::{seed_initial_data, DatabaseResult, Repository};
+use crate::device_knowledge::{
+    self, DeviceKnowledgeCompleteness, LocalAiEnrichmentStatus, LocalAiReadiness,
+};
 use crate::keyword_intent_engine::{IntentClassificationStatus, KEYWORD_FAST_PATH_INTENT_METHOD};
 use crate::local_ai::OllamaProvider;
 use crate::recommendation_pipeline::{self, RecommendationPipelineStatus};
@@ -222,6 +225,98 @@ fn real_ollama_dynamic_capability_discovery_smoke() -> Result<(), Box<dyn Error 
         ood_unknown >= 3,
         "representative OOD queries should return unknownIntent"
     );
+
+    Ok(())
+}
+
+#[ignore = "requires a running local Ollama service, qwen3:1.7b, and qwen3-embedding:0.6b"]
+#[test]
+fn real_ollama_device_knowledge_status_smoke() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let Some(database_path) = runtime_database_path() else {
+        eprintln!("real device knowledge status smoke skipped: HOME is not set");
+        return Ok(());
+    };
+
+    if !database_path.exists() {
+        eprintln!(
+            "real device knowledge status smoke skipped: runtime database does not exist at {}",
+            database_path.display()
+        );
+        return Ok(());
+    }
+
+    let runtime_repository = match Repository::open_existing_read_only(&database_path) {
+        Ok(repository) => repository,
+        Err(error) => {
+            eprintln!(
+                "real device knowledge status smoke skipped: could not open {} read-only: {error}",
+                database_path.display()
+            );
+            return Ok(());
+        }
+    };
+    let repository = seeded_repository()?;
+    let copied_sources = copy_runtime_documentation_subset(&runtime_repository, &repository, 1)?;
+
+    if copied_sources == 0 {
+        eprintln!("real device knowledge status smoke skipped: no readable runtime documentation");
+        return Ok(());
+    }
+
+    let provider = OllamaProvider::default();
+    let status = match crate::local_ai::local_model_runtime_status(&repository, &provider) {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("real device knowledge status smoke skipped: Ollama status failed: {error}");
+            return Ok(());
+        }
+    };
+
+    if !status.available || !status.ready || !status.embedding_ready {
+        eprintln!(
+            "real device knowledge status smoke skipped: Local AI not ready (available={}, ready={}, embedding_ready={})",
+            status.available, status.ready, status.embedding_ready
+        );
+        return Ok(());
+    }
+
+    let readiness = LocalAiReadiness::from_runtime_status(&status);
+    let scheduled = device_knowledge::mark_local_ai_enrichment_scheduled(PLATFORM);
+
+    assert_eq!(
+        scheduled.enrichment_status,
+        LocalAiEnrichmentStatus::Scheduled
+    );
+    assert_eq!(
+        scheduled.completeness,
+        DeviceKnowledgeCompleteness::Indexing
+    );
+
+    let analysis = device_knowledge::run_local_ai_enrichment_for_platform(
+        &repository,
+        PLATFORM,
+        &provider,
+        &provider,
+        Some(copied_sources),
+    )?;
+    let ready = device_knowledge::device_knowledge_diagnostic(&repository, PLATFORM, &readiness)?;
+
+    eprintln!(
+        "real device knowledge status smoke: scheduled -> {:?}; analyzed={} failed={} evidence={} final_status={:?} completeness={:?}",
+        scheduled.enrichment_status,
+        analysis.sources_analyzed,
+        analysis.sources_failed,
+        analysis.evidence_records,
+        ready.enrichment_status,
+        ready.completeness
+    );
+
+    assert!(
+        analysis.sources_analyzed > 0,
+        "real status smoke should analyze at least one copied documentation source"
+    );
+    assert_eq!(ready.enrichment_status, LocalAiEnrichmentStatus::Ready);
+    assert_eq!(ready.completeness, DeviceKnowledgeCompleteness::Ready);
 
     Ok(())
 }

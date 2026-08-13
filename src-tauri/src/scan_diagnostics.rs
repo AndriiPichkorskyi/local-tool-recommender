@@ -10,6 +10,7 @@ use crate::database::models::{
     DocumentationAnalysisRecord,
 };
 use crate::database::{DatabaseResult, Repository};
+use crate::device_knowledge::{self, DeviceKnowledgeDiagnostic, LocalAiReadiness};
 use crate::platform::ScanWarningSummary;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -24,6 +25,7 @@ pub struct ScanDiagnostics {
     pub system_tool_count: usize,
     pub capability_catalog: CapabilityCatalogDiagnostic,
     pub capability_analysis: CapabilityAnalysisDiagnostic,
+    pub device_knowledge: DeviceKnowledgeDiagnostic,
     pub embedding_index: EmbeddingIndexDiagnostic,
     pub applications: Vec<DetectedApplicationDiagnostic>,
     pub system_tools: Vec<SystemToolDiagnostic>,
@@ -153,6 +155,11 @@ pub fn load_scan_diagnostics(
         .count();
     let capability_catalog = capability_catalog_diagnostic(repository)?;
     let capability_analysis = capability_analysis_diagnostic(repository)?;
+    let device_knowledge = device_knowledge::device_knowledge_diagnostic(
+        repository,
+        platform,
+        &LocalAiReadiness::unknown(),
+    )?;
     let embedding_index = embedding_index_diagnostic(repository, &capability_catalog)?;
 
     Ok(ScanDiagnostics {
@@ -165,10 +172,23 @@ pub fn load_scan_diagnostics(
         system_tool_count: system_tools.len(),
         capability_catalog,
         capability_analysis,
+        device_knowledge,
         embedding_index,
         applications,
         system_tools,
     })
+}
+
+pub fn with_device_knowledge_diagnostic(
+    repository: &Repository,
+    platform: &str,
+    mut diagnostics: ScanDiagnostics,
+    readiness: &LocalAiReadiness,
+) -> DatabaseResult<ScanDiagnostics> {
+    diagnostics.device_knowledge =
+        device_knowledge::device_knowledge_diagnostic(repository, platform, readiness)?;
+
+    Ok(diagnostics)
 }
 
 fn capability_evidence_by_application(

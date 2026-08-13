@@ -157,7 +157,9 @@ Current status of that target:
   optional Qwen shortlist resolution, candidate resolution, deterministic
   ranking, deterministic recommendation explanation generation, SQLite-backed
   scan caching, Ollama local-AI provider integration, keyword-fast-path hybrid
-  intent routing, selected-model persistence, and seed catalog data.
+  intent routing, selected-model persistence, backend-owned automatic Local AI
+  enrichment status, Device Knowledge completeness diagnostics, and seed catalog
+  data.
 - Planned: system-tool discovery, richer alias data if needed, Windows/Linux
   metadata collectors, application launching, broader calibrated semantic
   evaluation, and optional screen OCR.
@@ -234,7 +236,8 @@ CommandPalette results UI
 The Device Analysis panel remains a secondary diagnostic surface below the
 primary recommendation results. It does not submit natural-language intent
 queries and does not rank applications. It can show dynamic capability catalog
-counts, embedding index status, documentation-analysis status/errors, and can
+counts, embedding index status, Device Knowledge completeness, automatic Local
+AI enrichment execution state, documentation-analysis status/errors, and can
 start a bounded explicit documentation capability-analysis pass for development
 verification. Normal first-run Device Knowledge creation no longer depends on
 that button because `ensure_device_analysis` schedules the same enrichment
@@ -439,6 +442,21 @@ Current full refresh behavior:
   Rescan schedule that service in the background after base analysis succeeds;
   the diagnostic `analyze_dynamic_capabilities` command can still run the same
   service explicitly.
+- The shared `device_knowledge` service owns the process-local automatic Local
+  AI enrichment execution status. The observable execution states are
+  `scheduled`, `running`, `ready`, `degraded`, and `failed`.
+- Device Knowledge completeness is reported separately as `ready`, `indexing`,
+  or `partial`, so a Local AI problem does not make the base device analysis look
+  failed.
+- Local AI provider readiness, enrichment execution state, and Device Knowledge
+  completeness are distinct. For example, Ollama unavailable means Local AI
+  enrichment is degraded and Device Knowledge is partial, while base Device
+  Knowledge and seeded Keyword Fast Path behavior remain usable where persisted
+  evidence exists.
+- Transient `scheduled`/`running` status lives in process memory and is not
+  persisted. After restart, diagnostics reconstruct ready/partial/degraded
+  status from persisted Device Knowledge plus current Local AI provider/model
+  readiness.
 - The scan marker is updated only after discovery, sync, collection, and
   deterministic capability resolution succeed.
 - If an automatic refresh fails while an older cache exists, the previous
@@ -510,6 +528,12 @@ Current first-run behavior:
   has been analyzed.
 - A process-local guard prevents concurrent automatic/manual Local AI enrichment
   runs for the same platform. Duplicate attempts become a recoverable no-op.
+- Automatic and manual enrichment share the same runtime status. A manual
+  Analyze docs request made while automatic enrichment is running observes the
+  existing running state instead of starting a competing analysis job.
+- If Local AI provider/model/embedding infrastructure is unavailable, the status
+  is degraded/partial; the application does not install Ollama, pull models, or
+  delete previously accepted Local AI evidence.
 - The lifecycle remains local-first. It does not imply a cloud-AI dependency,
   online crawling, or continuous filesystem monitoring.
 
@@ -986,6 +1010,13 @@ LocalModelProvider
   availability, local models, selected model, readiness, version, evaluated
   generative models, recommended model, recommended embedding model, embedding
   readiness, and optional error text.
+- Local model runtime status is provider/model readiness only. It is not the
+  same as automatic enrichment execution state and does not by itself describe
+  whether persisted Device Knowledge is usable.
+- Automatic Local AI enrichment execution state is backend-owned by
+  `device_knowledge` and exposed through scan diagnostics. Device Knowledge
+  completeness is derived from that runtime state, persisted documentation
+  analysis/evidence, and current provider readiness.
 - The centralized evaluated model list currently includes `qwen3:0.6b`,
   `qwen3:1.7b`, `gemma3:1b`, and `gemma3:270m`. Production semantic shortlist
   resolution only uses evaluated compatible generative models.
@@ -1789,6 +1820,7 @@ the current MVP foundation.
 | Database-backed catalog/test access      | Implemented                                    |
 | Database-backed main CommandPalette flow | Implemented for recommendations + diagnostics  |
 | Diagnostic scan-results view             | Implemented                                    |
+| Device Knowledge status diagnostics      | Implemented                                    |
 | SQLite scan cache                        | Implemented with 24h TTL and versioning        |
 | Current Device Knowledge refresh         | Implemented as base snapshot + auto enrichment |
 | Target incremental reconciliation        | Planned Week 4 lifecycle boundary              |
@@ -1829,7 +1861,9 @@ Frontend:
   primary task input calls the real recommendation pipeline and whose secondary
   diagnostic section remains separate.
 - `src/features/diagnostics/ScanDiagnosticsPanel.tsx`: compact diagnostic view
-  for real persisted device-analysis results.
+  for real persisted device-analysis results and backend-owned Device Knowledge
+  status. It polls read-only diagnostics only while enrichment is
+  `scheduled`/`running`, then stops after a terminal status.
 - `src/features/diagnostics/diagnosticFilter.ts`: simple client-side filter for
   already-loaded diagnostic application records.
 - `src/features/local-model/LocalModelStatusPanel.tsx`: compact optional Local
@@ -1904,10 +1938,12 @@ Rust/Tauri:
   updates, manual force refresh, and scheduling non-blocking Local AI enrichment
   after a valid base analysis.
 - `src-tauri/src/device_knowledge.rs`: shared bounded Local AI Device Knowledge
-  enrichment service. It wraps the existing dynamic capability-analysis
-  pipeline, preserves `documentation_analysis_state` idempotency, and uses a
-  small process-local guard to avoid duplicate automatic/manual enrichment runs
-  for the same platform.
+  enrichment service and backend-owned enrichment status source. It wraps the
+  existing dynamic capability-analysis pipeline, preserves
+  `documentation_analysis_state` idempotency, tracks
+  scheduled/running/ready/degraded/failed execution state in process memory, and
+  uses a small process-local guard to avoid duplicate automatic/manual
+  enrichment runs for the same platform.
 - `src-tauri/src/detected_application_sync.rs`: orchestrates scanner output,
   catalog matching, detected application upsert, platform-scoped pruning, and
   persisted state reads.
@@ -1941,16 +1977,18 @@ Implemented Tauri commands:
   for the current platform from SQLite without triggering a scan.
 - `get_scan_diagnostics`: returns a read-only aggregate of persisted detected
   applications, catalog match status, capability evidence, detected system-tool
-  summary, scan warning summary for a fresh run when available, and scan cache
-  state without triggering a scan.
+  summary, scan warning summary for a fresh run when available, scan cache
+  state, and Device Knowledge/enrichment status without triggering a scan.
 - `ensure_device_analysis`: returns fresh-enough SQLite-backed diagnostics or
   runs the full device-analysis pipeline when the cache is missing, stale, or
   produced by an older scanner version. After a valid base analysis response, it
-  schedules bounded Local AI Device Knowledge enrichment in the background.
+  schedules bounded Local AI Device Knowledge enrichment in the background and
+  returns diagnostics with the backend-owned enrichment/completeness status.
 - `force_device_analysis_rescan`: always runs the full device-analysis pipeline
   and returns updated diagnostics. This is the manual Rescan path, and it also
   schedules bounded background Local AI enrichment after the base refresh
-  succeeds.
+  succeeds. The returned diagnostics expose the same enrichment/completeness
+  status model.
 - `resolve_recommendation_candidates`: validates a capability ID and returns
   detected current-platform candidate tools with persisted supporting evidence.
   The command is read-only and does not rank, launch, infer, or fabricate
@@ -1986,7 +2024,9 @@ Implemented Tauri commands:
   persisted documentation sources and bounded metadata summaries, validates
   accepted proposals in the backend, writes accepted `capability_evidence`, and
   updates `documentation_analysis_state`. A small backend guard prevents it from
-  duplicating an automatic enrichment run already active for the same platform.
+  duplicating an automatic enrichment run already active for the same platform,
+  and the manual action updates the same enrichment status model as the
+  automatic path.
 
 There are no runtime Tauri commands reserved for fixture data.
 
@@ -2001,6 +2041,10 @@ Current SQLite-backed data available to frontend through IPC:
   grouped by detected application and a system-tool summary derived from
   detected applications matched to curated catalog entries marked as system
   tools.
+- Backend-owned Device Knowledge status, including Device Knowledge
+  completeness (`ready`, `indexing`, or `partial`), Local AI enrichment
+  execution state (`scheduled`, `running`, `ready`, `degraded`, or `failed`), a
+  bounded safe reason, and the most recent enrichment summary where available.
 - Scan cache state from SQLite, including latest successful scan timestamp,
   scanner version, current cache version, cache status, and refresh interval.
 - Persisted local application metadata and documentation sources collected for

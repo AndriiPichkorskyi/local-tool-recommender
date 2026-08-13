@@ -16,7 +16,7 @@ use crate::recommendation_pipeline::{
     self, RecommendationPipelineError, RecommendationPipelineResult,
 };
 use crate::recommendation_ranking::{self, RankedRecommendation};
-use crate::scan_diagnostics::ScanDiagnostics;
+use crate::scan_diagnostics::{self, ScanDiagnostics};
 use serde::Serialize;
 use tauri::AppHandle;
 
@@ -151,6 +151,8 @@ fn open_repository(app_handle: &AppHandle) -> CommandResult<Repository> {
 }
 
 fn schedule_automatic_local_ai_enrichment(app_handle: &AppHandle, platform: String) {
+    device_knowledge::mark_local_ai_enrichment_scheduled(&platform);
+
     let app_handle = app_handle.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -205,6 +207,25 @@ fn run_automatic_local_ai_enrichment(
     .map_err(|error| error.to_string())
 }
 
+fn with_device_knowledge_diagnostic(
+    repository: &Repository,
+    platform: &str,
+    diagnostics: ScanDiagnostics,
+) -> CommandResult<ScanDiagnostics> {
+    let provider = OllamaProvider::default();
+    let runtime_status = local_ai::local_model_runtime_status(repository, &provider)
+        .map_err(CommandError::backend)?;
+    let readiness = device_knowledge::LocalAiReadiness::from_runtime_status(&runtime_status);
+
+    scan_diagnostics::with_device_knowledge_diagnostic(
+        repository,
+        platform,
+        diagnostics,
+        &readiness,
+    )
+    .map_err(CommandError::backend)
+}
+
 #[tauri::command]
 pub fn get_os_info() -> CommandResult<OsInfo> {
     log_command("get_os_info");
@@ -252,8 +273,10 @@ pub fn get_scan_diagnostics(app_handle: AppHandle) -> CommandResult<ScanDiagnost
     let repository = open_repository(&app_handle)?;
     let adapter = platform::current_platform_adapter();
 
-    device_analysis::load_cached_scan_diagnostics(&repository, adapter.as_ref())
-        .map_err(CommandError::from_backend_error)
+    let diagnostics = device_analysis::load_cached_scan_diagnostics(&repository, adapter.as_ref())
+        .map_err(CommandError::from_backend_error)?;
+
+    with_device_knowledge_diagnostic(&repository, adapter.platform().as_str(), diagnostics)
 }
 
 #[tauri::command]
@@ -263,12 +286,14 @@ pub fn ensure_device_analysis(app_handle: AppHandle) -> CommandResult<ScanDiagno
     let repository = open_repository(&app_handle)?;
     let adapter = platform::current_platform_adapter();
 
-    device_analysis::ensure_device_analysis_with_local_ai_enrichment(
+    let diagnostics = device_analysis::ensure_device_analysis_with_local_ai_enrichment(
         &repository,
         adapter.as_ref(),
         |platform| schedule_automatic_local_ai_enrichment(&app_handle, platform),
     )
-    .map_err(CommandError::from_backend_error)
+    .map_err(CommandError::from_backend_error)?;
+
+    with_device_knowledge_diagnostic(&repository, adapter.platform().as_str(), diagnostics)
 }
 
 #[tauri::command]
@@ -278,12 +303,14 @@ pub fn force_device_analysis_rescan(app_handle: AppHandle) -> CommandResult<Scan
     let repository = open_repository(&app_handle)?;
     let adapter = platform::current_platform_adapter();
 
-    device_analysis::force_refresh_device_analysis_with_local_ai_enrichment(
+    let diagnostics = device_analysis::force_refresh_device_analysis_with_local_ai_enrichment(
         &repository,
         adapter.as_ref(),
         |platform| schedule_automatic_local_ai_enrichment(&app_handle, platform),
     )
-    .map_err(CommandError::from_backend_error)
+    .map_err(CommandError::from_backend_error)?;
+
+    with_device_knowledge_diagnostic(&repository, adapter.platform().as_str(), diagnostics)
 }
 
 #[tauri::command]

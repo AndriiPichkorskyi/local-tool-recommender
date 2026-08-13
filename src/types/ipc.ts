@@ -114,6 +114,7 @@ export type ScanDiagnostics = {
   capabilityAnalysis: CapabilityAnalysisDiagnostic;
   capabilityCatalog: CapabilityCatalogDiagnostic;
   detectedApplicationCount: number;
+  deviceKnowledge: DeviceKnowledgeDiagnostic;
   embeddingIndex: EmbeddingIndexDiagnostic;
   lastScanAt: string | null;
   refreshError: string | null;
@@ -127,6 +128,18 @@ export type CapabilityCatalogDiagnostic = {
   discovered: number;
   seeded: number;
   total: number;
+};
+
+export type DeviceKnowledgeCompleteness = "ready" | "indexing" | "partial";
+
+export type LocalAiEnrichmentStatus = "scheduled" | "running" | "ready" | "degraded" | "failed";
+
+export type DeviceKnowledgeDiagnostic = {
+  completeness: DeviceKnowledgeCompleteness;
+  enrichmentStatus: LocalAiEnrichmentStatus;
+  lastSummary: CapabilityAnalysisSummary | null;
+  lastUpdatedAt: string | null;
+  reason: string | null;
 };
 
 export type CapabilityAnalysisErrorDiagnostic = {
