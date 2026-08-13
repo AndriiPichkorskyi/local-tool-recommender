@@ -658,6 +658,62 @@ mod tests {
     }
 
     #[test]
+    fn explicit_platform_enrichment_treats_max_sources_as_batch_size() -> DatabaseResult<()> {
+        let platform = "macos-device-knowledge-explicit-batch-size";
+        let repository =
+            repository_with_documentation_sources("explicit-batch-size-docs", platform, 9)?;
+        let extractor = RecordingExtractor::successful();
+
+        let summary = run_local_ai_enrichment_for_platform(
+            &repository,
+            platform,
+            &extractor,
+            &CountingEmbedder::default(),
+            Some(8),
+        )
+        .expect("explicit enrichment should drain past one batch");
+
+        assert_eq!(summary.sources_analyzed, 9);
+        assert_eq!(summary.analysis_batches, 2);
+        assert_eq!(summary.max_batch_sources, 8);
+        assert_eq!(extractor.calls.get(), 9);
+
+        Ok(())
+    }
+
+    #[test]
+    fn local_ai_enrichment_stays_running_until_bounded_drain_finishes() -> DatabaseResult<()> {
+        let platform = "macos-device-knowledge-status-batch-drain";
+        let repository = repository_with_documentation_sources("status-drain-docs", platform, 9)?;
+        let extractor = StatusCheckingExtractor {
+            repository: &repository,
+            platform,
+            calls: Cell::new(0),
+            checked_running: Cell::new(false),
+        };
+
+        let summary = run_local_ai_enrichment_for_platform(
+            &repository,
+            platform,
+            &extractor,
+            &CountingEmbedder::default(),
+            Some(8),
+        )
+        .expect("enrichment should drain all batches");
+        let status = device_knowledge_diagnostic(&repository, platform, &ready_readiness())?;
+
+        assert_eq!(summary.sources_analyzed, 9);
+        assert_eq!(summary.analysis_batches, 2);
+        assert_eq!(summary.max_batch_sources, 8);
+        assert_eq!(extractor.calls.get(), 9);
+        assert!(extractor.checked_running.get());
+        assert_eq!(status.enrichment_status, LocalAiEnrichmentStatus::Ready);
+        assert_eq!(status.completeness, DeviceKnowledgeCompleteness::Ready);
+
+        Ok(())
+    }
+
+    #[test]
     fn duplicate_enrichment_reports_running_status_without_starting_again() -> DatabaseResult<()> {
         let platform = "macos-device-knowledge-status-duplicate";
         let _guard = LocalAiEnrichmentRun::try_acquire(platform)
@@ -954,6 +1010,52 @@ mod tests {
         Ok(repository)
     }
 
+    fn repository_with_documentation_sources(
+        source_prefix: &str,
+        platform: &str,
+        source_count: usize,
+    ) -> DatabaseResult<Repository> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_capability(&CapabilityRecord {
+            id: "image.ocr".to_string(),
+            name: "Extract text from images".to_string(),
+            description: "Recognize text in image files.".to_string(),
+        })?;
+        repository.upsert_detected_application(&DetectedApplicationRecord {
+            id: "detected-device-knowledge-fixture".to_string(),
+            application_id: None,
+            identifier: Some("com.example.device-knowledge-fixture".to_string()),
+            match_method: "unmatched".to_string(),
+            name: "Fixture App".to_string(),
+            path: "/Applications/Fixture App.app".to_string(),
+            version: Some("1.0".to_string()),
+            platform: platform.to_string(),
+            detected_at: "2026-08-13 09:00:00".to_string(),
+        })?;
+        repository.upsert_application_metadata(&ApplicationMetadataRecord {
+            id: "metadata-device-knowledge-fixture".to_string(),
+            detected_application_id: "detected-device-knowledge-fixture".to_string(),
+            source_type: "info_plist".to_string(),
+            metadata_key: "CFBundleName".to_string(),
+            metadata_value: "Fixture App".to_string(),
+            collected_at: "2026-08-13 09:00:00".to_string(),
+        })?;
+
+        for index in 0..source_count {
+            let source_id = format!("{source_prefix}-{index:02}");
+            repository.upsert_documentation_source(&DocumentationSourceRecord {
+                id: source_id.clone(),
+                detected_application_id: "detected-device-knowledge-fixture".to_string(),
+                source_type: "local_help".to_string(),
+                source_reference: source_id,
+                title: Some("Fixture App can recognize text in local image files.".to_string()),
+                collected_at: "2026-08-13 09:00:00".to_string(),
+            })?;
+        }
+
+        Ok(repository)
+    }
+
     struct RecordingExtractor {
         calls: Cell<usize>,
         mode: RecordingExtractorMode,
@@ -979,6 +1081,44 @@ mod tests {
                 calls: Cell::new(0),
                 mode: RecordingExtractorMode::InvalidResponse,
             }
+        }
+    }
+
+    struct StatusCheckingExtractor<'a> {
+        repository: &'a Repository,
+        platform: &'a str,
+        calls: Cell<usize>,
+        checked_running: Cell<bool>,
+    }
+
+    impl CapabilityExtractionProvider for StatusCheckingExtractor<'_> {
+        fn extract_capabilities(
+            &self,
+            request: CapabilityExtractionRequest,
+        ) -> Result<CapabilityExtractionResponse, CapabilityDiscoveryError> {
+            let next_call = self.calls.get() + 1;
+            self.calls.set(next_call);
+
+            if next_call == 9 {
+                let status =
+                    device_knowledge_diagnostic(self.repository, self.platform, &ready_readiness())
+                        .expect("diagnostic should be readable while enrichment is running");
+
+                assert_eq!(status.enrichment_status, LocalAiEnrichmentStatus::Running);
+                assert_eq!(status.completeness, DeviceKnowledgeCompleteness::Indexing);
+                self.checked_running.set(true);
+            }
+
+            Ok(CapabilityExtractionResponse {
+                proposals: vec![CapabilityProposal {
+                    name: "Extract text from images".to_string(),
+                    description: "Recognize text in local image files.".to_string(),
+                    evidence_summary: "The source says local image text can be recognized."
+                        .to_string(),
+                    source_id: request.documentation_source.id,
+                }],
+                metrics: None,
+            })
         }
     }
 

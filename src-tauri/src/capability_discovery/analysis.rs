@@ -85,18 +85,51 @@ where
     E: CapabilityExtractionProvider,
     M: CapabilityEmbeddingProvider,
 {
-    let source_limit = max_sources.unwrap_or(DEFAULT_ANALYSIS_SOURCE_LIMIT);
+    let batch_size = max_sources.unwrap_or(DEFAULT_ANALYSIS_SOURCE_LIMIT);
     let mut summary = CapabilityAnalysisSummary {
         extraction_model: CAPABILITY_EXTRACTION_MODEL_ID.to_string(),
         embedding_model: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
         ..CapabilityAnalysisSummary::default()
     };
 
-    for application in applications {
-        if summary.sources_considered >= source_limit {
-            break;
+    if batch_size == 0 {
+        return Ok(summary);
+    }
+
+    let pending_sources = pending_analysis_sources(repository, applications, &mut summary)?;
+
+    for batch in pending_sources.chunks(batch_size) {
+        if batch.is_empty() {
+            continue;
         }
 
+        summary.analysis_batches += 1;
+        summary.max_batch_sources = summary.max_batch_sources.max(batch.len());
+
+        if analyze_pending_source_batch(repository, batch, extractor, embedder, &mut summary)? {
+            break;
+        }
+    }
+
+    Ok(summary)
+}
+
+struct PendingAnalysisSource {
+    application: PersistedDetectedApplicationRecord,
+    source: DocumentationSourceRecord,
+    bounded_text: String,
+    metadata_summary: String,
+    content_hash: String,
+}
+
+fn pending_analysis_sources(
+    repository: &Repository,
+    applications: Vec<PersistedDetectedApplicationRecord>,
+    summary: &mut CapabilityAnalysisSummary,
+) -> CapabilityDiscoveryResult<Vec<PendingAnalysisSource>> {
+    let mut pending = Vec::new();
+
+    for application in applications {
         let sources =
             repository.list_documentation_sources(&application.detected_application.id)?;
         let metadata_summary = bounded_metadata_summary(
@@ -106,10 +139,6 @@ where
         )?;
 
         for source in sources {
-            if summary.sources_considered >= source_limit {
-                break;
-            }
-
             summary.sources_considered += 1;
             let bounded_text = bounded_documentation_text(&source, MAX_SOURCE_CHARS);
             let content_hash = source_content_hash(&source, &bounded_text, &metadata_summary);
@@ -119,74 +148,131 @@ where
                 continue;
             }
 
-            let request = CapabilityExtractionRequest {
-                detected_application: application.detected_application.clone(),
-                documentation_source: source.clone(),
+            pending.push(PendingAnalysisSource {
+                application: application.clone(),
+                source,
                 bounded_text,
                 metadata_summary: metadata_summary.clone(),
-            };
-
-            match extractor.extract_capabilities(request) {
-                Ok(response) => {
-                    summary.sources_analyzed += 1;
-                    let proposal_count = response.proposals.len();
-                    summary.proposals += proposal_count;
-                    let mut evidence_for_source = 0;
-
-                    for proposal in &response.proposals {
-                        let accepted = accept_capability_proposal(
-                            repository,
-                            &application,
-                            &source,
-                            proposal,
-                            embedder,
-                        )?;
-                        evidence_for_source += 1;
-                        summary.evidence_records += 1;
-
-                        if accepted.created {
-                            summary.capabilities_created += 1;
-                        } else {
-                            summary.capabilities_reused += 1;
-                        }
-
-                        if accepted.embedding_written {
-                            summary.embeddings_written += 1;
-                        }
-                    }
-
-                    persist_analysis_state(
-                        repository,
-                        &source,
-                        &content_hash,
-                        AnalysisStateUpdate {
-                            status: "succeeded",
-                            error: None,
-                            proposal_count: proposal_count as i64,
-                            evidence_count: evidence_for_source,
-                        },
-                    )?;
-                }
-                Err(error) => {
-                    summary.sources_failed += 1;
-                    summary.errors.push(format!("{}: {error}", source.id));
-                    persist_analysis_state(
-                        repository,
-                        &source,
-                        &content_hash,
-                        AnalysisStateUpdate {
-                            status: "failed",
-                            error: Some(error.to_string()),
-                            proposal_count: 0,
-                            evidence_count: 0,
-                        },
-                    )?;
-                }
-            }
+                content_hash,
+            });
         }
     }
 
-    Ok(summary)
+    Ok(pending)
+}
+
+fn analyze_pending_source_batch<E, M>(
+    repository: &Repository,
+    batch: &[PendingAnalysisSource],
+    extractor: &E,
+    embedder: &M,
+    summary: &mut CapabilityAnalysisSummary,
+) -> CapabilityDiscoveryResult<bool>
+where
+    E: CapabilityExtractionProvider,
+    M: CapabilityEmbeddingProvider,
+{
+    for pending_source in batch {
+        if analyze_pending_source(repository, pending_source, extractor, embedder, summary)? {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
+fn analyze_pending_source<E, M>(
+    repository: &Repository,
+    pending_source: &PendingAnalysisSource,
+    extractor: &E,
+    embedder: &M,
+    summary: &mut CapabilityAnalysisSummary,
+) -> CapabilityDiscoveryResult<bool>
+where
+    E: CapabilityExtractionProvider,
+    M: CapabilityEmbeddingProvider,
+{
+    let request = CapabilityExtractionRequest {
+        detected_application: pending_source.application.detected_application.clone(),
+        documentation_source: pending_source.source.clone(),
+        bounded_text: pending_source.bounded_text.clone(),
+        metadata_summary: pending_source.metadata_summary.clone(),
+    };
+
+    match extractor.extract_capabilities(request) {
+        Ok(response) => {
+            summary.sources_analyzed += 1;
+            let proposal_count = response.proposals.len();
+            summary.proposals += proposal_count;
+            let mut evidence_for_source = 0;
+
+            for proposal in &response.proposals {
+                let accepted = accept_capability_proposal(
+                    repository,
+                    &pending_source.application,
+                    &pending_source.source,
+                    proposal,
+                    embedder,
+                )?;
+                evidence_for_source += 1;
+                summary.evidence_records += 1;
+
+                if accepted.created {
+                    summary.capabilities_created += 1;
+                } else {
+                    summary.capabilities_reused += 1;
+                }
+
+                if accepted.embedding_written {
+                    summary.embeddings_written += 1;
+                }
+            }
+
+            persist_analysis_state(
+                repository,
+                &pending_source.source,
+                &pending_source.content_hash,
+                AnalysisStateUpdate {
+                    status: "succeeded",
+                    error: None,
+                    proposal_count: proposal_count as i64,
+                    evidence_count: evidence_for_source,
+                },
+            )?;
+
+            Ok(false)
+        }
+        Err(error) => {
+            summary.sources_failed += 1;
+            summary
+                .errors
+                .push(format!("{}: {error}", pending_source.source.id));
+            persist_analysis_state(
+                repository,
+                &pending_source.source,
+                &pending_source.content_hash,
+                AnalysisStateUpdate {
+                    status: "failed",
+                    error: Some(error.to_string()),
+                    proposal_count: 0,
+                    evidence_count: 0,
+                },
+            )?;
+
+            Ok(source_error_stops_current_drain(&error))
+        }
+    }
+}
+
+fn source_error_stops_current_drain(error: &super::error::CapabilityDiscoveryError) -> bool {
+    matches!(
+        error,
+        super::error::CapabilityDiscoveryError::Provider(
+            crate::local_ai::LocalModelProviderError::Unavailable { .. }
+                | crate::local_ai::LocalModelProviderError::UnsupportedModel { .. }
+                | crate::local_ai::LocalModelProviderError::ModelMissing { .. }
+        ) | super::error::CapabilityDiscoveryError::EmbeddingUnavailable { .. }
+    )
 }
 
 struct AcceptedCapability {

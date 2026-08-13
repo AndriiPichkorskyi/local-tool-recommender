@@ -185,11 +185,13 @@ fn log_automatic_local_ai_enrichment_result(
 ) {
     match result {
         Ok(summary) => eprintln!(
-            "[device-knowledge] automatic local AI enrichment for {platform}: considered={}, analyzed={}, skipped={}, failed={}, evidence={}, embeddings={}",
+            "[device-knowledge] automatic local AI enrichment for {platform}: considered={}, analyzed={}, skipped={}, failed={}, batches={}, max_batch={}, evidence={}, embeddings={}",
             summary.sources_considered,
             summary.sources_analyzed,
             summary.sources_skipped,
             summary.sources_failed,
+            summary.analysis_batches,
+            summary.max_batch_sources,
             summary.evidence_records,
             summary.embeddings_written
         ),

@@ -1,13 +1,20 @@
+use std::cell::Cell;
 use std::error::Error;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::capability_discovery::{
     analyze_dynamic_capabilities_for_platform, bounded_documentation_text,
+    bounded_metadata_summary, source_content_hash, CapabilityDiscoveryResult,
+    CapabilityEmbeddingBatch, CapabilityEmbeddingProvider, CapabilityEmbeddingRequest,
+    CapabilityExtractionProvider, CapabilityExtractionRequest, CapabilityExtractionResponse,
     CAPABILITY_EMBEDDING_MODEL_ID, CAPABILITY_EXTRACTION_MODEL_ID, DISCOVERED_CAPABILITY_ORIGIN,
-    SEEDED_CAPABILITY_ORIGIN, SEMANTIC_INTENT_METHOD, SEMANTIC_SHORTLIST_RESOLVER_METHOD,
+    MAX_METADATA_CHARS, MAX_SOURCE_CHARS, SEEDED_CAPABILITY_ORIGIN, SEMANTIC_INTENT_METHOD,
+    SEMANTIC_SHORTLIST_RESOLVER_METHOD,
 };
-use crate::database::models::{DocumentationSourceRecord, PersistedDetectedApplicationRecord};
+use crate::database::models::{
+    DocumentationAnalysisRecord, DocumentationSourceRecord, PersistedDetectedApplicationRecord,
+};
 use crate::database::{seed_initial_data, DatabaseResult, Repository};
 use crate::device_knowledge::{
     self, DeviceKnowledgeCompleteness, LocalAiEnrichmentStatus, LocalAiReadiness,
@@ -321,11 +328,163 @@ fn real_ollama_device_knowledge_status_smoke() -> Result<(), Box<dyn Error + Sen
     Ok(())
 }
 
+#[ignore = "requires a running local Ollama service, qwen3:1.7b, qwen3-embedding:0.6b, and persisted Preview.help"]
+#[test]
+fn real_ollama_preview_help_batching_smoke() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let Some(database_path) = runtime_database_path() else {
+        eprintln!("real Preview.help batching smoke skipped: HOME is not set");
+        return Ok(());
+    };
+
+    if !database_path.exists() {
+        eprintln!(
+            "real Preview.help batching smoke skipped: runtime database does not exist at {}",
+            database_path.display()
+        );
+        return Ok(());
+    }
+
+    let runtime_repository = match Repository::open_existing_read_only(&database_path) {
+        Ok(repository) => repository,
+        Err(error) => {
+            eprintln!(
+                "real Preview.help batching smoke skipped: could not open {} read-only: {error}",
+                database_path.display()
+            );
+            return Ok(());
+        }
+    };
+    let repository = seeded_repository()?;
+    let Some(fixture) =
+        copy_runtime_preview_help_batching_fixture(&runtime_repository, &repository)?
+    else {
+        eprintln!("real Preview.help batching smoke skipped: persisted Preview.help was not found after at least 8 earlier documentation sources");
+        return Ok(());
+    };
+    let runtime_preview_status = runtime_repository
+        .get_documentation_analysis_state(&fixture.preview_source_id)?
+        .map(|state| state.status)
+        .unwrap_or_else(|| "none".to_string());
+    let provider = CountingOllamaProvider::default();
+    let status = match crate::local_ai::local_model_runtime_status(&repository, &provider.inner) {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("real Preview.help batching smoke skipped: Ollama status failed: {error}");
+            return Ok(());
+        }
+    };
+
+    if !status.available || !status.ready || !status.embedding_ready {
+        eprintln!(
+            "real Preview.help batching smoke skipped: Local AI not ready (available={}, ready={}, embedding_ready={})",
+            status.available, status.ready, status.embedding_ready
+        );
+        return Ok(());
+    }
+
+    let first = device_knowledge::run_local_ai_enrichment_for_platform(
+        &repository,
+        PLATFORM,
+        &provider,
+        &provider,
+        Some(8),
+    )?;
+    let preview_state = repository
+        .get_documentation_analysis_state(&fixture.preview_source_id)?
+        .expect("Preview.help should receive an analysis state");
+    let extraction_calls_after_first = provider.extraction_calls.get();
+    let second = device_knowledge::run_local_ai_enrichment_for_platform(
+        &repository,
+        PLATFORM,
+        &provider,
+        &provider,
+        Some(8),
+    )?;
+
+    eprintln!(
+        "real Preview.help batching smoke: copied_sources={} sources_before_preview={} runtime_preview_state={} first(analyzed={}, skipped={}, failed={}, batches={}, max_batch={}) preview_state={} second(analyzed={}, skipped={}, failed={}) extraction_calls={}",
+        fixture.copied_sources,
+        fixture.sources_before_preview,
+        runtime_preview_status,
+        first.sources_analyzed,
+        first.sources_skipped,
+        first.sources_failed,
+        first.analysis_batches,
+        first.max_batch_sources,
+        preview_state.status,
+        second.sources_analyzed,
+        second.sources_skipped,
+        second.sources_failed,
+        provider.extraction_calls.get()
+    );
+
+    assert!(
+        fixture.sources_before_preview >= 8,
+        "Preview.help should be beyond the first batch in runtime ordering"
+    );
+    assert_eq!(first.sources_skipped, 8);
+    assert_eq!(first.sources_analyzed, 1);
+    assert_eq!(first.sources_failed, 0);
+    assert_eq!(first.analysis_batches, 1);
+    assert_eq!(first.max_batch_sources, 1);
+    assert_eq!(preview_state.status, "succeeded");
+    assert_eq!(extraction_calls_after_first, 1);
+    assert_eq!(second.sources_analyzed, 0);
+    assert_eq!(second.sources_failed, 0);
+    assert_eq!(second.sources_skipped, fixture.copied_sources);
+    assert_eq!(
+        provider.extraction_calls.get(),
+        extraction_calls_after_first,
+        "unchanged succeeded sources should not trigger repeated model extraction"
+    );
+
+    Ok(())
+}
+
+struct PreviewBatchingSmokeFixture {
+    preview_source_id: String,
+    sources_before_preview: usize,
+    copied_sources: usize,
+}
+
 #[derive(Clone)]
 struct RuntimeDocumentationCandidate {
     application: PersistedDetectedApplicationRecord,
     source: DocumentationSourceRecord,
     priority: i32,
+}
+
+struct CountingOllamaProvider {
+    inner: OllamaProvider,
+    extraction_calls: Cell<usize>,
+}
+
+impl Default for CountingOllamaProvider {
+    fn default() -> Self {
+        Self {
+            inner: OllamaProvider::default(),
+            extraction_calls: Cell::new(0),
+        }
+    }
+}
+
+impl CapabilityExtractionProvider for CountingOllamaProvider {
+    fn extract_capabilities(
+        &self,
+        request: CapabilityExtractionRequest,
+    ) -> CapabilityDiscoveryResult<CapabilityExtractionResponse> {
+        self.extraction_calls.set(self.extraction_calls.get() + 1);
+        <OllamaProvider as CapabilityExtractionProvider>::extract_capabilities(&self.inner, request)
+    }
+}
+
+impl CapabilityEmbeddingProvider for CountingOllamaProvider {
+    fn embed_texts(
+        &self,
+        request: CapabilityEmbeddingRequest,
+    ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+        <OllamaProvider as CapabilityEmbeddingProvider>::embed_texts(&self.inner, request)
+    }
 }
 
 struct RealSmokeQuery {
@@ -464,6 +623,126 @@ fn copy_runtime_documentation_subset(
     }
 
     Ok(selected.len())
+}
+
+fn copy_runtime_preview_help_batching_fixture(
+    runtime_repository: &Repository,
+    target_repository: &Repository,
+) -> Result<Option<PreviewBatchingSmokeFixture>, Box<dyn Error + Send + Sync>> {
+    let mut selected_before_preview = Vec::new();
+    let mut sources_before_preview = 0;
+    let mut preview_candidate = None;
+
+    'applications: for application in
+        runtime_repository.list_persisted_detected_applications_for_platform(PLATFORM)?
+    {
+        for source in
+            runtime_repository.list_documentation_sources(&application.detected_application.id)?
+        {
+            if application.detected_application.name == "Preview"
+                && source.source_reference == "Preview.help"
+            {
+                preview_candidate = Some(RuntimeDocumentationCandidate {
+                    priority: 0,
+                    application: application.clone(),
+                    source,
+                });
+                break 'applications;
+            }
+
+            sources_before_preview += 1;
+
+            if selected_before_preview.len() < 8 {
+                selected_before_preview.push(RuntimeDocumentationCandidate {
+                    priority: 0,
+                    application: application.clone(),
+                    source,
+                });
+            }
+        }
+    }
+
+    if sources_before_preview < 8 || selected_before_preview.len() < 8 {
+        return Ok(None);
+    }
+
+    let Some(preview_candidate) = preview_candidate else {
+        return Ok(None);
+    };
+    let preview_source_id = preview_candidate.source.id.clone();
+    let mut selected = selected_before_preview.clone();
+    selected.push(preview_candidate);
+
+    for candidate in &selected {
+        copy_runtime_documentation_candidate(runtime_repository, target_repository, candidate)?;
+    }
+
+    for candidate in &selected_before_preview {
+        persist_fresh_runtime_documentation_state(target_repository, &candidate.source)?;
+    }
+
+    Ok(Some(PreviewBatchingSmokeFixture {
+        preview_source_id,
+        sources_before_preview,
+        copied_sources: selected.len(),
+    }))
+}
+
+fn copy_runtime_documentation_candidate(
+    runtime_repository: &Repository,
+    target_repository: &Repository,
+    candidate: &RuntimeDocumentationCandidate,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    if let Some(application) = &candidate.application.catalog_application {
+        target_repository.upsert_application(application)?;
+    }
+
+    target_repository.upsert_detected_application(&candidate.application.detected_application)?;
+
+    for metadata in runtime_repository
+        .list_application_metadata(&candidate.application.detected_application.id)?
+    {
+        target_repository.upsert_application_metadata(&metadata)?;
+    }
+
+    target_repository.upsert_documentation_source(&candidate.source)?;
+
+    eprintln!(
+        "real Preview.help batching smoke copied source app='{}' type={} ref='{}'",
+        candidate.application.detected_application.name,
+        candidate.source.source_type,
+        candidate.source.source_reference
+    );
+
+    Ok(())
+}
+
+fn persist_fresh_runtime_documentation_state(
+    repository: &Repository,
+    source: &DocumentationSourceRecord,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let metadata_summary = bounded_metadata_summary(
+        repository,
+        &source.detected_application_id,
+        MAX_METADATA_CHARS,
+    )?;
+    let bounded_text = bounded_documentation_text(source, MAX_SOURCE_CHARS);
+    let content_hash = source_content_hash(source, &bounded_text, &metadata_summary);
+
+    repository.upsert_documentation_analysis_state(&DocumentationAnalysisRecord {
+        documentation_source_id: source.id.clone(),
+        detected_application_id: source.detected_application_id.clone(),
+        source_content_hash: content_hash,
+        extraction_model: CAPABILITY_EXTRACTION_MODEL_ID.to_string(),
+        embedding_model: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+        status: "succeeded".to_string(),
+        error: None,
+        analyzed_at: "2026-08-13 12:00:00".to_string(),
+        proposal_count: 0,
+        evidence_count: 0,
+    })?;
+
+    Ok(())
 }
 
 fn runtime_source_priority(source: &DocumentationSourceRecord, text_preview: &str) -> i32 {

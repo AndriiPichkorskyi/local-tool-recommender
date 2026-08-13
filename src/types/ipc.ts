@@ -184,6 +184,7 @@ export type EmbeddingIndexDiagnostic = {
 };
 
 export type CapabilityAnalysisSummary = {
+  analysisBatches: number;
   capabilitiesCreated: number;
   capabilitiesReused: number;
   embeddingModel: string;
@@ -191,6 +192,7 @@ export type CapabilityAnalysisSummary = {
   errors: string[];
   evidenceRecords: number;
   extractionModel: string;
+  maxBatchSources: number;
   proposals: number;
   sourcesAnalyzed: number;
   sourcesConsidered: number;

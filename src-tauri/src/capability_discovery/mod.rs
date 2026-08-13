@@ -23,8 +23,8 @@ pub use constants::{
 };
 #[cfg(test)]
 pub(crate) use constants::{
-    LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD, SEMANTIC_INTENT_METHOD,
-    SEMANTIC_SHORTLIST_RESOLVER_METHOD,
+    LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD, MAX_METADATA_CHARS, MAX_SOURCE_CHARS,
+    SEMANTIC_INTENT_METHOD, SEMANTIC_SHORTLIST_RESOLVER_METHOD,
 };
 #[cfg(test)]
 pub(crate) use embeddings::ensure_capability_embeddings;
@@ -52,7 +52,9 @@ pub(crate) use types::{
 #[cfg(test)]
 use canonicalization::canonicalize_capability_proposal;
 #[cfg(test)]
-pub(crate) use document_text::bounded_documentation_text;
+pub(crate) use document_text::{
+    bounded_documentation_text, bounded_metadata_summary, source_content_hash,
+};
 #[cfg(test)]
 use prompts::{parse_extraction_response, parse_shortlist_resolver_response};
 #[cfg(test)]

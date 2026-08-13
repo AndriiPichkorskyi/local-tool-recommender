@@ -99,6 +99,8 @@ pub struct CapabilityAnalysisSummary {
     pub sources_analyzed: usize,
     pub sources_skipped: usize,
     pub sources_failed: usize,
+    pub analysis_batches: usize,
+    pub max_batch_sources: usize,
     pub proposals: usize,
     pub evidence_records: usize,
     pub capabilities_created: usize,

@@ -100,10 +100,13 @@ export function pullLocalEmbeddingModel(): Promise<LocalModelRuntimeStatus> {
 }
 
 /**
- * Runs a bounded local-AI documentation capability analysis pass.
+ * Runs a bounded local-AI documentation capability analysis drain.
+ * The backend treats this value as the per-batch source size.
  */
-export function analyzeDynamicCapabilities(maxSources = 8): Promise<CapabilityAnalysisSummary> {
-  return invoke<CapabilityAnalysisSummary>("analyze_dynamic_capabilities", { maxSources });
+export function analyzeDynamicCapabilities(batchSize = 8): Promise<CapabilityAnalysisSummary> {
+  return invoke<CapabilityAnalysisSummary>("analyze_dynamic_capabilities", {
+    maxSources: batchSize,
+  });
 }
 
 /**

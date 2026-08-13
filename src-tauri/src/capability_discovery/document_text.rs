@@ -120,7 +120,7 @@ fn strip_html_tags(value: &str) -> String {
     text
 }
 
-pub(super) fn bounded_metadata_summary(
+pub(crate) fn bounded_metadata_summary(
     repository: &Repository,
     detected_application_id: &str,
     limit: usize,
@@ -140,7 +140,7 @@ pub(super) fn bounded_metadata_summary(
     Ok(limit_chars(&joined, limit))
 }
 
-pub(super) fn source_content_hash(
+pub(crate) fn source_content_hash(
     source: &DocumentationSourceRecord,
     bounded_text: &str,
     metadata_summary: &str,

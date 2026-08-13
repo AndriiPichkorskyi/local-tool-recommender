@@ -207,6 +207,7 @@ function deviceKnowledge(enrichmentStatus, summaryOverrides = {}, reason = null)
     lastSummary:
       Object.keys(summaryOverrides).length > 0
         ? {
+            analysisBatches: 0,
             capabilitiesCreated: 0,
             capabilitiesReused: 0,
             embeddingModel: "qwen3-embedding:0.6b",
@@ -214,6 +215,7 @@ function deviceKnowledge(enrichmentStatus, summaryOverrides = {}, reason = null)
             errors: [],
             evidenceRecords: 1,
             extractionModel: "qwen3:1.7b",
+            maxBatchSources: 0,
             proposals: 1,
             sourcesAnalyzed: 0,
             sourcesConsidered: 0,

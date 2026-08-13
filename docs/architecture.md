@@ -489,7 +489,9 @@ and explicit Local AI analysis: a documentation source already marked
 `succeeded` is skipped when the source content hash, extraction model, and
 embedding model are unchanged. A changed source, changed extraction model,
 changed embedding model, or previous failed state is eligible for analysis
-again.
+again. Automatic and explicit analysis use the same bounded drain: the eligible
+pending/stale set is processed in deterministic batches until the current scope
+is complete or a provider-wide failure stops the run.
 
 ### Current first-run lifecycle
 
@@ -543,8 +545,12 @@ Current first-run behavior:
   product-facing status near the task input, so partial/degraded knowledge is
   visible without sending the user into diagnostics.
 - Local AI analysis is scheduled in the background after base analysis and does
-  not block the primary recommendation UI until every local documentation source
-  has been analyzed.
+  not block the primary recommendation UI while eligible documentation is drained
+  in bounded batches.
+- `DEFAULT_ANALYSIS_SOURCE_LIMIT` is a per-batch documentation-source bound, not
+  a total coverage cap. Fresh succeeded `documentation_analysis_state` rows are
+  checked before a source enters a batch, so reused sources do not consume batch
+  quota and are not rewritten as `skipped`.
 - When Local AI is unavailable, the product status presents Device Knowledge as
   partially ready, keeps keyword-supported tasks usable, and links to the
   existing Local AI setup panel instead of installing or pulling models
@@ -769,8 +775,10 @@ Current implementation:
   plus a clipped metadata summary, ask Qwen3 1.7B for structured capability
   proposals, and persist only backend-validated accepted evidence. Automatic
   enrichment is targeted to new/updated applications that produced persisted
-  documentation sources, so old already-successful sources cannot starve newly
-  changed sources under the source limit. The diagnostic
+  documentation sources, and the per-batch source limit is applied only after
+  fresh analysis-state reuse. Old unchanged applications do not consume targeted
+  batch quota, and affected applications with more than one batch of pending
+  sources are drained during the same enrichment run. The diagnostic
   `analyze_dynamic_capabilities` command still runs the same shared service
   explicitly over the platform. The prompt instructs the model to use only the
   supplied source, avoid general application knowledge, return JSON only, and
@@ -2002,7 +2010,8 @@ Rust/Tauri:
   local knowledge collection without persisting job history.
 - `src-tauri/src/device_knowledge.rs`: shared bounded Local AI Device Knowledge
   enrichment service and backend-owned enrichment status source. It wraps the
-  existing dynamic capability-analysis pipeline, preserves
+  existing dynamic capability-analysis pipeline, drains pending/stale
+  documentation sources in bounded batches, preserves
   `documentation_analysis_state` idempotency, tracks
   scheduled/running/ready/degraded/failed execution state in process memory, and
   uses a small process-local guard to avoid duplicate automatic/manual

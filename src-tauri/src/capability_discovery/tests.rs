@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use crate::candidate_resolution;
 use crate::database::models::{
     ApplicationMetadataRecord, CapabilityRecord, DetectedApplicationRecord,
-    DocumentationSourceRecord,
+    DocumentationAnalysisRecord, DocumentationSourceRecord,
 };
 use crate::database::{seed_initial_data, DatabaseResult, Repository};
 use crate::keyword_intent_engine::{
@@ -232,6 +232,189 @@ fn unchanged_documentation_source_is_not_reanalyzed() -> Result<(), Box<dyn Erro
 }
 
 #[test]
+fn pending_sources_are_drained_in_bounded_batches() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    insert_detected_application_with_documentation_sources(
+        &repository,
+        "detected-many-docs",
+        "Many Docs",
+        20,
+    )?;
+    let extractor = SequenceExtractor::with_responses(Vec::new());
+
+    let summary = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(8),
+    )?;
+    let second = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(8),
+    )?;
+
+    assert_eq!(summary.sources_considered, 20);
+    assert_eq!(summary.sources_analyzed, 20);
+    assert_eq!(summary.analysis_batches, 3);
+    assert_eq!(summary.max_batch_sources, 8);
+    assert_eq!(extractor.calls.get(), 20);
+    assert_eq!(
+        repository.count_documentation_analysis_states_by_status("succeeded")?,
+        20
+    );
+    assert_eq!(repository.count_capability_evidence()?, 20);
+    assert_eq!(second.sources_skipped, 20);
+    assert_eq!(second.sources_analyzed, 0);
+    assert_eq!(second.analysis_batches, 0);
+    assert_eq!(extractor.calls.get(), 20);
+    assert_eq!(repository.count_capability_evidence()?, 20);
+
+    Ok(())
+}
+
+#[test]
+fn nine_pending_sources_continue_into_second_batch() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    insert_detected_application_with_documentation_sources(
+        &repository,
+        "detected-nine-docs",
+        "Nine Docs",
+        9,
+    )?;
+    let extractor = SequenceExtractor::with_responses(Vec::new());
+
+    let summary = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(8),
+    )?;
+
+    assert_eq!(summary.sources_analyzed, 9);
+    assert_eq!(summary.analysis_batches, 2);
+    assert_eq!(summary.max_batch_sources, 8);
+    assert_eq!(extractor.calls.get(), 9);
+
+    Ok(())
+}
+
+#[test]
+fn fresh_sources_do_not_consume_batch_quota() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    insert_detected_application_with_documentation_sources(
+        &repository,
+        "detected-fresh-before-pending",
+        "Fresh Before Pending",
+        9,
+    )?;
+    for index in 0..8 {
+        persist_fresh_documentation_analysis_state(
+            &repository,
+            "detected-fresh-before-pending",
+            &format!("docs-detected-fresh-before-pending-{index:02}"),
+        )?;
+    }
+    let extractor = SequenceExtractor::with_responses(Vec::new());
+
+    let summary = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(8),
+    )?;
+
+    assert_eq!(summary.sources_considered, 9);
+    assert_eq!(summary.sources_skipped, 8);
+    assert_eq!(summary.sources_analyzed, 1);
+    assert_eq!(summary.analysis_batches, 1);
+    assert_eq!(summary.max_batch_sources, 1);
+    assert_eq!(extractor.calls.get(), 1);
+    assert!(repository
+        .get_documentation_analysis_state("docs-detected-fresh-before-pending-08")?
+        .is_some_and(|state| state.status == "succeeded"));
+
+    Ok(())
+}
+
+#[test]
+fn all_fresh_sources_make_zero_model_calls() -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    insert_detected_application_with_documentation_sources(
+        &repository,
+        "detected-all-fresh",
+        "All Fresh",
+        9,
+    )?;
+    for index in 0..9 {
+        persist_fresh_documentation_analysis_state(
+            &repository,
+            "detected-all-fresh",
+            &format!("docs-detected-all-fresh-{index:02}"),
+        )?;
+    }
+    let extractor = SequenceExtractor::with_responses(Vec::new());
+
+    let summary = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(8),
+    )?;
+
+    assert_eq!(summary.sources_considered, 9);
+    assert_eq!(summary.sources_skipped, 9);
+    assert_eq!(summary.sources_analyzed, 0);
+    assert_eq!(summary.analysis_batches, 0);
+    assert_eq!(extractor.calls.get(), 0);
+
+    Ok(())
+}
+
+#[test]
+fn failed_source_is_attempted_once_and_later_sources_continue(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    insert_detected_application_with_documentation_sources(
+        &repository,
+        "detected-failed-then-pending",
+        "Failed Then Pending",
+        3,
+    )?;
+    let extractor = SequenceExtractor::with_responses(vec![FakeExtraction::Error("model timeout")]);
+
+    let summary = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(8),
+    )?;
+
+    assert_eq!(summary.sources_failed, 1);
+    assert_eq!(summary.sources_analyzed, 2);
+    assert_eq!(extractor.calls.get(), 3);
+    assert_eq!(
+        repository
+            .get_documentation_analysis_state("docs-detected-failed-then-pending-00")?
+            .map(|state| state.status),
+        Some("failed".to_string())
+    );
+    assert_eq!(
+        repository.count_documentation_analysis_states_by_status("succeeded")?,
+        2
+    );
+
+    Ok(())
+}
+
+#[test]
 fn targeted_application_analysis_reaches_new_source_despite_old_global_sources(
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let repository = seeded_repository()?;
@@ -285,6 +468,45 @@ fn targeted_application_analysis_reaches_new_source_despite_old_global_sources(
     assert_eq!(summary.sources_analyzed, 1);
     assert_eq!(summary.sources_skipped, 0);
     assert_eq!(new_extractor.calls.get(), 1);
+
+    Ok(())
+}
+
+#[test]
+fn targeted_application_analysis_drains_more_than_one_batch_without_old_sources(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    insert_detected_application_with_documentation_sources(
+        &repository,
+        "detected-old-many-docs",
+        "A Old Many Docs",
+        20,
+    )?;
+    insert_detected_application_with_documentation_sources(
+        &repository,
+        "detected-new-many-docs",
+        "Z New Many Docs",
+        9,
+    )?;
+    let extractor = SequenceExtractor::with_responses(Vec::new());
+
+    let summary = analyze_dynamic_capabilities_for_detected_applications(
+        &repository,
+        PLATFORM,
+        &["detected-new-many-docs".to_string()],
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(8),
+    )?;
+
+    assert_eq!(summary.sources_considered, 9);
+    assert_eq!(summary.sources_analyzed, 9);
+    assert_eq!(summary.analysis_batches, 2);
+    assert_eq!(summary.max_batch_sources, 8);
+    assert_eq!(extractor.calls.get(), 9);
+    assert!(repository
+        .get_documentation_analysis_state("docs-detected-old-many-docs-00")?
+        .is_none());
 
     Ok(())
 }
@@ -853,6 +1075,80 @@ fn insert_detected_application_with_documentation(
         source_reference: source_id.to_string(),
         title: Some(title.to_string()),
         collected_at: "2026-08-11 12:00:00".to_string(),
+    })?;
+
+    Ok(())
+}
+
+fn insert_detected_application_with_documentation_sources(
+    repository: &Repository,
+    detected_application_id: &str,
+    application_name: &str,
+    source_count: usize,
+) -> DatabaseResult<()> {
+    repository.upsert_detected_application(&DetectedApplicationRecord {
+        name: application_name.to_string(),
+        ..detected_application(detected_application_id, application_name)
+    })?;
+    repository.upsert_application_metadata(&ApplicationMetadataRecord {
+        id: format!("metadata-{detected_application_id}"),
+        detected_application_id: detected_application_id.to_string(),
+        source_type: "info_plist".to_string(),
+        metadata_key: "CFBundleName".to_string(),
+        metadata_value: application_name.to_string(),
+        collected_at: "2026-08-11 12:00:00".to_string(),
+    })?;
+
+    for index in 0..source_count {
+        let source_id = format!("docs-{detected_application_id}-{index:02}");
+        repository.upsert_documentation_source(&DocumentationSourceRecord {
+            id: source_id.clone(),
+            detected_application_id: detected_application_id.to_string(),
+            source_type: "local_help".to_string(),
+            source_reference: source_id,
+            title: Some(format!(
+                "{application_name} documentation source {index} can recognize text in images."
+            )),
+            collected_at: "2026-08-11 12:00:00".to_string(),
+        })?;
+    }
+
+    Ok(())
+}
+
+fn persist_fresh_documentation_analysis_state(
+    repository: &Repository,
+    detected_application_id: &str,
+    source_id: &str,
+) -> CapabilityDiscoveryResult<()> {
+    let source = repository
+        .list_documentation_sources(detected_application_id)?
+        .into_iter()
+        .find(|source| source.id == source_id)
+        .expect("fixture source should exist");
+    let metadata_summary = super::document_text::bounded_metadata_summary(
+        repository,
+        detected_application_id,
+        super::constants::MAX_METADATA_CHARS,
+    )?;
+    let bounded_text = super::document_text::bounded_documentation_text(
+        &source,
+        super::constants::MAX_SOURCE_CHARS,
+    );
+    let content_hash =
+        super::document_text::source_content_hash(&source, &bounded_text, &metadata_summary);
+
+    repository.upsert_documentation_analysis_state(&DocumentationAnalysisRecord {
+        documentation_source_id: source.id,
+        detected_application_id: detected_application_id.to_string(),
+        source_content_hash: content_hash,
+        extraction_model: CAPABILITY_EXTRACTION_MODEL_ID.to_string(),
+        embedding_model: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+        status: "succeeded".to_string(),
+        error: None,
+        analyzed_at: "2026-08-11 13:00:00".to_string(),
+        proposal_count: 1,
+        evidence_count: 1,
     })?;
 
     Ok(())
