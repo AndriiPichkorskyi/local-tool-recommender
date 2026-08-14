@@ -148,10 +148,12 @@ Current status of that target:
   application discovery,
   deterministic application matching against the curated catalog, detected
   application sync into SQLite, SQLite initialization, migrations, repository
-  layer, metadata/documentation/evidence persistence schema, macOS local
-  metadata/documentation collection, deterministic capability evidence
-  resolution, automatic bounded local-AI capability extraction from persisted
-  documentation/metadata after base device analysis, dynamic capability
+  layer, metadata/documentation/evidence persistence schema, a SQLite-backed
+  Document Knowledge Index for parsed local document chunks and chunk
+  embeddings, macOS local metadata/documentation collection, deterministic
+  capability evidence resolution, automatic bounded local-AI capability
+  extraction from indexed document chunks and prioritized metadata after base
+  device analysis, dynamic capability
   canonicalization, SQLite-backed capability embeddings, semantic capability
   retrieval with OOD rejection,
   optional Qwen shortlist resolution, candidate resolution, deterministic
@@ -162,7 +164,8 @@ Current status of that target:
   status, Device Knowledge completeness diagnostics, and seed catalog data.
 - Planned: system-tool discovery, richer alias data if needed, Windows/Linux
   metadata collectors, application launching, broader calibrated semantic
-  evaluation, and optional screen OCR.
+  evaluation, grounded walkthrough generation over retrieved document chunks,
+  and optional screen OCR.
 
 ## 2. Frontend / Backend Boundary
 
@@ -373,6 +376,8 @@ Conceptually, Device Knowledge includes relevant persisted state such as:
 - detected applications;
 - application metadata;
 - local documentation sources;
+- parsed document chunks;
+- document chunk embeddings;
 - capability evidence;
 - seeded and discovered canonical capabilities;
 - capability embeddings;
@@ -624,7 +629,10 @@ Implemented reconciliation rules:
 - Removing a detected application does not remove unrelated seeded/reference
   catalog knowledge.
 - For documentation sources, content hash plus extraction model plus embedding
-  model determine whether successful Local AI analysis can be reused.
+  model determine whether successful Local AI analysis can be reused. After the
+  Document Knowledge Index implementation, that source hash is based on the
+  parser/input version, deterministic chunk hashes, source identity, and
+  prioritized metadata summary rather than the old clipped source prefix.
 - The same successfully processed source/model combination is skipped by
   `documentation_analysis_state`.
 - Changed sources or relevant model changes are eligible for re-analysis.
@@ -784,25 +792,43 @@ Current implementation:
   `detected_applications` row.
 - `documentation_sources` stores deterministic documentation references for a
   concrete `detected_applications` row.
-- Deterministic capability rules read bounded text from local documentation
-  sources and only match explicit phrases for existing seeded capabilities.
-- A bounded Local AI analysis service can read persisted documentation sources
-  plus a clipped metadata summary, ask Qwen3 1.7B for structured capability
-  proposals, and persist only backend-validated accepted evidence. Automatic
-  enrichment is targeted to new/updated applications that produced persisted
-  documentation sources, and the per-batch source limit is applied only after
-  fresh analysis-state reuse. Old unchanged applications do not consume targeted
-  batch quota, and affected applications with more than one batch of pending
-  sources are drained during the same enrichment run. The diagnostic
-  `analyze_dynamic_capabilities` command still runs the same shared service
-  explicitly over the platform. The prompt instructs the model to use only the
-  supplied source, avoid general application knowledge, return JSON only, and
-  never assign persistent IDs.
+- Before the Document Knowledge Index implementation, deterministic rules and
+  Local AI extraction effectively depended on a small bounded text prefix from
+  one documentation source plus an arbitrary clipped metadata prefix. That weak
+  input could degrade to title-only content for sources such as unresolved Help
+  Book references.
+- Current implementation after the Document Knowledge Index card: local
+  documentation sources are resolved, parsed as supported text/HTML, normalized,
+  deterministically chunked, persisted in `document_chunks`, and embedded in
+  `document_chunk_embeddings`. Empty or unresolved sources are not converted
+  into title-only documentation evidence.
+- Deterministic capability rules read normalized parsed document text and only
+  match explicit phrases for existing seeded capabilities.
+- A bounded Local AI analysis service reads indexed document chunks plus a
+  deterministic source-aware metadata summary, asks Qwen3 1.7B for structured
+  capability proposals, and persists only backend-validated accepted evidence.
+  Automatic enrichment is targeted to new/updated applications that produced
+  persisted documentation sources, and the per-batch source limit is applied to
+  pending sources after fresh analysis-state reuse. Within a source, indexed
+  chunks can contribute multiple bounded extraction calls, so one application or
+  document set may produce multiple capabilities. Old unchanged applications do
+  not consume targeted batch quota, and affected applications with more than one
+  batch of pending sources are drained during the same enrichment run. The
+  diagnostic `analyze_dynamic_capabilities` command still runs the same shared
+  service explicitly over the platform. The prompt instructs the model to use
+  only the supplied chunk/source, avoid general application knowledge, return
+  JSON only, and never assign persistent IDs.
 - Documentation analysis is incremental through
   `documentation_analysis_state`, which records the source content hash,
   extraction model, embedding model, status/error, counts, and analysis time.
   Sources already processed successfully with the same hash/model pair are
   skipped.
+- The backend now exposes a domain retrieval API over persisted chunk embeddings:
+  query text or a query embedding plus optional detected-application scope
+  returns top relevant chunks with detected application, documentation source,
+  chunk identity, snippet, similarity score, and provenance. This API is
+  implemented for capability discovery and future grounded walkthroughs; no
+  walkthrough UI is implemented yet.
 - Online crawling, downloads, arbitrary user-file RAG, and continuous
   background filesystem monitoring are not implemented.
 
@@ -851,17 +877,22 @@ Current implementation:
   explicit `NSServices` operation text and from explicit local documentation
   phrases found in bounded local text/HTML sources.
 - The dynamic local-AI path creates `CapabilityProposal` values from bounded
-  persisted documentation/metadata, canonicalizes them against existing
-  capabilities, and then either reuses an existing capability or creates a new
-  backend-owned discovered capability.
+  indexed document chunks and prioritized metadata, canonicalizes them against
+  existing capabilities, and then either reuses an existing capability or
+  creates a new backend-owned discovered capability.
 - Accepted local-AI evidence is persisted in `capability_evidence` with
-  inference method `local_ai_documentation`, the original documentation
-  source type/reference, a short evidence summary, and a fixed MVP confidence
-  of `0.72`. The corresponding `documentation_analysis_state` row records the
-  Qwen extraction model and embedding model used for that source.
+  inference method `local_ai_documentation`, document-chunk source provenance,
+  a short evidence summary, and a fixed MVP confidence of `0.72`. The
+  corresponding `documentation_analysis_state` row records the Qwen extraction
+  model and embedding model used for that source.
 - Capability embeddings are stored in SQLite in `capability_embeddings` as
   cached local vectors keyed by capability ID, embedding model/tag, and source
   text hash. Embeddings are recomputed only when the canonical capability text
+  or embedding model/tag changes.
+- Document chunk embeddings are stored in SQLite in
+  `document_chunk_embeddings` as cached local vectors keyed by chunk ID,
+  embedding model/tag, and source text hash. Embeddings are reused for unchanged
+  chunk text/model pairs and recomputed when chunk text, parser/chunker version,
   or embedding model/tag changes.
 - Canonicalization combines normalized names/descriptions, conservative token
   overlap, a small seeded OCR alias rule, and semantic similarity where cached
@@ -874,7 +905,8 @@ Current implementation:
   use `0.85`, and local-AI documentation extraction uses `0.72`.
 - The local model proposes semantics only. Backend code validates source IDs,
   rejects model-assigned persistent IDs, controls canonical IDs, and performs
-  all SQLite writes.
+  all SQLite writes. The seeded 12-capability subset remains a Keyword Fast Path
+  and reference ontology subset, not the full device capability universe.
 
 Long-lived evidence invariant:
 
@@ -1023,12 +1055,12 @@ Current implementation:
   extraction, canonicalization, embedding cache management, semantic capability
   retrieval, OOD rejection, and optional shortlist resolution as a split module
   family with one stable public API.
-- Capability extraction is deliberately bounded for the current MVP: each
-  source request uses a short source alias, about 900 source characters, about
-  300 metadata characters, and at most one accepted proposal per source. The
-  backend maps the alias back to the persisted `documentation_sources.id` before
-  writing evidence, so the model does not need to echo authoritative SQLite
-  keys.
+- Capability extraction is deliberately bounded for the current MVP: each model
+  request receives one persisted document chunk plus a bounded prioritized
+  metadata summary. A source may produce multiple chunk requests, and each chunk
+  request may return a small bounded proposal set. The backend maps model output
+  back to persisted source/chunk provenance before writing evidence, so the
+  model does not assign authoritative SQLite IDs.
 - Production recommendation intent now runs the Keyword Intent Engine first.
   Accepted keyword matches take the `keywordFastPath` only when the matched
   capability ID exists and belongs to the seeded/reference ontology. That fast
@@ -1538,7 +1570,7 @@ Current implementation:
 ## 14. Current SQLite Tables
 
 The current schema is defined in `src-tauri/src/database/schema.rs` with schema
-version `8`.
+version `9`.
 
 ### `schema_migrations`
 
@@ -1689,6 +1721,64 @@ Responsibility:
 - Stores references to local or deterministically discovered documentation
   sources for a concrete detected application.
 - Does not store crawled/downloaded documentation content.
+
+### `document_chunks`
+
+Columns:
+
+- `id TEXT PRIMARY KEY`
+- `documentation_source_id TEXT NOT NULL`
+- `detected_application_id TEXT NOT NULL`
+- `chunk_index INTEGER NOT NULL`
+- `text TEXT NOT NULL`
+- `text_hash TEXT NOT NULL`
+- `parser_version TEXT NOT NULL`
+- `chunker_version TEXT NOT NULL`
+- `created_at TEXT NOT NULL`
+
+Constraints and indexes:
+
+- Unique:
+  `(documentation_source_id, parser_version, chunker_version, chunk_index)`.
+- Foreign key: `documentation_source_id` references `documentation_sources(id)`
+  with cascade delete.
+- Foreign key: `detected_application_id` references
+  `detected_applications(id)` with cascade delete.
+- Index: `idx_document_chunks_documentation_source_id`.
+- Index: `idx_document_chunks_detected_application_id`.
+
+Responsibility:
+
+- Stores deterministic normalized chunks parsed from local documentation
+  sources.
+- Keeps parser/chunker versions and text hashes so unchanged chunks can be
+  reused and changed chunks can be reprocessed.
+
+### `document_chunk_embeddings`
+
+Columns:
+
+- `document_chunk_id TEXT NOT NULL`
+- `embedding_model TEXT NOT NULL`
+- `model_version TEXT NOT NULL`
+- `embedding TEXT NOT NULL`
+- `source_text_hash TEXT NOT NULL`
+- `updated_at TEXT NOT NULL`
+
+Constraints and indexes:
+
+- Primary key: `(document_chunk_id, embedding_model, model_version)`.
+- Foreign key: `document_chunk_id` references `document_chunks(id)` with
+  cascade delete.
+- Index: `idx_document_chunk_embeddings_model`.
+
+Responsibility:
+
+- Stores SQLite-local document chunk embeddings as JSON vectors.
+- Supports chunk retrieval for capability discovery and future grounded
+  walkthroughs.
+- Reuses embeddings when chunk text hash and embedding model/tag are unchanged.
+- Does not use an external vector database.
 
 ### `capability_evidence`
 

@@ -14,7 +14,7 @@ use crate::local_ai::LocalModelGenerationMetrics;
 
 pub(super) fn build_extraction_prompt(request: &CapabilityExtractionRequest) -> String {
     format!(
-        "You extract local tool capabilities from one bounded source.\n\
+        "You extract local tool capabilities from one bounded local documentation chunk.\n\
 Use only facts explicitly supported by the provided source text or metadata.\n\
 Do not use general knowledge about the application. Do not infer unsupported behavior.\n\
 Do not invent capabilities. Keep capability names and descriptions application-independent.\n\
@@ -24,9 +24,10 @@ Return at most {MAX_PROPOSALS_PER_SOURCE} proposals. If the source does not expl
 Source id: {}\n\
 Source type: {}\n\
 Source title: {}\n\
+Chunk index: {}\n\
 Detected application name: {}\n\
 Bounded metadata:\n{}\n\n\
-Bounded source text:\n{}",
+Bounded document chunk text:\n{}",
         EXTRACTION_PROMPT_SOURCE_ID,
         request.documentation_source.source_type,
         request
@@ -34,9 +35,10 @@ Bounded source text:\n{}",
             .title
             .as_deref()
             .unwrap_or("untitled"),
+        request.document_chunk.chunk_index,
         request.detected_application.name,
         request.metadata_summary,
-        request.bounded_text
+        request.document_chunk.text
     )
 }
 

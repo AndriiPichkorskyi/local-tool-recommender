@@ -4,12 +4,8 @@ use super::canonicalization::canonicalize_capability_proposal;
 use super::constants::{
     CAPABILITY_EMBEDDING_MODEL_ID, CAPABILITY_EXTRACTION_MODEL_ID, DEFAULT_ANALYSIS_SOURCE_LIMIT,
     LOCAL_AI_DOCUMENTATION_CONFIDENCE, LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD, MAX_METADATA_CHARS,
-    MAX_SOURCE_CHARS,
 };
-use super::document_text::{
-    bounded_documentation_text, bounded_evidence_text, bounded_metadata_summary,
-    source_content_hash,
-};
+use super::document_text::{bounded_evidence_text, bounded_metadata_summary};
 use super::embeddings::ensure_capability_embeddings;
 use super::error::{CapabilityDiscoveryError, CapabilityDiscoveryResult};
 use super::types::{
@@ -19,10 +15,11 @@ use super::types::{
 use super::types::{CapabilityEmbeddingProvider, CapabilityExtractionProvider};
 use super::util::stable_record_id;
 use crate::database::models::{
-    CapabilityEvidenceRecord, DocumentationAnalysisRecord, DocumentationSourceRecord,
-    PersistedDetectedApplicationRecord,
+    CapabilityEvidenceRecord, DocumentChunkRecord, DocumentationAnalysisRecord,
+    DocumentationSourceRecord, PersistedDetectedApplicationRecord,
 };
 use crate::database::Repository;
+use crate::document_knowledge;
 use crate::local_ai::{self, LocalModelProviderError};
 
 #[cfg(test)]
@@ -204,7 +201,7 @@ where
 struct PendingAnalysisSource {
     application: PersistedDetectedApplicationRecord,
     source: DocumentationSourceRecord,
-    bounded_text: String,
+    chunks: Vec<DocumentChunkRecord>,
     metadata_summary: String,
     content_hash: String,
 }
@@ -227,18 +224,46 @@ fn pending_analysis_sources(
 
         for source in sources {
             summary.sources_considered += 1;
-            let bounded_text = bounded_documentation_text(&source, MAX_SOURCE_CHARS);
-            let content_hash = source_content_hash(&source, &bounded_text, &metadata_summary);
+            let index_result = document_knowledge::ensure_document_index_for_source(
+                repository,
+                &source,
+                Some(&application.detected_application),
+            )?;
+            summary.document_chunks_indexed += index_result.summary.chunks_total;
+            summary.document_chunks_reused += index_result.summary.chunks_reused;
+            summary.document_chunks_removed += index_result.summary.chunks_removed;
+
+            let content_hash = document_knowledge::source_analysis_content_hash(
+                &source,
+                &index_result.chunks,
+                &metadata_summary,
+            );
 
             if documentation_analysis_is_fresh(repository, &source, &content_hash)? {
                 summary.sources_skipped += 1;
                 continue;
             }
 
+            if index_result.chunks.is_empty() {
+                summary.sources_without_readable_text += 1;
+                persist_analysis_state(
+                    repository,
+                    &source,
+                    &content_hash,
+                    AnalysisStateUpdate {
+                        status: "skipped",
+                        error: None,
+                        proposal_count: 0,
+                        evidence_count: 0,
+                    },
+                )?;
+                continue;
+            }
+
             pending.push(PendingAnalysisSource {
                 application: application.clone(),
                 source,
-                bounded_text,
+                chunks: index_result.chunks,
                 metadata_summary: metadata_summary.clone(),
                 content_hash,
             });
@@ -294,80 +319,33 @@ where
     E: CapabilityExtractionProvider,
     M: CapabilityEmbeddingProvider,
 {
-    let request = CapabilityExtractionRequest {
-        detected_application: pending_source.application.detected_application.clone(),
-        documentation_source: pending_source.source.clone(),
-        bounded_text: pending_source.bounded_text.clone(),
-        metadata_summary: pending_source.metadata_summary.clone(),
-    };
-
     if control.should_cancel() {
         summary.cancelled = true;
         control.report_progress(summary);
         return Ok(true);
     }
 
-    match local_ai::with_local_ai_cancellation_check(control.cancellation_check(), || {
-        extractor.extract_capabilities(request)
-    }) {
-        Ok(response) => {
+    match analyze_pending_source_chunks(
+        repository,
+        pending_source,
+        extractor,
+        embedder,
+        summary,
+        control,
+    ) {
+        Ok(Some(completed)) => {
             if control.should_cancel() {
                 summary.cancelled = true;
                 control.report_progress(summary);
                 return Ok(true);
             }
 
-            let proposal_count = response.proposals.len();
-            summary.proposals += proposal_count;
-            let mut evidence_for_source = 0;
-
-            for proposal in &response.proposals {
-                if control.should_cancel() {
-                    summary.cancelled = true;
-                    control.report_progress(summary);
-                    return Ok(true);
-                }
-
-                let accepted = match local_ai::with_local_ai_cancellation_check(
-                    control.cancellation_check(),
-                    || {
-                        accept_capability_proposal(
-                            repository,
-                            &pending_source.application,
-                            &pending_source.source,
-                            proposal,
-                            embedder,
-                        )
-                    },
-                ) {
-                    Ok(accepted) => accepted,
-                    Err(CapabilityDiscoveryError::Provider(
-                        LocalModelProviderError::Cancelled { .. },
-                    )) => {
-                        summary.cancelled = true;
-                        control.report_progress(summary);
-                        return Ok(true);
-                    }
-                    Err(error) => return Err(error),
-                };
-                evidence_for_source += 1;
-                summary.evidence_records += 1;
-
-                if accepted.created {
-                    summary.capabilities_created += 1;
-                } else {
-                    summary.capabilities_reused += 1;
-                }
-
-                if accepted.embedding_written {
-                    summary.embeddings_written += 1;
-                }
-
-                if control.should_cancel() {
-                    summary.cancelled = true;
-                    control.report_progress(summary);
-                    return Ok(true);
-                }
+            repository.delete_local_ai_document_chunk_evidence_for_source(
+                &pending_source.source.id,
+                LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD,
+            )?;
+            for evidence in completed.evidence {
+                repository.upsert_capability_evidence(&evidence)?;
             }
 
             summary.sources_analyzed += 1;
@@ -378,8 +356,8 @@ where
                 AnalysisStateUpdate {
                     status: "succeeded",
                     error: None,
-                    proposal_count: proposal_count as i64,
-                    evidence_count: evidence_for_source,
+                    proposal_count: completed.proposal_count as i64,
+                    evidence_count: completed.evidence_count as i64,
                 },
             )?;
 
@@ -394,6 +372,7 @@ where
 
             Ok(false)
         }
+        Ok(None) => Ok(true),
         Err(CapabilityDiscoveryError::Provider(LocalModelProviderError::Cancelled { .. })) => {
             summary.cancelled = true;
             control.report_progress(summary);
@@ -424,6 +403,110 @@ where
     }
 }
 
+struct CompletedSourceAnalysis {
+    proposal_count: usize,
+    evidence_count: usize,
+    evidence: Vec<CapabilityEvidenceRecord>,
+}
+
+fn analyze_pending_source_chunks<E, M>(
+    repository: &Repository,
+    pending_source: &PendingAnalysisSource,
+    extractor: &E,
+    embedder: &M,
+    summary: &mut CapabilityAnalysisSummary,
+    control: &CapabilityAnalysisControl,
+) -> CapabilityDiscoveryResult<Option<CompletedSourceAnalysis>>
+where
+    E: CapabilityExtractionProvider,
+    M: CapabilityEmbeddingProvider,
+{
+    let embedding_summary =
+        local_ai::with_local_ai_cancellation_check(control.cancellation_check(), || {
+            document_knowledge::ensure_document_chunk_embeddings(
+                repository,
+                &pending_source.chunks,
+                embedder,
+            )
+        })?;
+    summary.document_chunks_embedded += embedding_summary.embeddings_written;
+    summary.document_chunk_embeddings_reused += embedding_summary.cached_embeddings;
+
+    let mut proposal_count = 0;
+    let mut evidence = Vec::new();
+
+    for chunk in &pending_source.chunks {
+        if control.should_cancel() {
+            summary.cancelled = true;
+            control.report_progress(summary);
+            return Ok(None);
+        }
+
+        summary.document_chunks_analyzed += 1;
+        let request = CapabilityExtractionRequest {
+            detected_application: pending_source.application.detected_application.clone(),
+            documentation_source: pending_source.source.clone(),
+            document_chunk: chunk.clone(),
+            metadata_summary: pending_source.metadata_summary.clone(),
+        };
+        let response =
+            local_ai::with_local_ai_cancellation_check(control.cancellation_check(), || {
+                extractor.extract_capabilities(request)
+            })?;
+
+        if control.should_cancel() {
+            summary.cancelled = true;
+            control.report_progress(summary);
+            return Ok(None);
+        }
+
+        proposal_count += response.proposals.len();
+        summary.proposals += response.proposals.len();
+
+        for proposal in response.proposals {
+            let mut proposal = proposal;
+            proposal.source_id = chunk.id.clone();
+
+            if control.should_cancel() {
+                summary.cancelled = true;
+                control.report_progress(summary);
+                return Ok(None);
+            }
+
+            let accepted =
+                local_ai::with_local_ai_cancellation_check(control.cancellation_check(), || {
+                    accept_capability_proposal(
+                        repository,
+                        &pending_source.application,
+                        &pending_source.source,
+                        chunk,
+                        &proposal,
+                        embedder,
+                    )
+                })?;
+            summary.evidence_records += 1;
+
+            if accepted.created {
+                summary.capabilities_created += 1;
+            } else {
+                summary.capabilities_reused += 1;
+            }
+
+            if accepted.embedding_written {
+                summary.embeddings_written += 1;
+            }
+
+            evidence.push(accepted.evidence);
+        }
+    }
+
+    Ok(Some(CompletedSourceAnalysis {
+        proposal_count,
+        evidence_count: evidence.len(),
+        evidence,
+    }))
+}
+
 fn source_error_stops_current_drain(error: &super::error::CapabilityDiscoveryError) -> bool {
     matches!(
         error,
@@ -438,12 +521,14 @@ fn source_error_stops_current_drain(error: &super::error::CapabilityDiscoveryErr
 struct AcceptedCapability {
     created: bool,
     embedding_written: bool,
+    evidence: CapabilityEvidenceRecord,
 }
 
 fn accept_capability_proposal<M>(
     repository: &Repository,
     application: &PersistedDetectedApplicationRecord,
     source: &DocumentationSourceRecord,
+    chunk: &DocumentChunkRecord,
     proposal: &CapabilityProposal,
     embedder: &M,
 ) -> CapabilityDiscoveryResult<AcceptedCapability>
@@ -452,27 +537,27 @@ where
 {
     let resolution = canonicalize_capability_proposal(repository, proposal, embedder)?;
     let collected_at = repository.current_timestamp()?;
-
-    repository.upsert_capability_evidence(&CapabilityEvidenceRecord {
+    let source_reference = document_knowledge::chunk_source_reference(source, chunk);
+    let evidence = CapabilityEvidenceRecord {
         id: stable_record_id(
             "capability-evidence",
             &[
                 &application.detected_application.id,
                 &resolution.capability.id,
-                &source.source_type,
-                &source.source_reference,
+                "document_chunk",
+                &source_reference,
                 LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD,
             ],
         ),
         detected_application_id: application.detected_application.id.clone(),
         capability_id: resolution.capability.id.clone(),
-        source_type: source.source_type.clone(),
-        source_reference: source.source_reference.clone(),
+        source_type: "document_chunk".to_string(),
+        source_reference,
         evidence_text: bounded_evidence_text(proposal),
         confidence: LOCAL_AI_DOCUMENTATION_CONFIDENCE,
         inference_method: LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD.to_string(),
         collected_at,
-    })?;
+    };
 
     let embedding_summary =
         ensure_capability_embeddings(repository, &[resolution.capability], embedder)?;
@@ -480,6 +565,7 @@ where
     Ok(AcceptedCapability {
         created: resolution.created,
         embedding_written: embedding_summary.embeddings_written > 0,
+        evidence,
     })
 }
 
@@ -492,7 +578,7 @@ fn documentation_analysis_is_fresh(
         return Ok(false);
     };
 
-    Ok(state.status == "succeeded"
+    Ok(matches!(state.status.as_str(), "succeeded" | "skipped")
         && state.source_content_hash == content_hash
         && state.extraction_model == CAPABILITY_EXTRACTION_MODEL_ID
         && state.embedding_model == CAPABILITY_EMBEDDING_MODEL_ID)

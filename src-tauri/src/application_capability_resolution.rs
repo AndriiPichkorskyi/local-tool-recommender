@@ -1,20 +1,14 @@
-use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
-
 use crate::database::models::{
     ApplicationCapabilityRecord, ApplicationMetadataRecord, CapabilityEvidenceRecord,
     DocumentationSourceRecord, PersistedDetectedApplicationRecord,
 };
 use crate::database::{DatabaseResult, Repository};
+use crate::document_knowledge;
+use std::collections::HashSet;
 
 const CURATED_CONFIDENCE_MULTIPLIER: f64 = 1.0;
 const METADATA_RULE_CONFIDENCE: f64 = 0.80;
 const DOCUMENTATION_RULE_CONFIDENCE: f64 = 0.85;
-const MAX_DOCUMENT_FILES_PER_SOURCE: usize = 8;
-const MAX_DOCUMENTATION_DEPTH: usize = 4;
-const MAX_DOCUMENT_BYTES: usize = 128 * 1024;
-
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CapabilityResolutionSummary {
     pub detected_applications_considered: usize,
@@ -258,7 +252,7 @@ fn persist_documentation_rule_evidence(
     let mut persisted_count = 0;
 
     for source in documentation_sources {
-        let document_text = documentation_text(&source);
+        let document_text = documentation_text(&source, application);
 
         if document_text.is_empty() {
             continue;
@@ -428,119 +422,14 @@ fn documentation_rule_evidence_record(
     }
 }
 
-fn documentation_text(source: &DocumentationSourceRecord) -> String {
-    let source_path = PathBuf::from(&source.source_reference);
-
-    if source_path.is_file() {
-        return read_text_file(&source_path).unwrap_or_default();
-    }
-
-    if source_path.is_dir() {
-        return read_text_files_in_directory(&source_path);
-    }
-
-    source
-        .title
-        .as_deref()
-        .map(normalize_rule_text)
-        .unwrap_or_default()
-}
-
-fn read_text_files_in_directory(directory: &Path) -> String {
-    let mut text = String::new();
-    let mut visited_files = 0;
-
-    collect_text_files(directory, 0, &mut visited_files, &mut text);
-
-    text
-}
-
-fn collect_text_files(
-    directory: &Path,
-    depth: usize,
-    visited_files: &mut usize,
-    text: &mut String,
-) {
-    if depth > MAX_DOCUMENTATION_DEPTH || *visited_files >= MAX_DOCUMENT_FILES_PER_SOURCE {
-        return;
-    }
-
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
-        if *visited_files >= MAX_DOCUMENT_FILES_PER_SOURCE {
-            return;
-        }
-
-        let path = entry.path();
-
-        if path.is_dir() {
-            collect_text_files(&path, depth + 1, visited_files, text);
-            continue;
-        }
-
-        if !is_supported_text_path(&path) {
-            continue;
-        }
-
-        if let Some(file_text) = read_text_file(&path) {
-            text.push(' ');
-            text.push_str(&file_text);
-            *visited_files += 1;
-        }
-    }
-}
-
-fn read_text_file(path: &Path) -> Option<String> {
-    if !is_supported_text_path(path) {
-        return None;
-    }
-
-    let bytes = fs::read(path).ok()?;
-    let bytes = if bytes.len() > MAX_DOCUMENT_BYTES {
-        &bytes[..MAX_DOCUMENT_BYTES]
-    } else {
-        &bytes
-    };
-    let text = String::from_utf8_lossy(bytes);
-
-    Some(strip_html_tags(&text))
-}
-
-fn is_supported_text_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "html" | "htm" | "txt" | "md"
-            )
-        })
-}
-
-fn strip_html_tags(value: &str) -> String {
-    let mut text = String::new();
-    let mut inside_tag = false;
-
-    for character in value.chars() {
-        match character {
-            '<' => {
-                inside_tag = true;
-                text.push(' ');
-            }
-            '>' => {
-                inside_tag = false;
-                text.push(' ');
-            }
-            _ if !inside_tag => text.push(character),
-            _ => {}
-        }
-    }
-
-    text
+fn documentation_text(
+    source: &DocumentationSourceRecord,
+    application: &PersistedDetectedApplicationRecord,
+) -> String {
+    document_knowledge::normalized_source_text_for_rules(
+        source,
+        Some(&application.detected_application),
+    )
 }
 
 fn normalize_rule_text(value: &str) -> String {
@@ -588,6 +477,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::{Path, PathBuf};
 
     use crate::database::models::{ApplicationRecord, CapabilityRecord, DetectedApplicationRecord};

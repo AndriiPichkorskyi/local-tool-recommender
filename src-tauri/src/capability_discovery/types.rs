@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::database::models::{DetectedApplicationRecord, DocumentationSourceRecord};
+use crate::database::models::{
+    DetectedApplicationRecord, DocumentChunkRecord, DocumentationSourceRecord,
+};
 use crate::keyword_intent_engine::IntentClassification;
 use crate::local_ai::LocalAiCancellationCheck;
 use crate::local_ai::LocalModelGenerationMetrics;
@@ -13,7 +15,7 @@ use super::error::CapabilityDiscoveryResult;
 pub struct CapabilityExtractionRequest {
     pub detected_application: DetectedApplicationRecord,
     pub documentation_source: DocumentationSourceRecord,
-    pub bounded_text: String,
+    pub document_chunk: DocumentChunkRecord,
     pub metadata_summary: String,
 }
 
@@ -102,6 +104,13 @@ pub struct CapabilityAnalysisSummary {
     pub sources_analyzed: usize,
     pub sources_skipped: usize,
     pub sources_failed: usize,
+    pub sources_without_readable_text: usize,
+    pub document_chunks_indexed: usize,
+    pub document_chunks_reused: usize,
+    pub document_chunks_removed: usize,
+    pub document_chunks_analyzed: usize,
+    pub document_chunks_embedded: usize,
+    pub document_chunk_embeddings_reused: usize,
     pub cancelled: bool,
     pub analysis_batches: usize,
     pub max_batch_sources: usize,

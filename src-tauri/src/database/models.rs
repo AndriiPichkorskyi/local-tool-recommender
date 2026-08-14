@@ -103,6 +103,41 @@ pub struct DocumentationSourceRecord {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DocumentChunkRecord {
+    pub id: String,
+    pub documentation_source_id: String,
+    pub detected_application_id: String,
+    pub chunk_index: i64,
+    pub text: String,
+    pub text_hash: String,
+    pub parser_version: String,
+    pub chunker_version: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentChunkEmbeddingRecord {
+    pub document_chunk_id: String,
+    pub embedding_model: String,
+    pub model_version: String,
+    pub embedding: Vec<f32>,
+    pub source_text_hash: String,
+    pub updated_at: String,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentChunkEmbeddingJoinRecord {
+    pub chunk: DocumentChunkRecord,
+    pub documentation_source: DocumentationSourceRecord,
+    pub detected_application: DetectedApplicationRecord,
+    pub embedding: DocumentChunkEmbeddingRecord,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CapabilityEvidenceRecord {
     pub id: String,
     pub detected_application_id: String,

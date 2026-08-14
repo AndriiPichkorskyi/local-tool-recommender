@@ -740,6 +740,7 @@ fn error_message_is_degraded(error: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::fs;
 
     use crate::capability_discovery::{
         CapabilityEmbeddingBatch, CapabilityEmbeddingRequest, CapabilityExtractionRequest,
@@ -894,7 +895,10 @@ mod tests {
             id: "status-degraded-docs".to_string(),
             detected_application_id: "detected-device-knowledge-fixture".to_string(),
             source_type: "local_help".to_string(),
-            source_reference: "status-degraded-docs".to_string(),
+            source_reference: write_fixture_document(
+                "status-degraded-docs",
+                "Fixture App updated OCR documentation can recognize text in images.",
+            )?,
             title: Some("Fixture App updated OCR documentation.".to_string()),
             collected_at: "2026-08-13 10:00:00".to_string(),
         })?;
@@ -935,7 +939,10 @@ mod tests {
             id: "status-failed-docs".to_string(),
             detected_application_id: "detected-device-knowledge-fixture".to_string(),
             source_type: "local_help".to_string(),
-            source_reference: "status-failed-docs".to_string(),
+            source_reference: write_fixture_document(
+                "status-failed-docs",
+                "Fixture App updated local image text help can recognize text in images.",
+            )?,
             title: Some("Fixture App updated local image text help.".to_string()),
             collected_at: "2026-08-13 10:00:00".to_string(),
         })?;
@@ -1233,12 +1240,16 @@ mod tests {
             metadata_value: "Fixture App".to_string(),
             collected_at: "2026-08-13 09:00:00".to_string(),
         })?;
+        let source_reference = write_fixture_document(
+            source_id,
+            "Fixture App can recognize text in local image files.",
+        )?;
         repository.upsert_documentation_source(&DocumentationSourceRecord {
             id: source_id.to_string(),
             detected_application_id: "detected-device-knowledge-fixture".to_string(),
             source_type: "local_help".to_string(),
-            source_reference: source_id.to_string(),
-            title: Some("Fixture App can recognize text in local image files.".to_string()),
+            source_reference,
+            title: Some("Fixture App Help".to_string()),
             collected_at: "2026-08-13 09:00:00".to_string(),
         })?;
 
@@ -1278,17 +1289,54 @@ mod tests {
 
         for index in 0..source_count {
             let source_id = format!("{source_prefix}-{index:02}");
+            let source_reference = write_fixture_document(
+                &source_id,
+                "Fixture App can recognize text in local image files.",
+            )?;
             repository.upsert_documentation_source(&DocumentationSourceRecord {
                 id: source_id.clone(),
                 detected_application_id: "detected-device-knowledge-fixture".to_string(),
                 source_type: "local_help".to_string(),
-                source_reference: source_id,
-                title: Some("Fixture App can recognize text in local image files.".to_string()),
+                source_reference,
+                title: Some(format!("Fixture App Help {index}")),
                 collected_at: "2026-08-13 09:00:00".to_string(),
             })?;
         }
 
         Ok(repository)
+    }
+
+    fn write_fixture_document(source_id: &str, content: &str) -> DatabaseResult<String> {
+        let directory = std::env::temp_dir().join(format!(
+            "local-tool-recommender-device-knowledge-fixtures-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory)?;
+        let path = directory.join(format!("{}.txt", safe_fixture_file_name(source_id)));
+        fs::write(&path, meaningful_fixture_text(content))?;
+
+        Ok(path.to_string_lossy().to_string())
+    }
+
+    fn meaningful_fixture_text(content: &str) -> String {
+        if content.chars().count() >= 40 {
+            content.to_string()
+        } else {
+            format!("{content} This local help page explicitly describes user task support.")
+        }
+    }
+
+    fn safe_fixture_file_name(value: &str) -> String {
+        value
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                    character
+                } else {
+                    '_'
+                }
+            })
+            .collect()
     }
 
     struct RecordingExtractor {

@@ -11,12 +11,8 @@ pub const CAPABILITY_EXTRACTION_MODEL_ID: &str = RECOMMENDED_LOCAL_INTENT_MODEL_
 pub const CAPABILITY_EMBEDDING_MODEL_ID: &str = RECOMMENDED_LOCAL_EMBEDDING_MODEL_ID;
 
 pub(super) const EXTRACTION_PROMPT_SOURCE_ID: &str = "source";
-pub(crate) const MAX_SOURCE_CHARS: usize = 900;
 pub(crate) const MAX_METADATA_CHARS: usize = 300;
-pub(super) const MAX_PROPOSALS_PER_SOURCE: usize = 1;
-pub(super) const MAX_DOCUMENT_FILES_PER_SOURCE: usize = 8;
-pub(super) const MAX_DOCUMENTATION_DEPTH: usize = 4;
-pub(super) const MAX_DOCUMENT_BYTES: usize = 128 * 1024;
+pub(super) const MAX_PROPOSALS_PER_SOURCE: usize = 3;
 pub(super) const DEFAULT_ANALYSIS_SOURCE_LIMIT: usize = 8;
 pub(super) const EXTRACTION_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const SHORTLIST_RESOLVER_TIMEOUT: Duration = Duration::from_secs(12);

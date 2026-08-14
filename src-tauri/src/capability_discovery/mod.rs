@@ -28,13 +28,12 @@ pub use constants::{
 };
 #[cfg(test)]
 pub(crate) use constants::{
-    LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD, MAX_METADATA_CHARS, MAX_SOURCE_CHARS,
-    SEMANTIC_INTENT_METHOD, SEMANTIC_SHORTLIST_RESOLVER_METHOD,
+    LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD, MAX_METADATA_CHARS, SEMANTIC_INTENT_METHOD,
+    SEMANTIC_SHORTLIST_RESOLVER_METHOD,
 };
 #[cfg(test)]
 pub(crate) use embeddings::ensure_capability_embeddings;
 pub use error::CapabilityDiscoveryError;
-#[cfg(test)]
 pub(crate) use error::CapabilityDiscoveryResult;
 pub(crate) use semantic_retrieval::classify_intent_with_semantic_retrieval_outcome;
 #[cfg(test)]
@@ -47,20 +46,18 @@ pub use types::{
     CapabilityAnalysisSummary, CapabilityEmbeddingProvider, CapabilityExtractionProvider,
     SemanticShortlistResolverProvider,
 };
+pub(crate) use types::{CapabilityEmbeddingBatch, CapabilityEmbeddingRequest};
 #[cfg(test)]
 pub(crate) use types::{
-    CapabilityEmbeddingBatch, CapabilityEmbeddingRequest, CapabilityExtractionRequest,
-    CapabilityExtractionResponse, CapabilityProposal, SemanticCapabilityMatch,
-    SemanticIntentThresholds, SemanticShortlistResolverRequest, SemanticShortlistResolverResponse,
-    TracedSemanticIntentClassification,
+    CapabilityExtractionRequest, CapabilityExtractionResponse, CapabilityProposal,
+    SemanticCapabilityMatch, SemanticIntentThresholds, SemanticShortlistResolverRequest,
+    SemanticShortlistResolverResponse, TracedSemanticIntentClassification,
 };
 
 #[cfg(test)]
 use canonicalization::canonicalize_capability_proposal;
 #[cfg(test)]
-pub(crate) use document_text::{
-    bounded_documentation_text, bounded_metadata_summary, source_content_hash,
-};
+pub(crate) use document_text::bounded_metadata_summary;
 #[cfg(test)]
 use prompts::{parse_extraction_response, parse_shortlist_resolver_response};
 #[cfg(test)]

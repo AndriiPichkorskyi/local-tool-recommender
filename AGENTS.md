@@ -158,6 +158,12 @@ Do not create arbitrary capability IDs at runtime.
 
 Adding or changing capability groups requires an explicit task.
 
+The seeded MVP capability subset is not the complete device capability universe.
+Seeded capabilities are reference ontology anchors, Keyword Fast Path coverage,
+and regression/evaluation fixtures. Evidence-backed discovered capabilities may
+extend the canonical device capability catalog through backend-owned validation,
+canonicalization, deduplication, and persistent IDs.
+
 ### 4.2 Installed tools and catalog knowledge are different concepts
 
 Keep these concepts separate:
@@ -459,6 +465,8 @@ Conceptually it includes relevant persisted state for:
 - detected applications;
 - application metadata;
 - local documentation sources;
+- parsed local document chunks;
+- local document chunk embeddings;
 - capability evidence;
 - the canonical capability catalog, including seeded/reference and discovered capabilities;
 - capability embeddings;
@@ -482,6 +490,39 @@ A reference catalog entry is not proof of installation.
 A detected application is not proof of a capability.
 
 A Local-AI proposal is not authoritative Device Knowledge until backend validation and evidence persistence are complete.
+
+### 9.5 Document Knowledge Index
+
+Device Knowledge includes a platform-neutral Document Knowledge Index over local
+documentation sources.
+
+Conceptually:
+
+```text
+documentation_sources
+        ↓
+document_chunks
+        ↓
+document_chunk_embeddings
+```
+
+Platform adapters and collectors own platform-specific discovery and source
+resolution, such as macOS Help Books or future Windows/Linux local
+documentation sources. After a local source is resolved, generic parsing,
+normalization, deterministic chunking, SQLite persistence, chunk embedding, and
+capability-processing logic should be shared.
+
+Do not use a documentation title, Help Book folder name, application name, or
+vector similarity alone as capability truth. Raw document retrieval only says a
+chunk is relevant; a capability relationship still requires validated,
+provenance-backed evidence.
+
+Capability evidence derived from documents must be traceable to the detected
+application, documentation source, and relevant chunk where practical.
+
+The same Document Knowledge Index is intended to support later grounded
+walkthrough/instruction generation, but walkthrough UI, autonomous actions, OCR,
+and clicking remain outside the MVP unless explicitly added.
 
 ---
 
@@ -818,6 +859,11 @@ SQLite with `rusqlite` is the project persistence layer.
 The repository/database implementation is the source of truth for the current schema.
 
 Do not duplicate the database schema in `AGENTS.md`.
+
+SQLite remains the MVP persistence layer for local embedding vectors, including
+capability embeddings and document chunk embeddings. Do not add an external
+vector database or a second local database/process for the MVP Document
+Knowledge Index.
 
 Stable persistence principles:
 

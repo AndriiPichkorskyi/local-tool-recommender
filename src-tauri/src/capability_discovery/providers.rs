@@ -39,7 +39,7 @@ impl CapabilityExtractionProvider for OllamaProvider {
         )?;
 
         for proposal in &mut extraction.proposals {
-            proposal.source_id = request.documentation_source.id.clone();
+            proposal.source_id = request.document_chunk.id.clone();
         }
 
         Ok(extraction)

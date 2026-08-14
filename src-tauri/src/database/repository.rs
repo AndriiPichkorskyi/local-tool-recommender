@@ -8,7 +8,8 @@ use super::models::{
     ApplicationCapabilityRecord, ApplicationInstructionRecord, ApplicationMetadataRecord,
     ApplicationRecord, CandidateEvidenceJoinRecord, CapabilityDetailRecord,
     CapabilityEmbeddingRecord, CapabilityEvidenceRecord, CapabilityExampleRecord, CapabilityRecord,
-    DetectedApplicationRecord, DocumentationAnalysisRecord, DocumentationSourceRecord,
+    DetectedApplicationRecord, DocumentChunkEmbeddingJoinRecord, DocumentChunkEmbeddingRecord,
+    DocumentChunkRecord, DocumentationAnalysisRecord, DocumentationSourceRecord,
     PersistedDetectedApplicationRecord, ScanStateRecord,
 };
 use super::schema;
@@ -807,6 +808,280 @@ impl Repository {
         Ok(records)
     }
 
+    pub fn upsert_document_chunk(&self, chunk: &DocumentChunkRecord) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO document_chunks (
+                id,
+                documentation_source_id,
+                detected_application_id,
+                chunk_index,
+                text,
+                text_hash,
+                parser_version,
+                chunker_version,
+                created_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            ON CONFLICT(documentation_source_id, parser_version, chunker_version, chunk_index)
+            DO UPDATE SET
+                id = excluded.id,
+                detected_application_id = excluded.detected_application_id,
+                text = excluded.text,
+                text_hash = excluded.text_hash,
+                created_at = excluded.created_at
+            "#,
+            params![
+                chunk.id,
+                chunk.documentation_source_id,
+                chunk.detected_application_id,
+                chunk.chunk_index,
+                chunk.text,
+                chunk.text_hash,
+                chunk.parser_version,
+                chunk.chunker_version,
+                chunk.created_at
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn list_document_chunks_for_source(
+        &self,
+        documentation_source_id: &str,
+    ) -> rusqlite::Result<Vec<DocumentChunkRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                id,
+                documentation_source_id,
+                detected_application_id,
+                chunk_index,
+                text,
+                text_hash,
+                parser_version,
+                chunker_version,
+                created_at
+            FROM document_chunks
+            WHERE documentation_source_id = ?1
+            ORDER BY chunk_index, id
+            "#,
+        )?;
+
+        let records = statement
+            .query_map(params![documentation_source_id], document_chunk_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
+    pub fn delete_document_chunks_for_source_except(
+        &self,
+        documentation_source_id: &str,
+        retained_chunk_ids: &[String],
+    ) -> rusqlite::Result<usize> {
+        if retained_chunk_ids.is_empty() {
+            return self.connection.execute(
+                "DELETE FROM document_chunks WHERE documentation_source_id = ?1",
+                params![documentation_source_id],
+            );
+        }
+
+        let placeholders = std::iter::repeat_n("?", retained_chunk_ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "DELETE FROM document_chunks WHERE documentation_source_id = ? AND id NOT IN ({placeholders})"
+        );
+        let mut values = Vec::with_capacity(retained_chunk_ids.len() + 1);
+        values.push(documentation_source_id.to_string());
+        values.extend(retained_chunk_ids.iter().cloned());
+
+        self.connection
+            .execute(&sql, params_from_iter(values.iter()))
+    }
+
+    pub fn upsert_document_chunk_embedding(
+        &self,
+        embedding: &DocumentChunkEmbeddingRecord,
+    ) -> rusqlite::Result<()> {
+        let embedding_json = serde_json::to_string(&embedding.embedding)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+
+        self.connection.execute(
+            r#"
+            INSERT INTO document_chunk_embeddings (
+                document_chunk_id,
+                embedding_model,
+                model_version,
+                embedding,
+                source_text_hash,
+                updated_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(document_chunk_id, embedding_model, model_version)
+            DO UPDATE SET
+                embedding = excluded.embedding,
+                source_text_hash = excluded.source_text_hash,
+                updated_at = excluded.updated_at
+            "#,
+            params![
+                embedding.document_chunk_id,
+                embedding.embedding_model,
+                embedding.model_version,
+                embedding_json,
+                embedding.source_text_hash,
+                embedding.updated_at
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn get_document_chunk_embedding(
+        &self,
+        document_chunk_id: &str,
+        embedding_model: &str,
+        model_version: &str,
+    ) -> rusqlite::Result<Option<DocumentChunkEmbeddingRecord>> {
+        self.connection
+            .query_row(
+                r#"
+                SELECT
+                    document_chunk_id,
+                    embedding_model,
+                    model_version,
+                    embedding,
+                    source_text_hash,
+                    updated_at
+                FROM document_chunk_embeddings
+                WHERE document_chunk_id = ?1
+                    AND embedding_model = ?2
+                    AND model_version = ?3
+                "#,
+                params![document_chunk_id, embedding_model, model_version],
+                document_chunk_embedding_from_row,
+            )
+            .optional()
+    }
+
+    #[allow(dead_code)]
+    pub fn list_document_chunk_embeddings_for_model(
+        &self,
+        embedding_model: &str,
+        model_version: &str,
+        detected_application_id: Option<&str>,
+    ) -> rusqlite::Result<Vec<DocumentChunkEmbeddingJoinRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                dc.id,
+                dc.documentation_source_id,
+                dc.detected_application_id,
+                dc.chunk_index,
+                dc.text,
+                dc.text_hash,
+                dc.parser_version,
+                dc.chunker_version,
+                dc.created_at,
+                ds.id,
+                ds.detected_application_id,
+                ds.source_type,
+                ds.source_reference,
+                ds.title,
+                ds.collected_at,
+                da.id,
+                da.application_id,
+                da.identifier,
+                da.match_method,
+                da.name,
+                da.path,
+                da.version,
+                da.platform,
+                da.detected_at,
+                dce.document_chunk_id,
+                dce.embedding_model,
+                dce.model_version,
+                dce.embedding,
+                dce.source_text_hash,
+                dce.updated_at
+            FROM document_chunk_embeddings dce
+            INNER JOIN document_chunks dc
+                ON dc.id = dce.document_chunk_id
+            INNER JOIN documentation_sources ds
+                ON ds.id = dc.documentation_source_id
+            INNER JOIN detected_applications da
+                ON da.id = dc.detected_application_id
+            WHERE dce.embedding_model = ?1
+                AND dce.model_version = ?2
+                AND (?3 IS NULL OR dc.detected_application_id = ?3)
+            ORDER BY dc.detected_application_id, dc.documentation_source_id, dc.chunk_index
+            "#,
+        )?;
+
+        let records = statement
+            .query_map(
+                params![embedding_model, model_version, detected_application_id],
+                |row| {
+                    Ok(DocumentChunkEmbeddingJoinRecord {
+                        chunk: DocumentChunkRecord {
+                            id: row.get(0)?,
+                            documentation_source_id: row.get(1)?,
+                            detected_application_id: row.get(2)?,
+                            chunk_index: row.get(3)?,
+                            text: row.get(4)?,
+                            text_hash: row.get(5)?,
+                            parser_version: row.get(6)?,
+                            chunker_version: row.get(7)?,
+                            created_at: row.get(8)?,
+                        },
+                        documentation_source: DocumentationSourceRecord {
+                            id: row.get(9)?,
+                            detected_application_id: row.get(10)?,
+                            source_type: row.get(11)?,
+                            source_reference: row.get(12)?,
+                            title: row.get(13)?,
+                            collected_at: row.get(14)?,
+                        },
+                        detected_application: DetectedApplicationRecord {
+                            id: row.get(15)?,
+                            application_id: row.get(16)?,
+                            identifier: row.get(17)?,
+                            match_method: row.get(18)?,
+                            name: row.get(19)?,
+                            path: row.get(20)?,
+                            version: row.get(21)?,
+                            platform: row.get(22)?,
+                            detected_at: row.get(23)?,
+                        },
+                        embedding: document_chunk_embedding_from_offset(row, 24)?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
+    pub fn delete_local_ai_document_chunk_evidence_for_source(
+        &self,
+        documentation_source_id: &str,
+        inference_method: &str,
+    ) -> rusqlite::Result<usize> {
+        let prefix = format!("documentation_source:{documentation_source_id}:chunk:%");
+
+        self.connection.execute(
+            r#"
+            DELETE FROM capability_evidence
+            WHERE source_type = 'document_chunk'
+                AND source_reference LIKE ?1
+                AND inference_method = ?2
+            "#,
+            params![prefix, inference_method],
+        )
+    }
+
     pub fn upsert_capability_evidence(
         &self,
         evidence: &CapabilityEvidenceRecord,
@@ -1336,6 +1611,29 @@ impl Repository {
         self.count_rows("documentation_sources")
     }
 
+    #[cfg(test)]
+    pub fn count_document_chunks(&self) -> rusqlite::Result<i64> {
+        self.count_rows("document_chunks")
+    }
+
+    #[cfg(test)]
+    pub fn count_document_chunk_embeddings_for_model(
+        &self,
+        embedding_model: &str,
+        model_version: &str,
+    ) -> rusqlite::Result<i64> {
+        self.connection.query_row(
+            r#"
+            SELECT COUNT(*)
+            FROM document_chunk_embeddings
+            WHERE embedding_model = ?1
+                AND model_version = ?2
+            "#,
+            params![embedding_model, model_version],
+            |row| row.get(0),
+        )
+    }
+
     pub fn count_capability_evidence(&self) -> rusqlite::Result<i64> {
         self.count_rows("capability_evidence")
     }
@@ -1405,6 +1703,8 @@ impl Repository {
             "capability_evidence" => "SELECT COUNT(*) FROM capability_evidence",
             "capability_examples" => "SELECT COUNT(*) FROM capability_examples",
             "detected_applications" => "SELECT COUNT(*) FROM detected_applications",
+            "document_chunk_embeddings" => "SELECT COUNT(*) FROM document_chunk_embeddings",
+            "document_chunks" => "SELECT COUNT(*) FROM document_chunks",
             "documentation_analysis_state" => "SELECT COUNT(*) FROM documentation_analysis_state",
             "documentation_sources" => "SELECT COUNT(*) FROM documentation_sources",
             "scan_state" => "SELECT COUNT(*) FROM scan_state",
@@ -1425,6 +1725,45 @@ fn bool_to_i64(value: bool) -> i64 {
 
 fn i64_to_bool(value: i64) -> bool {
     value != 0
+}
+
+fn document_chunk_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentChunkRecord> {
+    Ok(DocumentChunkRecord {
+        id: row.get(0)?,
+        documentation_source_id: row.get(1)?,
+        detected_application_id: row.get(2)?,
+        chunk_index: row.get(3)?,
+        text: row.get(4)?,
+        text_hash: row.get(5)?,
+        parser_version: row.get(6)?,
+        chunker_version: row.get(7)?,
+        created_at: row.get(8)?,
+    })
+}
+
+fn document_chunk_embedding_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<DocumentChunkEmbeddingRecord> {
+    document_chunk_embedding_from_offset(row, 0)
+}
+
+fn document_chunk_embedding_from_offset(
+    row: &rusqlite::Row<'_>,
+    offset: usize,
+) -> rusqlite::Result<DocumentChunkEmbeddingRecord> {
+    let embedding_json: String = row.get(offset + 3)?;
+    let embedding = serde_json::from_str::<Vec<f32>>(&embedding_json).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(offset + 3, Type::Text, Box::new(error))
+    })?;
+
+    Ok(DocumentChunkEmbeddingRecord {
+        document_chunk_id: row.get(offset)?,
+        embedding_model: row.get(offset + 1)?,
+        model_version: row.get(offset + 2)?,
+        embedding,
+        source_text_hash: row.get(offset + 4)?,
+        updated_at: row.get(offset + 5)?,
+    })
 }
 
 fn capability_embedding_from_row(
@@ -1525,7 +1864,7 @@ mod tests {
     fn migrations_create_metadata_documentation_and_evidence_schema() -> DatabaseResult<()> {
         let repository = Repository::open_in_memory()?;
 
-        assert_eq!(schema_version(&repository)?, 8);
+        assert_eq!(schema_version(&repository)?, 9);
         assert!(table_column_exists(
             &repository,
             "applications",
@@ -1547,6 +1886,16 @@ mod tests {
             "match_method"
         )?);
         assert!(table_column_exists(&repository, "capabilities", "origin")?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "table",
+            "document_chunks"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "table",
+            "document_chunk_embeddings"
+        )?);
         assert!(table_column_exists(
             &repository,
             "capabilities",
@@ -1657,7 +2006,7 @@ mod tests {
 
         let repository = Repository { connection };
 
-        assert_eq!(schema_version(&repository)?, 8);
+        assert_eq!(schema_version(&repository)?, 9);
         assert!(table_column_exists(
             &repository,
             "applications",
@@ -2095,7 +2444,7 @@ mod tests {
         schema::run_migrations(&repository.connection)?;
         schema::run_migrations(&repository.connection)?;
 
-        assert_eq!(schema_version(&repository)?, 8);
+        assert_eq!(schema_version(&repository)?, 9);
         assert_eq!(repository.count_detected_applications()?, 1);
         assert_eq!(repository.count_application_metadata()?, 1);
 

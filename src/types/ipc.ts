@@ -189,6 +189,12 @@ export type CapabilityAnalysisSummary = {
   capabilitiesCreated: number;
   capabilitiesReused: number;
   cancelled: boolean;
+  documentChunkEmbeddingsReused: number;
+  documentChunksAnalyzed: number;
+  documentChunksEmbedded: number;
+  documentChunksIndexed: number;
+  documentChunksRemoved: number;
+  documentChunksReused: number;
   embeddingModel: string;
   embeddingsWritten: number;
   errors: string[];
@@ -200,6 +206,7 @@ export type CapabilityAnalysisSummary = {
   sourcesConsidered: number;
   sourcesFailed: number;
   sourcesSkipped: number;
+  sourcesWithoutReadableText: number;
 };
 
 export type CandidateLaunchAvailabilityStatus = "unknown";

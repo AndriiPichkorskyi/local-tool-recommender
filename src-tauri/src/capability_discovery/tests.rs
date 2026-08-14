@@ -1054,7 +1054,7 @@ fn insert_detected_application_with_documentation(
     detected_application_id: &str,
     application_name: &str,
     source_id: &str,
-    title: &str,
+    document_text: &str,
 ) -> DatabaseResult<()> {
     repository.upsert_detected_application(&DetectedApplicationRecord {
         name: application_name.to_string(),
@@ -1068,12 +1068,13 @@ fn insert_detected_application_with_documentation(
         metadata_value: application_name.to_string(),
         collected_at: "2026-08-11 12:00:00".to_string(),
     })?;
+    let source_reference = write_fixture_document(source_id, document_text)?;
     repository.upsert_documentation_source(&DocumentationSourceRecord {
         id: source_id.to_string(),
         detected_application_id: detected_application_id.to_string(),
         source_type: "local_help".to_string(),
-        source_reference: source_id.to_string(),
-        title: Some(title.to_string()),
+        source_reference,
+        title: Some(format!("{application_name} Help")),
         collected_at: "2026-08-11 12:00:00".to_string(),
     })?;
 
@@ -1101,14 +1102,16 @@ fn insert_detected_application_with_documentation_sources(
 
     for index in 0..source_count {
         let source_id = format!("docs-{detected_application_id}-{index:02}");
+        let document_text = format!(
+            "{application_name} documentation source {index} can recognize text in images."
+        );
+        let source_reference = write_fixture_document(&source_id, &document_text)?;
         repository.upsert_documentation_source(&DocumentationSourceRecord {
             id: source_id.clone(),
             detected_application_id: detected_application_id.to_string(),
             source_type: "local_help".to_string(),
-            source_reference: source_id,
-            title: Some(format!(
-                "{application_name} documentation source {index} can recognize text in images."
-            )),
+            source_reference,
+            title: Some(format!("{application_name} Help {index}")),
             collected_at: "2026-08-11 12:00:00".to_string(),
         })?;
     }
@@ -1131,12 +1134,22 @@ fn persist_fresh_documentation_analysis_state(
         detected_application_id,
         super::constants::MAX_METADATA_CHARS,
     )?;
-    let bounded_text = super::document_text::bounded_documentation_text(
+    let application = repository
+        .list_persisted_detected_applications_for_platform(PLATFORM)?
+        .into_iter()
+        .find(|application| application.detected_application.id == detected_application_id)
+        .expect("fixture detected application should exist");
+    let chunks = crate::document_knowledge::ensure_document_index_for_source(
+        repository,
         &source,
-        super::constants::MAX_SOURCE_CHARS,
+        Some(&application.detected_application),
+    )?
+    .chunks;
+    let content_hash = crate::document_knowledge::source_analysis_content_hash(
+        &source,
+        &chunks,
+        &metadata_summary,
     );
-    let content_hash =
-        super::document_text::source_content_hash(&source, &bounded_text, &metadata_summary);
 
     repository.upsert_documentation_analysis_state(&DocumentationAnalysisRecord {
         documentation_source_id: source.id,
@@ -1154,6 +1167,18 @@ fn persist_fresh_documentation_analysis_state(
     Ok(())
 }
 
+fn write_fixture_document(source_id: &str, content: &str) -> DatabaseResult<String> {
+    let directory = std::env::temp_dir().join(format!(
+        "local-tool-recommender-discovery-fixtures-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&directory)?;
+    let path = directory.join(format!("{}.txt", safe_fixture_file_name(source_id)));
+    fs::write(&path, meaningful_fixture_text(content))?;
+
+    Ok(path.to_string_lossy().to_string())
+}
+
 fn repository_with_file_documentation(
     source_id: &str,
     content: &str,
@@ -1165,7 +1190,7 @@ fn repository_with_file_documentation(
     ));
     fs::create_dir_all(&directory)?;
     let path = directory.join("help.txt");
-    fs::write(&path, content)?;
+    fs::write(&path, meaningful_fixture_text(content))?;
     repository.upsert_detected_application(&detected_application("detected-preview", "Preview"))?;
     repository.upsert_documentation_source(&DocumentationSourceRecord {
         id: source_id.to_string(),
@@ -1177,6 +1202,27 @@ fn repository_with_file_documentation(
     })?;
 
     Ok((repository, path, TempDirGuard { directory }))
+}
+
+fn meaningful_fixture_text(content: &str) -> String {
+    if content.chars().count() >= 40 {
+        content.to_string()
+    } else {
+        format!("{content} This local help page explicitly describes user task support.")
+    }
+}
+
+fn safe_fixture_file_name(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 struct TempDirGuard {

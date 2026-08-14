@@ -11,6 +11,7 @@ mod database;
 mod detected_application_sync;
 mod device_analysis;
 mod device_knowledge;
+mod document_knowledge;
 #[cfg(test)]
 #[path = "../tests/evaluation/evaluation_methodology.rs"]
 mod evaluation_methodology;

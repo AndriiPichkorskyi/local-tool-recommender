@@ -311,7 +311,7 @@ function analysisSummaryDetail(summary) {
     return null;
   }
 
-  return `Sources ${summary.sourcesConsidered}: analyzed ${summary.sourcesAnalyzed}, reused ${summary.sourcesSkipped}, failed ${summary.sourcesFailed}, evidence ${summary.evidenceRecords}.`;
+  return `Sources ${summary.sourcesConsidered}: analyzed ${summary.sourcesAnalyzed}, reused ${summary.sourcesSkipped}, failed ${summary.sourcesFailed}, chunks ${summary.documentChunksIndexed ?? 0}, evidence ${summary.evidenceRecords}.`;
 }
 
 /**
@@ -322,7 +322,7 @@ function analysisProgressDetail(summary) {
     return null;
   }
 
-  return `Analyzing application capabilities - ${completedSourceCount(summary)} / ${summary.sourcesConsidered} sources.`;
+  return `Analyzing application capabilities - ${completedSourceCount(summary)} / ${summary.sourcesConsidered} sources, ${summary.documentChunksAnalyzed ?? 0} chunks.`;
 }
 
 /**

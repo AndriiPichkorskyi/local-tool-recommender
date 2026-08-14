@@ -33,6 +33,7 @@ function completedSourceCount(summary: {
 function analysisCompletionMessage(summary: {
   cancelled: boolean;
   capabilitiesCreated: number;
+  documentChunksIndexed: number;
   evidenceRecords: number;
   sourcesAnalyzed: number;
   sourcesConsidered: number;
@@ -43,7 +44,7 @@ function analysisCompletionMessage(summary: {
     return `Analysis stopped after ${completedSourceCount(summary)}/${summary.sourcesConsidered} source(s).`;
   }
 
-  return `Analyzed ${summary.sourcesAnalyzed} source(s), reused ${summary.sourcesSkipped}, failed ${summary.sourcesFailed}, created ${summary.capabilitiesCreated}, evidence ${summary.evidenceRecords}.`;
+  return `Analyzed ${summary.sourcesAnalyzed} source(s), reused ${summary.sourcesSkipped}, failed ${summary.sourcesFailed}, indexed ${summary.documentChunksIndexed} chunk(s), created ${summary.capabilitiesCreated}, evidence ${summary.evidenceRecords}.`;
 }
 
 export function useDeviceAnalysisDiagnostics() {

@@ -1,6 +1,6 @@
 use rusqlite::Connection;
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA_SQL: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -80,6 +80,41 @@ CREATE TABLE IF NOT EXISTS documentation_sources (
 
 CREATE INDEX IF NOT EXISTS idx_documentation_sources_detected_application_id
     ON documentation_sources(detected_application_id);
+
+CREATE TABLE IF NOT EXISTS document_chunks (
+    id TEXT PRIMARY KEY,
+    documentation_source_id TEXT NOT NULL,
+    detected_application_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    text_hash TEXT NOT NULL,
+    parser_version TEXT NOT NULL,
+    chunker_version TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (documentation_source_id, parser_version, chunker_version, chunk_index),
+    FOREIGN KEY (documentation_source_id) REFERENCES documentation_sources(id) ON DELETE CASCADE,
+    FOREIGN KEY (detected_application_id) REFERENCES detected_applications(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_document_chunks_documentation_source_id
+    ON document_chunks(documentation_source_id);
+
+CREATE INDEX IF NOT EXISTS idx_document_chunks_detected_application_id
+    ON document_chunks(detected_application_id);
+
+CREATE TABLE IF NOT EXISTS document_chunk_embeddings (
+    document_chunk_id TEXT NOT NULL,
+    embedding_model TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    embedding TEXT NOT NULL,
+    source_text_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (document_chunk_id, embedding_model, model_version),
+    FOREIGN KEY (document_chunk_id) REFERENCES document_chunks(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_document_chunk_embeddings_model
+    ON document_chunk_embeddings(embedding_model, model_version);
 
 CREATE TABLE IF NOT EXISTS capability_evidence (
     id TEXT PRIMARY KEY,
@@ -233,6 +268,10 @@ pub fn run_migrations(connection: &Connection) -> rusqlite::Result<()> {
     )?;
     connection.execute(
         "INSERT OR IGNORE INTO schema_migrations (version) VALUES (8)",
+        [],
+    )?;
+    connection.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (9)",
         [],
     )?;
 

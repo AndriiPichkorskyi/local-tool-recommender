@@ -6,12 +6,11 @@ use std::time::Instant;
 use crate::application_capability_resolution::refresh_curated_application_capability_evidence;
 use crate::candidate_resolution;
 use crate::capability_discovery::{
-    analyze_dynamic_capabilities_for_platform, bounded_documentation_text,
-    bounded_metadata_summary, source_content_hash, CapabilityDiscoveryResult,
+    analyze_dynamic_capabilities_for_platform, bounded_metadata_summary, CapabilityDiscoveryResult,
     CapabilityEmbeddingBatch, CapabilityEmbeddingProvider, CapabilityEmbeddingRequest,
     CapabilityExtractionProvider, CapabilityExtractionRequest, CapabilityExtractionResponse,
     CAPABILITY_EMBEDDING_MODEL_ID, CAPABILITY_EXTRACTION_MODEL_ID, DISCOVERED_CAPABILITY_ORIGIN,
-    MAX_METADATA_CHARS, MAX_SOURCE_CHARS, SEEDED_CAPABILITY_ORIGIN, SEMANTIC_INTENT_METHOD,
+    MAX_METADATA_CHARS, SEEDED_CAPABILITY_ORIGIN, SEMANTIC_INTENT_METHOD,
     SEMANTIC_SHORTLIST_RESOLVER_METHOD,
 };
 use crate::database::models::{
@@ -501,7 +500,11 @@ fn real_macos_preview_ocr_evidence_smoke() -> Result<(), Box<dyn Error + Send + 
     );
 
     if let Some(source) = preview_help {
-        if !runtime_documentation_state_is_fresh(&repository, source)? {
+        if !runtime_documentation_state_is_fresh(
+            &repository,
+            source,
+            &preview.detected_application,
+        )? {
             let provider = OllamaProvider::default();
             let status = crate::local_ai::local_model_runtime_status(&repository, &provider)?;
 
@@ -780,7 +783,14 @@ fn copy_runtime_documentation_subset(
         for source in
             runtime_repository.list_documentation_sources(&application.detected_application.id)?
         {
-            let text_preview = bounded_documentation_text(&source, 1_200);
+            let text_preview = crate::document_knowledge::parse_document_source(
+                &source,
+                Some(&application.detected_application),
+            )
+            .normalized_text
+            .chars()
+            .take(1_200)
+            .collect::<String>();
 
             if text_preview.len() < 120 {
                 continue;
@@ -892,7 +902,7 @@ fn copy_runtime_preview_help_batching_fixture(
     }
 
     for candidate in &selected_before_preview {
-        persist_fresh_runtime_documentation_state(target_repository, &candidate.source)?;
+        persist_fresh_runtime_documentation_state(target_repository, candidate)?;
     }
 
     Ok(Some(PreviewBatchingSmokeFixture {
@@ -933,15 +943,29 @@ fn copy_runtime_documentation_candidate(
 
 fn persist_fresh_runtime_documentation_state(
     repository: &Repository,
-    source: &DocumentationSourceRecord,
+    candidate: &RuntimeDocumentationCandidate,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let source = &candidate.source;
     let metadata_summary = bounded_metadata_summary(
         repository,
         &source.detected_application_id,
         MAX_METADATA_CHARS,
     )?;
-    let bounded_text = bounded_documentation_text(source, MAX_SOURCE_CHARS);
-    let content_hash = source_content_hash(source, &bounded_text, &metadata_summary);
+    let index = crate::document_knowledge::ensure_document_index_for_source(
+        repository,
+        source,
+        Some(&candidate.application.detected_application),
+    )?;
+    let content_hash = crate::document_knowledge::source_analysis_content_hash(
+        source,
+        &index.chunks,
+        &metadata_summary,
+    );
+    let status = if index.chunks.is_empty() {
+        "skipped"
+    } else {
+        "succeeded"
+    };
 
     repository.upsert_documentation_analysis_state(&DocumentationAnalysisRecord {
         documentation_source_id: source.id.clone(),
@@ -949,7 +973,7 @@ fn persist_fresh_runtime_documentation_state(
         source_content_hash: content_hash,
         extraction_model: CAPABILITY_EXTRACTION_MODEL_ID.to_string(),
         embedding_model: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
-        status: "succeeded".to_string(),
+        status: status.to_string(),
         error: None,
         analyzed_at: "2026-08-13 12:00:00".to_string(),
         proposal_count: 0,
@@ -1009,6 +1033,7 @@ fn runtime_preview_application(
 fn runtime_documentation_state_is_fresh(
     repository: &Repository,
     source: &DocumentationSourceRecord,
+    application: &crate::database::models::DetectedApplicationRecord,
 ) -> Result<bool, Box<dyn Error + Send + Sync>> {
     let Some(state) = repository.get_documentation_analysis_state(&source.id)? else {
         return Ok(false);
@@ -1018,8 +1043,16 @@ fn runtime_documentation_state_is_fresh(
         &source.detected_application_id,
         MAX_METADATA_CHARS,
     )?;
-    let bounded_text = bounded_documentation_text(source, MAX_SOURCE_CHARS);
-    let content_hash = source_content_hash(source, &bounded_text, &metadata_summary);
+    let index = crate::document_knowledge::ensure_document_index_for_source(
+        repository,
+        source,
+        Some(application),
+    )?;
+    let content_hash = crate::document_knowledge::source_analysis_content_hash(
+        source,
+        &index.chunks,
+        &metadata_summary,
+    );
 
     Ok(state.status == "succeeded"
         && state.source_content_hash == content_hash
