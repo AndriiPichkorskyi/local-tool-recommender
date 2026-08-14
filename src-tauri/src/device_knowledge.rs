@@ -45,6 +45,12 @@ pub struct DeviceKnowledgeDiagnostic {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalAiEnrichmentScheduleResult {
+    pub diagnostic: DeviceKnowledgeDiagnostic,
+    pub scheduled: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LocalAiReadiness {
     known: bool,
     available: bool,
@@ -188,14 +194,20 @@ pub fn request_local_ai_enrichment_cancellation(platform: &str) -> DeviceKnowled
     runtime_diagnostic(platform).unwrap_or_else(default_ready_diagnostic)
 }
 
-pub fn mark_local_ai_enrichment_scheduled(platform: &str) -> DeviceKnowledgeDiagnostic {
+pub fn try_mark_local_ai_enrichment_scheduled(platform: &str) -> LocalAiEnrichmentScheduleResult {
+    let mut scheduled = false;
+
     set_runtime_state_if(platform, |current| {
-        if current
-            .as_ref()
-            .is_some_and(|state| state.status == LocalAiEnrichmentStatus::Running)
-        {
+        if current.as_ref().is_some_and(|state| {
+            matches!(
+                state.status,
+                LocalAiEnrichmentStatus::Scheduled | LocalAiEnrichmentStatus::Running
+            )
+        }) {
             return current;
         }
+
+        scheduled = true;
 
         Some(RuntimeEnrichmentState {
             status: LocalAiEnrichmentStatus::Scheduled,
@@ -205,7 +217,10 @@ pub fn mark_local_ai_enrichment_scheduled(platform: &str) -> DeviceKnowledgeDiag
         })
     });
 
-    runtime_diagnostic(platform).unwrap_or_else(default_ready_diagnostic)
+    LocalAiEnrichmentScheduleResult {
+        diagnostic: runtime_diagnostic(platform).unwrap_or_else(default_ready_diagnostic),
+        scheduled,
+    }
 }
 
 pub fn device_knowledge_diagnostic(
@@ -759,14 +774,15 @@ mod tests {
     fn local_ai_enrichment_status_transitions_from_scheduled_to_ready() -> DatabaseResult<()> {
         let platform = "macos-device-knowledge-status-ready";
         let repository = repository_with_documentation("status-ready-docs", platform)?;
-        let scheduled = mark_local_ai_enrichment_scheduled(platform);
+        let scheduled = try_mark_local_ai_enrichment_scheduled(platform);
 
+        assert!(scheduled.scheduled);
         assert_eq!(
-            scheduled.enrichment_status,
+            scheduled.diagnostic.enrichment_status,
             LocalAiEnrichmentStatus::Scheduled
         );
         assert_eq!(
-            scheduled.completeness,
+            scheduled.diagnostic.completeness,
             DeviceKnowledgeCompleteness::Indexing
         );
 

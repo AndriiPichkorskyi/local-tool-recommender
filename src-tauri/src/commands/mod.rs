@@ -2,7 +2,7 @@ use std::error::Error;
 use std::fmt;
 
 use crate::candidate_resolution::{self, CandidateResolutionError, RecommendationCandidate};
-use crate::capability_discovery::{CapabilityAnalysisSummary, CapabilityDiscoveryError};
+use crate::capability_discovery::CapabilityAnalysisSummary;
 use crate::database;
 use crate::database::models::PersistedDetectedApplicationRecord;
 use crate::database::Repository;
@@ -114,15 +114,6 @@ impl CommandError {
             platform: None,
         }
     }
-
-    fn from_capability_discovery_error(error: CapabilityDiscoveryError, operation: &str) -> Self {
-        Self {
-            kind: CommandErrorKind::Backend,
-            message: error.to_string(),
-            operation: Some(operation.to_string()),
-            platform: None,
-        }
-    }
 }
 
 fn command_error_kind(kind: PlatformErrorKind) -> CommandErrorKind {
@@ -150,42 +141,52 @@ fn open_repository(app_handle: &AppHandle) -> CommandResult<Repository> {
     database::initialize_database(&database_path).map_err(CommandError::from_backend_error)
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum LocalAiEnrichmentScope {
+    Platform,
+    DetectedApplications(Vec<String>),
+}
+
+impl LocalAiEnrichmentScope {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Platform => "manual platform",
+            Self::DetectedApplications(_) => "automatic detected applications",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LocalAiEnrichmentJob {
+    platform: String,
+    scope: LocalAiEnrichmentScope,
+    max_sources: Option<usize>,
+}
+
 fn schedule_automatic_local_ai_enrichment(
     app_handle: &AppHandle,
     platform: String,
     detected_application_ids: Vec<String>,
 ) {
-    device_knowledge::mark_local_ai_enrichment_scheduled(&platform);
-
-    let app_handle = app_handle.clone();
-
-    tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(not(debug_assertions))]
-        {
-            let _ =
-                run_automatic_local_ai_enrichment(app_handle, platform, detected_application_ids);
-        }
-
-        #[cfg(debug_assertions)]
-        {
-            let result = run_automatic_local_ai_enrichment(
-                app_handle,
-                platform.clone(),
-                detected_application_ids,
-            );
-            log_automatic_local_ai_enrichment_result(&platform, result);
-        }
-    });
+    schedule_local_ai_enrichment_for_platform(
+        app_handle,
+        LocalAiEnrichmentJob {
+            platform,
+            scope: LocalAiEnrichmentScope::DetectedApplications(detected_application_ids),
+            max_sources: None,
+        },
+    );
 }
 
 #[cfg(debug_assertions)]
-fn log_automatic_local_ai_enrichment_result(
+fn log_scheduled_local_ai_enrichment_result(
     platform: &str,
+    scope_label: &str,
     result: Result<CapabilityAnalysisSummary, String>,
 ) {
     match result {
         Ok(summary) => eprintln!(
-            "[device-knowledge] automatic local AI enrichment for {platform}: considered={}, analyzed={}, skipped={}, failed={}, batches={}, max_batch={}, evidence={}, embeddings={}",
+            "[device-knowledge] {scope_label} local AI enrichment for {platform}: considered={}, analyzed={}, skipped={}, failed={}, batches={}, max_batch={}, evidence={}, embeddings={}",
             summary.sources_considered,
             summary.sources_analyzed,
             summary.sources_skipped,
@@ -196,27 +197,77 @@ fn log_automatic_local_ai_enrichment_result(
             summary.embeddings_written
         ),
         Err(error) => {
-            eprintln!("[device-knowledge] automatic local AI enrichment for {platform} failed: {error}")
+            eprintln!(
+                "[device-knowledge] {scope_label} local AI enrichment for {platform} failed: {error}"
+            )
         }
     }
 }
 
-fn run_automatic_local_ai_enrichment(
+fn schedule_local_ai_enrichment_for_platform(
+    app_handle: &AppHandle,
+    job: LocalAiEnrichmentJob,
+) -> device_knowledge::DeviceKnowledgeDiagnostic {
+    let app_handle = app_handle.clone();
+
+    schedule_local_ai_enrichment_job(job, |job| {
+        tauri::async_runtime::spawn_blocking(move || {
+            let platform = job.platform.clone();
+            let scope_label = job.scope.label();
+            let result = run_scheduled_local_ai_enrichment(app_handle, job);
+
+            #[cfg(not(debug_assertions))]
+            {
+                let _ = result;
+            }
+
+            #[cfg(debug_assertions)]
+            {
+                log_scheduled_local_ai_enrichment_result(&platform, scope_label, result);
+            }
+        });
+    })
+}
+
+fn schedule_local_ai_enrichment_job(
+    job: LocalAiEnrichmentJob,
+    spawn_worker: impl FnOnce(LocalAiEnrichmentJob),
+) -> device_knowledge::DeviceKnowledgeDiagnostic {
+    let schedule_result = device_knowledge::try_mark_local_ai_enrichment_scheduled(&job.platform);
+
+    if schedule_result.scheduled {
+        spawn_worker(job);
+    }
+
+    schedule_result.diagnostic
+}
+
+fn run_scheduled_local_ai_enrichment(
     app_handle: AppHandle,
-    platform: String,
-    detected_application_ids: Vec<String>,
+    job: LocalAiEnrichmentJob,
 ) -> Result<CapabilityAnalysisSummary, String> {
     let repository = open_repository(&app_handle).map_err(|error| error.message)?;
     let provider = OllamaProvider::default();
 
-    device_knowledge::run_local_ai_enrichment_for_detected_applications(
-        &repository,
-        &platform,
-        &detected_application_ids,
-        &provider,
-        &provider,
-        None,
-    )
+    match job.scope {
+        LocalAiEnrichmentScope::Platform => device_knowledge::run_local_ai_enrichment_for_platform(
+            &repository,
+            &job.platform,
+            &provider,
+            &provider,
+            job.max_sources,
+        ),
+        LocalAiEnrichmentScope::DetectedApplications(detected_application_ids) => {
+            device_knowledge::run_local_ai_enrichment_for_detected_applications(
+                &repository,
+                &job.platform,
+                &detected_application_ids,
+                &provider,
+                &provider,
+                job.max_sources,
+            )
+        }
+    }
     .map_err(|error| error.to_string())
 }
 
@@ -448,23 +499,26 @@ pub fn pull_local_embedding_model(app_handle: AppHandle) -> CommandResult<LocalM
 pub fn analyze_dynamic_capabilities(
     app_handle: AppHandle,
     max_sources: Option<usize>,
-) -> CommandResult<CapabilityAnalysisSummary> {
+) -> CommandResult<ScanDiagnostics> {
     log_command("analyze_dynamic_capabilities");
 
     let repository = open_repository(&app_handle)?;
     let adapter = platform::current_platform_adapter();
-    let provider = OllamaProvider::default();
+    let platform = adapter.platform();
 
-    device_knowledge::run_local_ai_enrichment_for_platform(
-        &repository,
-        adapter.platform().as_str(),
-        &provider,
-        &provider,
-        max_sources,
-    )
-    .map_err(|error| {
-        CommandError::from_capability_discovery_error(error, "analyze_dynamic_capabilities")
-    })
+    schedule_local_ai_enrichment_for_platform(
+        &app_handle,
+        LocalAiEnrichmentJob {
+            platform: platform.to_string(),
+            scope: LocalAiEnrichmentScope::Platform,
+            max_sources,
+        },
+    );
+
+    let diagnostics = device_analysis::load_cached_scan_diagnostics(&repository, adapter.as_ref())
+        .map_err(CommandError::from_backend_error)?;
+
+    with_device_knowledge_diagnostic(&repository, platform.as_str(), diagnostics)
 }
 
 #[tauri::command]
@@ -485,7 +539,12 @@ pub fn stop_local_ai_enrichment(app_handle: AppHandle) -> CommandResult<ScanDiag
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::Duration;
+
     use crate::application_matching;
+    use crate::device_knowledge::LocalAiEnrichmentStatus;
     use crate::recommendation_pipeline::RecommendationPipelineError;
 
     use super::*;
@@ -554,5 +613,172 @@ mod tests {
             Some("get_recommendations_for_query")
         );
         assert_eq!(error.platform, None);
+    }
+
+    #[test]
+    fn manual_scheduler_returns_before_background_worker_completes() {
+        let platform = "macos-command-manual-scheduler-nonblocking".to_string();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (completed_tx, completed_rx) = mpsc::channel();
+
+        let diagnostic = schedule_local_ai_enrichment_job(
+            LocalAiEnrichmentJob {
+                platform,
+                scope: LocalAiEnrichmentScope::Platform,
+                max_sources: Some(8),
+            },
+            move |job| {
+                std::thread::spawn(move || {
+                    started_tx
+                        .send(job)
+                        .expect("fake worker start should be observable");
+                    release_rx
+                        .recv()
+                        .expect("fake worker should wait for the test release signal");
+                    completed_tx
+                        .send(())
+                        .expect("fake worker completion should be observable");
+                });
+            },
+        );
+
+        assert_eq!(
+            diagnostic.enrichment_status,
+            LocalAiEnrichmentStatus::Scheduled
+        );
+        let started_job = started_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("fake worker should be spawned");
+        assert_eq!(started_job.scope, LocalAiEnrichmentScope::Platform);
+        assert_eq!(started_job.max_sources, Some(8));
+        assert!(completed_rx.try_recv().is_err());
+
+        release_tx
+            .send(())
+            .expect("fake worker release signal should send");
+        completed_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("fake worker should complete after release");
+    }
+
+    #[test]
+    fn shared_scheduler_handles_manual_and_automatic_scopes() {
+        let jobs = Arc::new(Mutex::new(Vec::new()));
+
+        let manual_jobs = Arc::clone(&jobs);
+        schedule_local_ai_enrichment_job(
+            LocalAiEnrichmentJob {
+                platform: "macos-command-shared-scheduler-manual".to_string(),
+                scope: LocalAiEnrichmentScope::Platform,
+                max_sources: Some(8),
+            },
+            move |job| {
+                manual_jobs
+                    .lock()
+                    .expect("recorded jobs should be writable")
+                    .push(job);
+            },
+        );
+
+        let automatic_jobs = Arc::clone(&jobs);
+        schedule_local_ai_enrichment_job(
+            LocalAiEnrichmentJob {
+                platform: "macos-command-shared-scheduler-automatic".to_string(),
+                scope: LocalAiEnrichmentScope::DetectedApplications(vec![
+                    "detected-app-a".to_string()
+                ]),
+                max_sources: None,
+            },
+            move |job| {
+                automatic_jobs
+                    .lock()
+                    .expect("recorded jobs should be writable")
+                    .push(job);
+            },
+        );
+
+        let jobs = jobs.lock().expect("recorded jobs should be readable");
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].scope, LocalAiEnrichmentScope::Platform);
+        assert_eq!(
+            jobs[1].scope,
+            LocalAiEnrichmentScope::DetectedApplications(vec!["detected-app-a".to_string()])
+        );
+    }
+
+    #[test]
+    fn repeated_manual_scheduler_trigger_spawns_only_one_worker() {
+        let platform = "macos-command-manual-scheduler-duplicate".to_string();
+        let spawn_count = Arc::new(AtomicUsize::new(0));
+
+        let first_count = Arc::clone(&spawn_count);
+        let first = schedule_local_ai_enrichment_job(
+            LocalAiEnrichmentJob {
+                platform: platform.clone(),
+                scope: LocalAiEnrichmentScope::Platform,
+                max_sources: Some(8),
+            },
+            move |_| {
+                first_count.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        let second_count = Arc::clone(&spawn_count);
+        let second = schedule_local_ai_enrichment_job(
+            LocalAiEnrichmentJob {
+                platform,
+                scope: LocalAiEnrichmentScope::Platform,
+                max_sources: Some(8),
+            },
+            move |_| {
+                second_count.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+
+        assert_eq!(first.enrichment_status, LocalAiEnrichmentStatus::Scheduled);
+        assert_eq!(second.enrichment_status, LocalAiEnrichmentStatus::Scheduled);
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn stop_can_be_requested_after_manual_scheduler_returns() {
+        let platform = "macos-command-manual-scheduler-stop".to_string();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        schedule_local_ai_enrichment_job(
+            LocalAiEnrichmentJob {
+                platform: platform.clone(),
+                scope: LocalAiEnrichmentScope::Platform,
+                max_sources: Some(8),
+            },
+            move |_| {
+                std::thread::spawn(move || {
+                    started_tx
+                        .send(())
+                        .expect("fake worker start should be observable");
+                    release_rx
+                        .recv()
+                        .expect("fake worker should wait for the test release signal");
+                });
+            },
+        );
+        started_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("fake worker should be spawned");
+
+        let stopped = device_knowledge::request_local_ai_enrichment_cancellation(&platform);
+        assert_eq!(
+            stopped.enrichment_status,
+            LocalAiEnrichmentStatus::Scheduled
+        );
+        assert_eq!(
+            stopped.reason.as_deref(),
+            Some("Stopping Local AI documentation analysis.")
+        );
+
+        release_tx
+            .send(())
+            .expect("fake worker release signal should send");
     }
 }

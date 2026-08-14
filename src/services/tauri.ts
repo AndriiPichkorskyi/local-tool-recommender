@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  CapabilityAnalysisSummary,
   IpcError,
   LocalModelRuntimeStatus,
   OsInfo,
@@ -100,11 +99,11 @@ export function pullLocalEmbeddingModel(): Promise<LocalModelRuntimeStatus> {
 }
 
 /**
- * Runs a bounded local-AI documentation capability analysis drain.
+ * Schedules bounded local-AI documentation capability analysis in the backend.
  * The backend treats this value as the per-batch source size.
  */
-export function analyzeDynamicCapabilities(batchSize = 8): Promise<CapabilityAnalysisSummary> {
-  return invoke<CapabilityAnalysisSummary>("analyze_dynamic_capabilities", {
+export function analyzeDynamicCapabilities(batchSize = 8): Promise<ScanDiagnostics> {
+  return invoke<ScanDiagnostics>("analyze_dynamic_capabilities", {
     maxSources: batchSize,
   });
 }

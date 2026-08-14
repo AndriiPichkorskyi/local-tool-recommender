@@ -290,14 +290,15 @@ fn real_ollama_device_knowledge_status_smoke() -> Result<(), Box<dyn Error + Sen
     }
 
     let readiness = LocalAiReadiness::from_runtime_status(&status);
-    let scheduled = device_knowledge::mark_local_ai_enrichment_scheduled(PLATFORM);
+    let scheduled = device_knowledge::try_mark_local_ai_enrichment_scheduled(PLATFORM);
 
+    assert!(scheduled.scheduled);
     assert_eq!(
-        scheduled.enrichment_status,
+        scheduled.diagnostic.enrichment_status,
         LocalAiEnrichmentStatus::Scheduled
     );
     assert_eq!(
-        scheduled.completeness,
+        scheduled.diagnostic.completeness,
         DeviceKnowledgeCompleteness::Indexing
     );
 
@@ -312,7 +313,7 @@ fn real_ollama_device_knowledge_status_smoke() -> Result<(), Box<dyn Error + Sen
 
     eprintln!(
         "real device knowledge status smoke: scheduled -> {:?}; analyzed={} failed={} evidence={} final_status={:?} completeness={:?}",
-        scheduled.enrichment_status,
+        scheduled.diagnostic.enrichment_status,
         analysis.sources_analyzed,
         analysis.sources_failed,
         analysis.evidence_records,

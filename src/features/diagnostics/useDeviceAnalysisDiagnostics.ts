@@ -22,31 +22,6 @@ function enrichmentIsActive(diagnostics: ScanDiagnostics | null): boolean {
   );
 }
 
-function completedSourceCount(summary: {
-  sourcesAnalyzed: number;
-  sourcesFailed: number;
-  sourcesSkipped: number;
-}): number {
-  return summary.sourcesAnalyzed + summary.sourcesSkipped + summary.sourcesFailed;
-}
-
-function analysisCompletionMessage(summary: {
-  cancelled: boolean;
-  capabilitiesCreated: number;
-  documentChunksIndexed: number;
-  evidenceRecords: number;
-  sourcesAnalyzed: number;
-  sourcesConsidered: number;
-  sourcesFailed: number;
-  sourcesSkipped: number;
-}): string {
-  if (summary.cancelled) {
-    return `Analysis stopped after ${completedSourceCount(summary)}/${summary.sourcesConsidered} source(s).`;
-  }
-
-  return `Analyzed ${summary.sourcesAnalyzed} source(s), reused ${summary.sourcesSkipped}, failed ${summary.sourcesFailed}, indexed ${summary.documentChunksIndexed} chunk(s), created ${summary.capabilitiesCreated}, evidence ${summary.evidenceRecords}.`;
-}
-
 export function useDeviceAnalysisDiagnostics() {
   const [diagnostics, setDiagnostics] = useState<ScanDiagnostics | null>(null);
   const [status, setStatus] = useState<DiagnosticsStatus>("loading");
@@ -148,7 +123,12 @@ export function useDeviceAnalysisDiagnostics() {
           if (nextDiagnostics.refreshError) {
             setErrorMessage(nextDiagnostics.refreshError);
             setStatus("failed");
-          } else if (status !== "rescanning" && status !== "analyzing") {
+          } else if (status === "analyzing") {
+            setErrorMessage("");
+            if (!enrichmentIsActive(nextDiagnostics)) {
+              setStatus("ready");
+            }
+          } else if (status !== "rescanning") {
             setErrorMessage("");
             setStatus("ready");
           }
@@ -195,14 +175,14 @@ export function useDeviceAnalysisDiagnostics() {
     setAnalysisMessage("");
 
     try {
-      const summary = await analyzeDynamicCapabilities(8);
-      const nextDiagnostics = await getScanDiagnostics();
+      const nextDiagnostics = await analyzeDynamicCapabilities(8);
 
       setDiagnostics(nextDiagnostics);
-      setAnalysisMessage(analysisCompletionMessage(summary));
       if (nextDiagnostics.refreshError) {
         setErrorMessage(nextDiagnostics.refreshError);
         setStatus("failed");
+      } else if (enrichmentIsActive(nextDiagnostics)) {
+        setStatus("analyzing");
       } else {
         setStatus("ready");
       }
@@ -232,7 +212,8 @@ export function useDeviceAnalysisDiagnostics() {
       if (nextDiagnostics.refreshError) {
         setErrorMessage(nextDiagnostics.refreshError);
         setStatus("failed");
-      } else if (status !== "analyzing") {
+      } else if (!enrichmentIsActive(nextDiagnostics)) {
+        setAnalysisMessage("");
         setStatus("ready");
       }
     } catch (error: unknown) {
