@@ -1,3 +1,5 @@
+// File overview: Validates evaluation datasets, methodology assumptions, and metric calculations.
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::de::DeserializeOwned;

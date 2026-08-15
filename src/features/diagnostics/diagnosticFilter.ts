@@ -1,3 +1,7 @@
+/**
+ * File overview: Filters detected-application diagnostics by simple application text search.
+ */
+
 import type { DetectedApplicationDiagnostic } from "../../types/ipc";
 
 /**

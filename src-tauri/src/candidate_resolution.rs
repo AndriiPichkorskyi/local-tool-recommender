@@ -1,3 +1,5 @@
+// File overview: Finds real local applications that have persisted evidence for a requested capability.
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;

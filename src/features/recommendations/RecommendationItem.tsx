@@ -1,3 +1,7 @@
+/**
+ * File overview: Renders one explainable recommendation with launch availability and reasons.
+ */
+
 import Button from "../../components/ui/Button";
 import type { ExplainedRecommendation, QueryLanguage } from "../../types/ipc";
 import {

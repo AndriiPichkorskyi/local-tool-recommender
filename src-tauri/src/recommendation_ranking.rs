@@ -1,3 +1,5 @@
+// File overview: Ranks eligible local candidates with deterministic, explainable scoring factors.
+
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 

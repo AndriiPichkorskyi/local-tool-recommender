@@ -1,3 +1,5 @@
+// File overview: Implements Windows registry-based installed application discovery.
+
 #[cfg(any(target_os = "windows", test))]
 use std::collections::HashSet;
 #[cfg(any(target_os = "windows", test))]

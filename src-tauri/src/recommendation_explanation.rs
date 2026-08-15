@@ -1,3 +1,5 @@
+// File overview: Builds user-facing explanation reasons from persisted evidence and ranking factors.
+
 use std::collections::BTreeSet;
 
 use serde::Serialize;

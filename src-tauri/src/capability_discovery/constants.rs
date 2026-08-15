@@ -1,3 +1,5 @@
+// File overview: Defines model IDs, limits, thresholds, and method identifiers for capability discovery.
+
 use std::time::Duration;
 
 use crate::local_ai::{RECOMMENDED_LOCAL_EMBEDDING_MODEL_ID, RECOMMENDED_LOCAL_INTENT_MODEL_ID};

@@ -1,3 +1,5 @@
+// File overview: Runs the production recommendation flow from query normalization through intent, candidates, ranking, and explanations.
+
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;

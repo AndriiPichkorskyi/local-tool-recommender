@@ -1,3 +1,5 @@
+// File overview: Extracts macOS application metadata and local documentation source references.
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};

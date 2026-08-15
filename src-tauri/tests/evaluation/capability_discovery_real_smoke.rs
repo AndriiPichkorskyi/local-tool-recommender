@@ -1,3 +1,5 @@
+// File overview: Runs ignored real-device Local AI smoke tests for dynamic capability discovery and Device Knowledge.
+
 use std::cell::Cell;
 use std::error::Error;
 use std::path::PathBuf;

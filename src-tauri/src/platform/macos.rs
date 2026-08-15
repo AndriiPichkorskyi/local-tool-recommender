@@ -1,3 +1,5 @@
+// File overview: Implements macOS application discovery and system tool detection.
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};

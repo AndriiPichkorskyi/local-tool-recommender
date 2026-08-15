@@ -1,3 +1,5 @@
+// File overview: Canonicalizes Local AI capability proposals into seeded or backend-owned discovered capabilities.
+
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 

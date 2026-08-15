@@ -1,3 +1,5 @@
+// File overview: Wires the Rust backend modules and exposes Tauri commands for the desktop application.
+
 mod application_capability_resolution;
 mod application_evidence_collection;
 mod application_matching;

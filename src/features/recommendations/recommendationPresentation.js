@@ -1,5 +1,9 @@
 // @ts-check
 
+/**
+ * File overview: Maps backend recommendation data into display labels, badges, and text.
+ */
+
 /** @typedef {import("../../types/ipc").CapabilityRecord} CapabilityRecord */
 /** @typedef {import("../../types/ipc").ExplainedRecommendation} ExplainedRecommendation */
 /** @typedef {import("../../types/ipc").RecommendationPipelineResult} RecommendationPipelineResult */

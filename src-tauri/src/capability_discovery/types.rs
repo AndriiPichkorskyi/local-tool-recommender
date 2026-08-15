@@ -1,3 +1,5 @@
+// File overview: Defines shared data structures and provider traits for capability discovery.
+
 use std::sync::Arc;
 
 use serde::Serialize;

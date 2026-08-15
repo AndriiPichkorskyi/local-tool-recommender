@@ -1,3 +1,5 @@
+// File overview: Matches detected local applications to curated catalog entries using stable identifiers and names.
+
 use serde::Serialize;
 
 use crate::database::models::ApplicationRecord;

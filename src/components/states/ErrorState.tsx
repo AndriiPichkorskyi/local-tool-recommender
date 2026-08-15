@@ -1,3 +1,7 @@
+/**
+ * File overview: Renders reusable recoverable error messaging with an optional retry action.
+ */
+
 import Button from "../ui/Button";
 
 type ErrorStateProps = {

@@ -1,3 +1,7 @@
+/**
+ * File overview: Tests frontend presentation rules for Device Knowledge status states.
+ */
+
 import assert from "node:assert/strict";
 import test from "node:test";
 

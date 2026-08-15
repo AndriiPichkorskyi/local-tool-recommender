@@ -1,3 +1,5 @@
+// File overview: Defines structured errors for capability discovery and semantic retrieval.
+
 use std::error::Error;
 use std::fmt;
 

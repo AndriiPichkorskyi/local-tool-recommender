@@ -1,3 +1,5 @@
+// File overview: Assembles persisted device-analysis data for the diagnostic UI.
+
 use std::collections::HashMap;
 
 use serde::Serialize;

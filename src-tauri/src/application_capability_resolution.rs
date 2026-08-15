@@ -1,3 +1,5 @@
+// File overview: Resolves deterministic capability evidence from curated mappings, metadata, and documentation rules.
+
 use crate::database::models::{
     ApplicationCapabilityRecord, ApplicationMetadataRecord, CapabilityEvidenceRecord,
     DocumentationSourceRecord, PersistedDetectedApplicationRecord,

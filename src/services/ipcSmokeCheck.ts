@@ -1,3 +1,7 @@
+/**
+ * File overview: Runs a lightweight frontend IPC smoke check against core backend commands.
+ */
+
 import { getDetectedApplications, getOsInfo, getScanDiagnostics } from "./tauri";
 import type { OsInfo } from "../types/ipc";
 

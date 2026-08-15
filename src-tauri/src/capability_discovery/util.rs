@@ -1,3 +1,5 @@
+// File overview: Provides text normalization, tokenization, IDs, and helper utilities for capability discovery.
+
 use std::collections::BTreeSet;
 
 use super::types::CapabilityProposal;

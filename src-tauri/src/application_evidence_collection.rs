@@ -1,3 +1,5 @@
+// File overview: Collects metadata and local documentation sources for detected applications.
+
 use std::path::PathBuf;
 
 use crate::database::models::{

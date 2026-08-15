@@ -1,3 +1,5 @@
+// File overview: Tests capability discovery, evidence validation, semantic retrieval, and dynamic capability behavior.
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashSet, VecDeque};
 use std::error::Error;

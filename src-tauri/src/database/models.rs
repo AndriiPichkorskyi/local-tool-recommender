@@ -1,3 +1,5 @@
+// File overview: Defines persisted SQLite domain records used across the backend.
+
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

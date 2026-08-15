@@ -1,3 +1,5 @@
+// File overview: Normalizes user queries into deterministic text, language, and token signals.
+
 use icu_normalizer::ComposingNormalizerBorrowed;
 use rust_stemmers::{Algorithm, Stemmer};
 use serde::Serialize;

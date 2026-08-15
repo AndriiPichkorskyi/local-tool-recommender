@@ -1,3 +1,7 @@
+/**
+ * File overview: Defines frontend TypeScript types that mirror backend IPC payloads.
+ */
+
 export type OsInfo = {
   architecture: string;
   platform: string;

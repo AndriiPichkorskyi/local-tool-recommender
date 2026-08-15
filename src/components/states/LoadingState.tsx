@@ -1,3 +1,7 @@
+/**
+ * File overview: Renders reusable loading feedback with a spinner and label.
+ */
+
 import Spinner from "../ui/Spinner";
 
 type LoadingStateProps = {

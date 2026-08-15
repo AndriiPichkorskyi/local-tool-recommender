@@ -1,3 +1,5 @@
+// File overview: Implements SQLite read/write operations for catalog, device knowledge, evidence, and embeddings.
+
 use std::path::Path;
 
 use rusqlite::{params, params_from_iter, types::Type, Connection, OptionalExtension};

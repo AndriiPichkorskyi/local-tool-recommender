@@ -1,3 +1,7 @@
+/**
+ * File overview: Displays local model readiness and setup actions for Ollama-backed features.
+ */
+
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useMemo, useState } from "react";
 import Button from "../../components/ui/Button";

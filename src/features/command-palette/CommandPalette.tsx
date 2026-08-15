@@ -1,3 +1,7 @@
+/**
+ * File overview: Implements the primary query input, recommendation flow, and diagnostic surface controls.
+ */
+
 import { useRef, useState } from "react";
 import EmptyState from "../../components/states/EmptyState";
 import ErrorState from "../../components/states/ErrorState";

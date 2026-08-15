@@ -1,3 +1,7 @@
+/**
+ * File overview: Shows compact Device Knowledge status and available enrichment actions.
+ */
+
 import Button from "../../components/ui/Button";
 import { productDeviceKnowledgeStatusPresentation } from "./deviceKnowledgePresentation.js";
 

@@ -1,3 +1,7 @@
+/**
+ * File overview: Loads, refreshes, polls, and controls Device Knowledge diagnostics from Tauri IPC.
+ */
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   analyzeDynamicCapabilities,

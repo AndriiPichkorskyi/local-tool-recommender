@@ -1,3 +1,5 @@
+// File overview: Keeps legacy closed-set Local AI intent benchmark coverage for comparison.
+
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;

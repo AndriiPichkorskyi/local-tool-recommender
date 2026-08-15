@@ -1,3 +1,7 @@
+/**
+ * File overview: Renders detected applications, evidence, system tools, and scan diagnostics.
+ */
+
 import { useMemo, useState } from "react";
 import EmptyState from "../../components/states/EmptyState";
 import ErrorState from "../../components/states/ErrorState";

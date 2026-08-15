@@ -1,3 +1,5 @@
+// File overview: Collects the capability discovery submodules and exposes their public API.
+
 mod analysis;
 mod canonicalization;
 mod constants;

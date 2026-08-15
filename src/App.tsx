@@ -1,3 +1,7 @@
+/**
+ * File overview: Composes the main frontend shell around the command palette experience.
+ */
+
 import { useEffect, useState } from "react";
 import "./App.css";
 import CommandPalette from "./features/command-palette/CommandPalette";

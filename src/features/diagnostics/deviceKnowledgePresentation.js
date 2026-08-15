@@ -1,5 +1,9 @@
 // @ts-check
 
+/**
+ * File overview: Maps backend Device Knowledge state into user-facing status presentation.
+ */
+
 /** @typedef {import("../../types/ipc").DeviceKnowledgeDiagnostic} DeviceKnowledgeDiagnostic */
 /** @typedef {import("../../types/ipc").ScanDiagnostics} ScanDiagnostics */
 

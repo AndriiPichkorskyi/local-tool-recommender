@@ -1,3 +1,5 @@
+// File overview: Compares keyword and Local AI semantic intent engines using offline evaluation fixtures.
+
 #![allow(dead_code)]
 
 use std::cell::RefCell;

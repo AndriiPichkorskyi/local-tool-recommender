@@ -1,3 +1,5 @@
+// File overview: Reconciles scanned application inventory with persisted detected-application state.
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

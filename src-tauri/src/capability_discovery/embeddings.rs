@@ -1,3 +1,5 @@
+// File overview: Creates and reuses capability embeddings for semantic intent retrieval.
+
 use super::constants::CAPABILITY_EMBEDDING_MODEL_ID;
 use super::error::{CapabilityDiscoveryError, CapabilityDiscoveryResult};
 use super::types::{

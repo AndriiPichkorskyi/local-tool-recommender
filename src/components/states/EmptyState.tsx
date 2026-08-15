@@ -1,3 +1,7 @@
+/**
+ * File overview: Renders reusable empty-state messaging for panels without content.
+ */
+
 import type { ReactNode } from "react";
 
 type EmptyStateProps = {

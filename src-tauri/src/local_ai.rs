@@ -1,3 +1,5 @@
+// File overview: Wraps local Ollama model status, generation, embeddings, and global inference serialization.
+
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::error::Error;

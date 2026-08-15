@@ -1,3 +1,5 @@
+// File overview: Formats bounded metadata and document chunk text for capability extraction prompts.
+
 use super::constants::CAPABILITY_EXTRACTION_MODEL_ID;
 use super::error::CapabilityDiscoveryResult;
 use super::types::CapabilityProposal;

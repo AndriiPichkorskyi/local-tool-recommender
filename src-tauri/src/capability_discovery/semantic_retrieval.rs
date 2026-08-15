@@ -1,3 +1,5 @@
+// File overview: Retrieves semantic capability matches and applies OOD safeguards before optional shortlist resolution.
+
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]

@@ -1,3 +1,5 @@
+// File overview: Runs bounded Local AI documentation analysis and persists validated capability evidence.
+
 use std::collections::BTreeSet;
 
 use super::canonicalization::canonicalize_capability_proposal;

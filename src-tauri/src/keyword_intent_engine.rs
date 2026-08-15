@@ -1,3 +1,5 @@
+// File overview: Implements the deterministic Keyword Fast Path for seeded/reference capability intent detection.
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 

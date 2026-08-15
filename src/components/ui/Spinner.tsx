@@ -1,3 +1,7 @@
+/**
+ * File overview: Defines the shared loading spinner component used across the UI.
+ */
+
 type SpinnerSize = "small" | "medium";
 
 type SpinnerProps = {

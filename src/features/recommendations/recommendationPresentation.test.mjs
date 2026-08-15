@@ -1,3 +1,7 @@
+/**
+ * File overview: Tests frontend recommendation presentation helpers and non-success states.
+ */
+
 import assert from "node:assert/strict";
 import test from "node:test";
 

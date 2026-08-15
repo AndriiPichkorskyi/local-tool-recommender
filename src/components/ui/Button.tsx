@@ -1,3 +1,7 @@
+/**
+ * File overview: Defines the shared styled button component with variant and loading states.
+ */
+
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import Spinner from "./Spinner";
 

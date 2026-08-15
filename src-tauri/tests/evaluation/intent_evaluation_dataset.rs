@@ -1,3 +1,5 @@
+// File overview: Loads and validates structured intent evaluation fixture data.
+
 use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;

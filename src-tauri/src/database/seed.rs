@@ -1,3 +1,5 @@
+// File overview: Seeds the reference capability catalog, curated applications, examples, and mappings.
+
 use super::models::{
     ApplicationCapabilityRecord, ApplicationInstructionRecord, ApplicationRecord,
     CapabilityExampleRecord, CapabilityRecord,

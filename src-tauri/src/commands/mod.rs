@@ -1,3 +1,5 @@
+// File overview: Defines Tauri IPC commands that bridge the frontend to backend services.
+
 use std::error::Error;
 use std::fmt;
 

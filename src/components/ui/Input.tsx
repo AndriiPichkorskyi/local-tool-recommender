@@ -1,3 +1,7 @@
+/**
+ * File overview: Defines the shared styled text input component with status styling.
+ */
+
 import type { InputHTMLAttributes } from "react";
 
 type InputStatus = "default" | "error";

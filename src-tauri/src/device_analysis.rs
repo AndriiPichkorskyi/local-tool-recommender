@@ -1,3 +1,5 @@
+// File overview: Coordinates device scanning, reconciliation, evidence collection, and background knowledge enrichment scheduling.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};

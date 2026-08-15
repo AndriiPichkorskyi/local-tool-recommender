@@ -1,3 +1,5 @@
+// File overview: Builds Local AI prompts and parses structured extraction and shortlist responses.
+
 use std::collections::HashSet;
 
 use serde::Deserialize;

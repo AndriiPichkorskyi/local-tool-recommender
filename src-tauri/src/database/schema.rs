@@ -1,3 +1,5 @@
+// File overview: Creates and migrates the SQLite schema for the local recommender database.
+
 use rusqlite::Connection;
 
 const SCHEMA_VERSION: i64 = 9;

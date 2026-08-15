@@ -1,3 +1,5 @@
+// File overview: Builds the local Document Knowledge Index by resolving, parsing, chunking, and embedding documentation sources.
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

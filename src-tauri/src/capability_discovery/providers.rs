@@ -1,3 +1,5 @@
+// File overview: Adapts the local Ollama provider to extraction, embedding, and shortlist resolver traits.
+
 use super::constants::{
     CAPABILITY_EMBEDDING_MODEL_ID, CAPABILITY_EXTRACTION_MODEL_ID, EXTRACTION_NUM_PREDICT,
     EXTRACTION_PROMPT_SOURCE_ID, EXTRACTION_TIMEOUT, SHORTLIST_RESOLVER_NUM_PREDICT,

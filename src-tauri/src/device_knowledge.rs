@@ -1,3 +1,5 @@
+// File overview: Tracks Device Knowledge enrichment state, progress, cancellation, and background worker execution.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};

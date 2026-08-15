@@ -1,3 +1,5 @@
+// File overview: Initializes SQLite repositories, seeds data, and exposes database helpers.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

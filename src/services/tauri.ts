@@ -1,3 +1,7 @@
+/**
+ * File overview: Wraps typed Tauri IPC calls used by frontend features.
+ */
+
 import { invoke } from "@tauri-apps/api/core";
 import type {
   IpcError,

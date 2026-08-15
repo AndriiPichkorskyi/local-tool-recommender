@@ -1,3 +1,7 @@
+/**
+ * File overview: Renders the recommendation result list and non-success recommendation states.
+ */
+
 import type { RecommendationPipelineResult } from "../../types/ipc";
 import {
   capabilityDisplayName,

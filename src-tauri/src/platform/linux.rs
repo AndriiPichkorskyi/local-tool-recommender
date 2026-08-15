@@ -1,3 +1,5 @@
+// File overview: Implements Linux desktop-entry discovery for installed applications.
+
 #[cfg(any(target_os = "linux", test))]
 use std::collections::HashSet;
 #[cfg(any(target_os = "linux", test))]
