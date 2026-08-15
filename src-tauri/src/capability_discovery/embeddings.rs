@@ -8,6 +8,7 @@ use super::types::{
 use super::util::stable_hash;
 use crate::database::models::{CapabilityEmbeddingRecord, CapabilityRecord};
 use crate::database::Repository;
+use crate::vector_math::normalize_vector;
 
 pub fn ensure_capability_embeddings<M>(
     repository: &Repository,
@@ -100,43 +101,6 @@ pub(super) fn capability_semantic_text(capability: &CapabilityRecord) -> String 
         capability.name.trim(),
         capability.description.trim()
     )
-}
-
-pub(super) fn normalize_vector(vector: Vec<f32>) -> Vec<f32> {
-    let magnitude = vector
-        .iter()
-        .map(|value| f64::from(*value) * f64::from(*value))
-        .sum::<f64>()
-        .sqrt();
-
-    if magnitude == 0.0 {
-        return vector;
-    }
-
-    vector
-        .into_iter()
-        .map(|value| (f64::from(value) / magnitude) as f32)
-        .collect()
-}
-
-/// Computes a dot product, rejecting mismatched-length vectors instead of
-/// silently zipping to the shorter length. A silent truncation would still
-/// produce a plausible-looking score, masking cases where the embedding
-/// model (and therefore its output dimension) changed underneath stale
-/// persisted vectors.
-pub(crate) fn dot_product(left: &[f32], right: &[f32]) -> CapabilityDiscoveryResult<f64> {
-    if left.len() != right.len() {
-        return Err(CapabilityDiscoveryError::EmbeddingDimensionMismatch {
-            expected: left.len(),
-            actual: right.len(),
-        });
-    }
-
-    Ok(left
-        .iter()
-        .zip(right.iter())
-        .map(|(left, right)| f64::from(*left) * f64::from(*right))
-        .sum())
 }
 
 /// Drops any loaded embedding whose stored vector length does not match

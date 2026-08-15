@@ -13,7 +13,6 @@ pub enum CapabilityDiscoveryError {
     Provider(LocalModelProviderError),
     InvalidProviderResponse { message: String },
     EmbeddingUnavailable { message: String },
-    EmbeddingDimensionMismatch { expected: usize, actual: usize },
 }
 
 impl fmt::Display for CapabilityDiscoveryError {
@@ -23,10 +22,6 @@ impl fmt::Display for CapabilityDiscoveryError {
             Self::Provider(error) => error.fmt(formatter),
             Self::InvalidProviderResponse { message } => formatter.write_str(message),
             Self::EmbeddingUnavailable { message } => formatter.write_str(message),
-            Self::EmbeddingDimensionMismatch { expected, actual } => write!(
-                formatter,
-                "embedding dimension mismatch: expected {expected}, got {actual}"
-            ),
         }
     }
 }

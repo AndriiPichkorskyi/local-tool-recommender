@@ -1138,6 +1138,43 @@ Avoid:
 
 This is a student MVP, but the implementation should demonstrate good Software Engineering practices.
 
+### 26.1. No Hardcoded Knowledge About the OS
+
+**The app must derive everything it knows about the operating system and the
+installed applications dynamically, at scan time. Hardcoded domain lists are
+treated as defects.**
+
+This follows directly from the problem statement: the system is meant to
+discover the capabilities of an arbitrary operating system, so it cannot rely
+on a priori knowledge of what that system contains.
+
+Concretely, do not introduce:
+
+- keyword lists that gate or classify user queries;
+- fixed catalogs of capabilities, applications, or file types;
+- enumerated metadata keys (`Info.plist`, registry, `.desktop`, ...);
+- hardcoded application names, bundle identifiers, or menu paths;
+- language-specific word lists of any kind.
+
+Instead: read the value from the OS, or match by pattern.
+Prefer `NS<...>UsageDescription` over a list of six known keys. Prefer a
+similarity score over membership in a word list.
+
+Hardcoded values are acceptable only for:
+
+- algorithm parameters (thresholds, window sizes, batch limits);
+- names of system APIs and filesystem paths;
+- a minimal cold-start dataset, explicitly marked as provisional.
+
+Three separate defects in week 5 shared this single root cause — a hardcoded
+25-word action list that made all noun queries unreachable, a 12-entry
+capability catalog used as a mandatory routing key, and a metadata key list
+that named a key which does not exist while omitting one that does. See
+`docs/research/decision-log-database.md` §6–7.
+
+When a list feels necessary, first measure the real corpus on the machine and
+justify the choice from data — not from documentation or recall.
+
 ---
 
 ## 27. TypeScript Rules

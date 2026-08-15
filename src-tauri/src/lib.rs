@@ -34,6 +34,7 @@ mod recommendation_explanation;
 mod recommendation_pipeline;
 mod recommendation_ranking;
 mod scan_diagnostics;
+mod vector_math;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

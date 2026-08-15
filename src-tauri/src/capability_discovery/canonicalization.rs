@@ -8,8 +8,8 @@ use super::constants::{
     DISCOVERED_CAPABILITY_ORIGIN,
 };
 use super::embeddings::{
-    capability_semantic_text, dot_product, drop_embeddings_with_mismatched_dimension,
-    ensure_capability_embeddings, normalize_vector,
+    capability_semantic_text, drop_embeddings_with_mismatched_dimension,
+    ensure_capability_embeddings,
 };
 use super::error::{CapabilityDiscoveryError, CapabilityDiscoveryResult};
 use super::types::{CapabilityEmbeddingProvider, CapabilityEmbeddingRequest, CapabilityProposal};
@@ -20,6 +20,7 @@ use super::util::{
 use crate::database::models::CapabilityRecord;
 use crate::database::Repository;
 use crate::local_ai::LocalModelProviderError;
+use crate::vector_math::{dot_product, normalize_vector};
 
 pub(super) struct CanonicalCapabilityResolution {
     pub(super) capability: CapabilityRecord,

@@ -15,6 +15,7 @@ use crate::database::models::{
     DocumentationSourceRecord,
 };
 use crate::database::Repository;
+use crate::vector_math::{dot_product, normalize_vector};
 
 pub(crate) const DOCUMENT_PARSER_VERSION: &str = "document-parser-v1";
 pub(crate) const DOCUMENT_CHUNKER_VERSION: &str = "document-chunker-v1";
@@ -252,16 +253,20 @@ pub(crate) fn retrieve_document_chunks_with_embedding(
     let mut matches = embeddings
         .into_iter()
         .filter(|record| record.embedding.source_text_hash == record.chunk.text_hash)
-        .map(|record| {
-            let score = dot_product(query_vector, &record.embedding.embedding);
+        // A stored chunk embedding whose dimension no longer matches the
+        // query vector (e.g. after an embedding provider/model change) is
+        // dropped rather than silently truncated by `dot_product`.
+        .filter(|record| record.embedding.embedding.len() == query_vector.len())
+        .filter_map(|record| {
+            let score = dot_product(query_vector, &record.embedding.embedding).ok()?;
 
-            DocumentChunkMatch {
+            Some(DocumentChunkMatch {
                 snippet: limit_chars(&record.chunk.text, RETRIEVAL_SNIPPET_CHARS),
                 detected_application: record.detected_application,
                 documentation_source: record.documentation_source,
                 chunk: record.chunk,
                 score,
-            }
+            })
         })
         .collect::<Vec<_>>();
 
@@ -850,31 +855,6 @@ fn empty_parsed_document() -> ParsedDocument {
     }
 }
 
-fn normalize_vector(vector: Vec<f32>) -> Vec<f32> {
-    let magnitude = vector
-        .iter()
-        .map(|value| f64::from(*value) * f64::from(*value))
-        .sum::<f64>()
-        .sqrt();
-
-    if magnitude == 0.0 {
-        return vector;
-    }
-
-    vector
-        .into_iter()
-        .map(|value| (f64::from(value) / magnitude) as f32)
-        .collect()
-}
-
-#[allow(dead_code)]
-fn dot_product(left: &[f32], right: &[f32]) -> f64 {
-    left.iter()
-        .zip(right.iter())
-        .map(|(left, right)| f64::from(*left) * f64::from(*right))
-        .sum()
-}
-
 fn stable_record_id(prefix: &str, parts: &[&str]) -> String {
     let mut bytes = Vec::new();
 
@@ -1086,6 +1066,52 @@ mod tests {
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].detected_application.id, "detected-fixture");
         assert!(matches[0].snippet.contains("Resize images"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn stale_dimension_chunk_embedding_is_excluded_instead_of_corrupting_scores(
+    ) -> DatabaseResult<()> {
+        let repository = repository_with_source_text(
+            "retrieval-dim-guard",
+            "Resize images in a batch with this local tool. Export pictures after editing.",
+        )?;
+        let source = repository
+            .list_documentation_sources("detected-fixture")?
+            .remove(0);
+        let chunks = ensure_document_index_for_source(&repository, &source, None)?.chunks;
+        ensure_document_chunk_embeddings(&repository, &chunks, &KeywordEmbedder)
+            .expect("chunk embedding should succeed");
+
+        // Corrupt the stored vector's dimension in place (keeping the real
+        // `source_text_hash` so the cache-freshness check does not just
+        // rewrite it), as if it had been written by a provider with a
+        // different output dimension (`KeywordEmbedder` produces 2-dim
+        // vectors).
+        let chunk = &chunks[0];
+        repository.upsert_document_chunk_embedding(&DocumentChunkEmbeddingRecord {
+            document_chunk_id: chunk.id.clone(),
+            embedding_model: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+            model_version: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+            embedding: vec![1.0],
+            source_text_hash: chunk.text_hash.clone(),
+            updated_at: repository.current_timestamp()?,
+        })?;
+
+        let matches = retrieve_document_chunks(
+            &repository,
+            "change picture size",
+            Some("detected-fixture"),
+            5,
+            &KeywordEmbedder,
+        )
+        .expect("retrieval should succeed");
+
+        assert!(
+            matches.is_empty(),
+            "a chunk with a dimension-mismatched stored embedding must not be scored"
+        );
 
         Ok(())
     }

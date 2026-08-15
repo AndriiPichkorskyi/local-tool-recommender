@@ -628,28 +628,6 @@ fn capability_embeddings_are_cached() -> Result<(), Box<dyn Error + Send + Sync>
 }
 
 #[test]
-fn dot_product_rejects_mismatched_vector_lengths() {
-    let error = dot_product(&[1.0, 0.0, 0.0], &[1.0, 0.0])
-        .expect_err("mismatched-length vectors must not be silently zipped");
-
-    assert!(matches!(
-        error,
-        CapabilityDiscoveryError::EmbeddingDimensionMismatch {
-            expected: 3,
-            actual: 2,
-        }
-    ));
-}
-
-#[test]
-fn dot_product_scores_matching_vector_lengths() {
-    let score =
-        dot_product(&[1.0, 0.0, 0.0, 0.0], &[1.0, 0.0, 0.0, 0.0]).expect("dimensions match");
-
-    assert_eq!(score, 1.0);
-}
-
-#[test]
 fn drop_embeddings_with_mismatched_dimension_keeps_only_matching_vectors() {
     let embeddings = vec![
         capability_embedding_fixture("a", vec![1.0, 0.0, 0.0, 0.0]),

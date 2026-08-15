@@ -11,10 +11,7 @@ use super::constants::{
     SEMANTIC_INTENT_METHOD, SEMANTIC_MIN_SCORE, SEMANTIC_SHORTLIST_RESOLVER_METHOD,
     SEMANTIC_SHORT_QUERY_SCORE_PENALTY, SEMANTIC_SHORT_QUERY_TOKEN_THRESHOLD, SEMANTIC_TOP_K,
 };
-use super::embeddings::{
-    dot_product, drop_embeddings_with_mismatched_dimension, ensure_capability_embeddings,
-    normalize_vector,
-};
+use super::embeddings::{drop_embeddings_with_mismatched_dimension, ensure_capability_embeddings};
 use super::error::{CapabilityDiscoveryError, CapabilityDiscoveryResult};
 use super::types::{
     CapabilityEmbeddingProvider, CapabilityEmbeddingRequest, SemanticCapabilityMatch,
@@ -31,6 +28,7 @@ use crate::keyword_intent_engine::{
 };
 use crate::local_ai::KEYWORD_FALLBACK_INTENT_METHOD;
 use crate::query_normalization::NormalizedQuery;
+use crate::vector_math::{dot_product, normalize_vector};
 
 #[cfg(test)]
 pub(crate) fn classify_intent_with_semantic_retrieval<M, R>(

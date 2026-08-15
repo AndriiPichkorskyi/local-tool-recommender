@@ -94,16 +94,35 @@ fn collect_info_plist_metadata(dictionary: &Dictionary, metadata: &mut Vec<Local
 /// declares `NSMicrophoneUsageDescription` is a strong deterministic
 /// indicator of microphone-related functionality, without requiring Local
 /// AI documentation analysis to infer it.
+///
+/// Apple defines dozens of `NS*UsageDescription` keys and vendors sometimes
+/// ship their own non-standard or misspelled ones (e.g.
+/// `NSRemovableVolumsUsageDescription`), so an enumerated list cannot be
+/// kept correct. Match the naming convention instead of naming individual
+/// keys.
 fn collect_usage_description_metadata(
     metadata: &mut Vec<LocalMetadataItem>,
     dictionary: &Dictionary,
 ) {
-    collect_string_metadata(metadata, dictionary, "NSMicrophoneUsageDescription");
-    collect_string_metadata(metadata, dictionary, "NSCameraUsageDescription");
-    collect_string_metadata(metadata, dictionary, "NSScreenCaptureUsageDescription");
-    collect_string_metadata(metadata, dictionary, "NSSpeechRecognitionUsageDescription");
-    collect_string_metadata(metadata, dictionary, "NSDocumentsFolderUsageDescription");
+    for (key, value) in dictionary {
+        if !is_usage_description_key(key) {
+            continue;
+        }
+
+        if let Some(value) = value
+            .as_string()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            metadata.push(metadata_item(key, value));
+        }
+    }
+
     collect_string_metadata(metadata, dictionary, "LSApplicationCategoryType");
+}
+
+fn is_usage_description_key(key: &str) -> bool {
+    key.starts_with("NS") && key.ends_with("UsageDescription")
 }
 
 fn collect_string_metadata(
@@ -784,16 +803,20 @@ mod tests {
 <dict>
   <key>CFBundleName</key>
   <string>Voice Memos</string>
+  <key>NSHumanReadableCopyright</key>
+  <string>Copyright Example</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Voice Memos uses the microphone to record audio.</string>
   <key>NSCameraUsageDescription</key>
   <string>Voice Memos uses the camera to attach photos.</string>
-  <key>NSScreenCaptureUsageDescription</key>
-  <string>Voice Memos uses screen recording to capture waveforms.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Voice Memos uses speech recognition to transcribe recordings.</string>
   <key>NSDocumentsFolderUsageDescription</key>
   <string>Voice Memos uses the Documents folder to save recordings.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Voice Memos captures system audio for recording.</string>
+  <key>NSFooUsageDescription</key>
+  <string>An unrecognized but well-formed usage description key.</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.music</string>
 </dict>
@@ -815,11 +838,6 @@ mod tests {
         );
         assert_metadata(
             &evidence,
-            "NSScreenCaptureUsageDescription",
-            "Voice Memos uses screen recording to capture waveforms.",
-        );
-        assert_metadata(
-            &evidence,
             "NSSpeechRecognitionUsageDescription",
             "Voice Memos uses speech recognition to transcribe recordings.",
         );
@@ -830,8 +848,29 @@ mod tests {
         );
         assert_metadata(
             &evidence,
+            "NSAudioCaptureUsageDescription",
+            "Voice Memos captures system audio for recording.",
+        );
+        // The key list cannot be kept exhaustive (Apple defines many, and
+        // vendors ship non-standard/misspelled ones), so collection must
+        // match on the `NS*UsageDescription` naming convention rather than
+        // an enumerated set of known keys.
+        assert_metadata(
+            &evidence,
+            "NSFooUsageDescription",
+            "An unrecognized but well-formed usage description key.",
+        );
+        assert_metadata(
+            &evidence,
             "LSApplicationCategoryType",
             "public.app-category.music",
+        );
+        assert!(
+            !evidence
+                .metadata
+                .iter()
+                .any(|item| item.metadata_key == "NSHumanReadableCopyright"),
+            "an NS-prefixed key that does not end in UsageDescription must not be swept up"
         );
 
         remove_test_directory(&root);

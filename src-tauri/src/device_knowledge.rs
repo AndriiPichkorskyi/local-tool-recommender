@@ -726,8 +726,7 @@ fn error_is_degraded(error: &CapabilityDiscoveryError) -> bool {
         }
         CapabilityDiscoveryError::EmbeddingUnavailable { .. } => true,
         CapabilityDiscoveryError::Repository { .. }
-        | CapabilityDiscoveryError::InvalidProviderResponse { .. }
-        | CapabilityDiscoveryError::EmbeddingDimensionMismatch { .. } => false,
+        | CapabilityDiscoveryError::InvalidProviderResponse { .. } => false,
     }
 }
 
