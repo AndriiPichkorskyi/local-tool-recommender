@@ -16,7 +16,7 @@ use crate::database::Repository;
 
 pub(crate) const DOCUMENT_PARSER_VERSION: &str = "document-parser-v1";
 pub(crate) const DOCUMENT_CHUNKER_VERSION: &str = "document-chunker-v1";
-pub(crate) const DOCUMENT_ANALYSIS_INPUT_VERSION: &str = "document-analysis-input-v2";
+pub(crate) const DOCUMENT_ANALYSIS_INPUT_VERSION: &str = "document-analysis-input-v3";
 
 const CHUNK_TARGET_CHARS: usize = 1_800;
 const CHUNK_OVERLAP_CHARS: usize = 160;
@@ -530,12 +530,18 @@ fn is_html_path(path: &Path) -> bool {
 }
 
 fn strip_html_markup(value: &str) -> String {
-    let without_scripts = remove_html_block(value, "script");
-    let without_styles = remove_html_block(&without_scripts, "style");
+    let mut cleaned = value.to_string();
+
+    for tag in ["script", "style", "nav", "footer", "header"] {
+        cleaned = remove_html_block(&cleaned, tag);
+    }
+
+    cleaned = remove_html_elements_with_attribute_markers(&cleaned);
+
     let mut text = String::new();
     let mut inside_tag = false;
 
-    for character in without_styles.chars() {
+    for character in cleaned.chars() {
         match character {
             '<' => {
                 inside_tag = true;
@@ -573,6 +579,97 @@ fn remove_html_block(value: &str, tag: &str) -> String {
     }
 
     result
+}
+
+fn remove_html_elements_with_attribute_markers(value: &str) -> String {
+    let mut result = String::new();
+    let mut rest = value;
+
+    loop {
+        let Some(open_start) = rest.find('<') else {
+            result.push_str(rest);
+            break;
+        };
+        result.push_str(&rest[..open_start]);
+        let after_open = &rest[open_start..];
+        let Some(open_end) = after_open.find('>') else {
+            result.push_str(after_open);
+            break;
+        };
+        let opening_tag = &after_open[..=open_end];
+
+        if !html_opening_tag_is_boilerplate_container(opening_tag) {
+            result.push_str(opening_tag);
+            rest = &after_open[open_end + 1..];
+            continue;
+        }
+
+        let Some(tag_name) = html_tag_name(opening_tag) else {
+            rest = &after_open[open_end + 1..];
+            continue;
+        };
+        let closing = format!("</{tag_name}>");
+        let after_tag = &after_open[open_end + 1..];
+        let Some(close_start) = after_tag.to_ascii_lowercase().find(&closing) else {
+            rest = after_tag;
+            continue;
+        };
+        rest = &after_tag[close_start + closing.len()..];
+    }
+
+    result
+}
+
+fn html_opening_tag_is_boilerplate_container(opening_tag: &str) -> bool {
+    let tag = opening_tag.to_ascii_lowercase();
+
+    if tag.starts_with("</") || tag.starts_with("<!") {
+        return false;
+    }
+
+    let Some(tag_name) = html_tag_name(&tag) else {
+        return false;
+    };
+
+    if !matches!(
+        tag_name.as_str(),
+        "div" | "aside" | "section" | "ul" | "ol" | "form"
+    ) {
+        return false;
+    }
+
+    [
+        "breadcrumb",
+        "copyright",
+        "doc-footer",
+        "documentfooter",
+        "footer",
+        "header",
+        "navigation",
+        "pager",
+        "prevnext",
+        "related",
+        "searchbox",
+        "sidebar",
+        "site-nav",
+        "toc",
+    ]
+    .iter()
+    .any(|marker| tag.contains(marker))
+}
+
+fn html_tag_name(opening_tag: &str) -> Option<String> {
+    let trimmed = opening_tag
+        .trim_start_matches('<')
+        .trim_start_matches('/')
+        .trim_start();
+    let name = trimmed
+        .chars()
+        .take_while(|character| character.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+
+    (!name.is_empty()).then_some(name)
 }
 
 fn decode_basic_html_entities(value: &str) -> String {
@@ -843,6 +940,43 @@ mod tests {
             .normalized_text
             .contains("Import video clips & trim them."));
         assert!(!parsed.normalized_text.contains(".x"));
+
+        remove_test_directory(&root);
+    }
+
+    #[test]
+    fn html_navigation_and_footer_boilerplate_are_suppressed() {
+        let root = unique_test_directory("parse-html-boilerplate");
+        let html = root.join("help.html");
+        fs::write(
+            &html,
+            r#"
+            <html>
+              <body>
+                <nav>Navigation index next previous Quick search</nav>
+                <div class="sphinxsidebar">Table of contents Licence Quick search</div>
+                <main>
+                  <h1>Search objects</h1>
+                  <p>Search for objects in a database by name and open the matching object from the result grid.</p>
+                </main>
+                <footer>Copyright Licence Navigation index next previous</footer>
+              </body>
+            </html>
+            "#,
+        )
+        .expect("fixture should be written");
+        let source = documentation_source("docs-html-boilerplate", html.to_string_lossy().as_ref());
+
+        let parsed = parse_document_source(&source, None);
+
+        assert!(parsed.normalized_text.contains("Search objects"));
+        assert!(parsed
+            .normalized_text
+            .contains("Search for objects in a database"));
+        assert!(!parsed.normalized_text.contains("Quick search"));
+        assert!(!parsed
+            .normalized_text
+            .contains("Navigation index next previous"));
 
         remove_test_directory(&root);
     }

@@ -893,7 +893,10 @@ mod tests {
             &provider,
         )?;
 
-        assert_eq!(result.intent.method, SEMANTIC_INTENT_METHOD);
+        assert!(matches!(
+            result.intent.method.as_str(),
+            SEMANTIC_INTENT_METHOD | SEMANTIC_SHORTLIST_RESOLVER_METHOD
+        ));
         assert_eq!(result.intent.capability_id.as_deref(), Some("pdf.merge"));
         assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
         assert_eq!(
@@ -925,7 +928,10 @@ mod tests {
             &provider,
         )?;
 
-        assert_eq!(result.intent.method, SEMANTIC_INTENT_METHOD);
+        assert!(matches!(
+            result.intent.method.as_str(),
+            SEMANTIC_INTENT_METHOD | SEMANTIC_SHORTLIST_RESOLVER_METHOD
+        ));
         assert_eq!(
             result.intent.capability_id.as_deref(),
             Some("video.compress")
@@ -958,6 +964,16 @@ mod tests {
             },
             DISCOVERED_CAPABILITY_ORIGIN,
         )?;
+        let mut linux_application =
+            detected_application("detected-linux-pgadmin", "pgAdmin 4", None);
+        linux_application.platform = "linux".to_string();
+        repository.upsert_detected_application(&linux_application)?;
+        repository.upsert_capability_evidence(&capability_evidence(
+            "evidence-linux-pgadmin-database-backup",
+            "detected-linux-pgadmin",
+            "discovered.database_backup",
+            0.72,
+        ))?;
         let provider = FixtureSemanticProvider::default();
 
         let result = get_recommendations_for_query_with_provider(
@@ -967,7 +983,10 @@ mod tests {
             &provider,
         )?;
 
-        assert_eq!(result.intent.method, SEMANTIC_INTENT_METHOD);
+        assert!(matches!(
+            result.intent.method.as_str(),
+            SEMANTIC_INTENT_METHOD | SEMANTIC_SHORTLIST_RESOLVER_METHOD
+        ));
         assert_eq!(
             result.intent.capability_id.as_deref(),
             Some("discovered.database_backup")
@@ -1025,7 +1044,10 @@ mod tests {
         )?;
 
         assert_eq!(keyword_result.status, IntentClassificationStatus::Unknown);
-        assert_eq!(result.intent.method, SEMANTIC_INTENT_METHOD);
+        assert!(matches!(
+            result.intent.method.as_str(),
+            SEMANTIC_INTENT_METHOD | SEMANTIC_SHORTLIST_RESOLVER_METHOD
+        ));
         assert_eq!(
             result.intent.capability_id.as_deref(),
             Some("discovered.database_backup")
@@ -1037,6 +1059,92 @@ mod tests {
         );
         assert!(provider.embedding_calls.get() > 0);
         assert_eq!(provider.resolver_calls.get(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn vague_queries_return_unknown_intent_with_noisy_discovered_catalog() -> DatabaseResult<()> {
+        let repository = noisy_discovered_catalog_repository()?;
+        let provider = NoisyDiscoveredSemanticProvider::default();
+
+        for query in [
+            "test",
+            "hello",
+            "app",
+            "do something",
+            "help",
+            "database",
+            "quick search",
+        ] {
+            let result = get_recommendations_for_query_with_provider(
+                &repository,
+                PLATFORM,
+                query,
+                &provider,
+            )?;
+
+            assert_eq!(
+                result.status,
+                RecommendationPipelineStatus::UnknownIntent,
+                "{query}"
+            );
+            assert_eq!(result.intent.capability_id, None, "{query}");
+            assert_eq!(result.candidate_count, 0, "{query}");
+        }
+
+        assert_eq!(provider.resolver_calls.get(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn specific_discovered_query_reaches_candidate_resolver() -> DatabaseResult<()> {
+        let repository = noisy_discovered_catalog_repository()?;
+        let provider = NoisyDiscoveredSemanticProvider::default();
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "search objects in database",
+            &provider,
+        )?;
+
+        assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
+        assert_eq!(
+            result.intent.capability_id.as_deref(),
+            Some("discovered.search_objects")
+        );
+        assert!(matches!(
+            result.intent.method.as_str(),
+            SEMANTIC_INTENT_METHOD | SEMANTIC_SHORTLIST_RESOLVER_METHOD
+        ));
+        assert_eq!(result.candidate_count, 1);
+        assert_eq!(
+            result.recommendations[0].candidate.detected_application.id,
+            "detected-pgadmin"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn concise_seeded_action_query_is_not_rejected_by_specificity_gate() -> DatabaseResult<()> {
+        let repository = noisy_discovered_catalog_repository()?;
+        let provider = NoisyDiscoveredSemanticProvider::default();
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "archive",
+            &provider,
+        )?;
+
+        assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
+        assert_eq!(
+            result.intent.capability_id.as_deref(),
+            Some("files.archive")
+        );
 
         Ok(())
     }
@@ -1348,6 +1456,67 @@ mod tests {
         Ok(repository)
     }
 
+    fn noisy_discovered_catalog_repository() -> DatabaseResult<Repository> {
+        let repository = seeded_repository_with_candidate(
+            "detected-archive-tool",
+            "Archive Tool",
+            None,
+            "files.archive",
+            0.85,
+        )?;
+        repository.upsert_detected_application(&detected_application(
+            "detected-pgadmin",
+            "pgAdmin 4",
+            None,
+        ))?;
+
+        for (id, name, description) in [
+            ("discovered.quick_search", "Quick search", "Quick search"),
+            (
+                "discovered.multi_word_search",
+                "Multi-word Search",
+                "Search can find multiple words and show matches containing all words.",
+            ),
+            (
+                "discovered.change_password_in_app",
+                "Change Password in App",
+                "Allow changing user password without leaving the app.",
+            ),
+            (
+                "discovered.database_size_in_mb",
+                "Database size in MB",
+                "Displays the size of the selected database in megabytes.",
+            ),
+            (
+                "discovered.help_menu_access",
+                "Help Menu Access",
+                "Open Help Menu to access online help documents.",
+            ),
+            (
+                "discovered.search_objects",
+                "Search Objects",
+                "Search for objects in a database using the Search objects feature.",
+            ),
+        ] {
+            repository.upsert_capability_with_origin(
+                &CapabilityRecord {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    description: description.to_string(),
+                },
+                DISCOVERED_CAPABILITY_ORIGIN,
+            )?;
+            repository.upsert_capability_evidence(&capability_evidence(
+                &format!("evidence-{id}"),
+                "detected-pgadmin",
+                id,
+                0.72,
+            ))?;
+        }
+
+        Ok(repository)
+    }
+
     fn repository_with_capabilities_only() -> DatabaseResult<Repository> {
         let repository = Repository::open_in_memory()?;
 
@@ -1600,6 +1769,44 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct NoisyDiscoveredSemanticProvider {
+        resolver_calls: Cell<usize>,
+    }
+
+    impl CapabilityEmbeddingProvider for NoisyDiscoveredSemanticProvider {
+        fn embed_texts(
+            &self,
+            request: CapabilityEmbeddingRequest,
+        ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+            Ok(CapabilityEmbeddingBatch {
+                model_version: request.model_id,
+                embeddings: request
+                    .texts
+                    .iter()
+                    .map(|text| noisy_discovered_embedding(text))
+                    .collect(),
+                elapsed_ms: 1,
+            })
+        }
+    }
+
+    impl SemanticShortlistResolverProvider for NoisyDiscoveredSemanticProvider {
+        fn resolve_semantic_shortlist(
+            &self,
+            request: SemanticShortlistResolverRequest,
+        ) -> CapabilityDiscoveryResult<SemanticShortlistResolverResponse> {
+            self.resolver_calls.set(self.resolver_calls.get() + 1);
+            Ok(SemanticShortlistResolverResponse {
+                capability_id: request
+                    .candidates
+                    .first()
+                    .map(|candidate| candidate.capability_id.clone()),
+                metrics: None,
+            })
+        }
+    }
+
     fn fixture_embedding(text: &str) -> Vec<f32> {
         let normalized = text.to_ascii_lowercase();
 
@@ -1642,6 +1849,36 @@ mod tests {
         }
 
         vec![0.01, 0.01, 0.01, 0.01, 0.01, 0.01]
+    }
+
+    fn noisy_discovered_embedding(text: &str) -> Vec<f32> {
+        let normalized = text.to_ascii_lowercase();
+
+        if normalized.contains("search objects")
+            || normalized.contains("objects in database")
+            || normalized.contains("database using the")
+        {
+            return vec![0.0, 1.0, 0.0, 0.0, 0.0];
+        }
+
+        if normalized.contains("archive") || normalized.contains("zip") {
+            return vec![0.0, 0.0, 1.0, 0.0, 0.0];
+        }
+
+        if normalized.contains("quick search")
+            || normalized.contains("multi word search")
+            || normalized.contains("query tool")
+            || normalized == "test"
+            || normalized == "hello"
+            || normalized == "do something"
+            || normalized == "help"
+            || normalized == "app"
+            || normalized == "database"
+        {
+            return vec![1.0, 0.0, 0.0, 0.0, 0.0];
+        }
+
+        fixture_embedding(text)
     }
 
     #[cfg(target_os = "macos")]

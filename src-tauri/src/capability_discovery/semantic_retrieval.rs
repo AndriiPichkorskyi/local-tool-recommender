@@ -1,12 +1,12 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 use std::time::Instant;
 
 use super::constants::{
-    CAPABILITY_EMBEDDING_MODEL_ID, CAPABILITY_EXTRACTION_MODEL_ID, SEMANTIC_CLEAR_MARGIN,
-    SEMANTIC_FAST_PATH_SCORE, SEMANTIC_INTENT_METHOD, SEMANTIC_MIN_SCORE,
-    SEMANTIC_SHORTLIST_RESOLVER_METHOD, SEMANTIC_TOP_K,
+    CAPABILITY_EMBEDDING_MODEL_ID, CAPABILITY_EXTRACTION_MODEL_ID, DISCOVERED_CAPABILITY_ORIGIN,
+    SEEDED_CAPABILITY_ORIGIN, SEMANTIC_CLEAR_MARGIN, SEMANTIC_FAST_PATH_SCORE,
+    SEMANTIC_INTENT_METHOD, SEMANTIC_MIN_SCORE, SEMANTIC_SHORTLIST_RESOLVER_METHOD, SEMANTIC_TOP_K,
 };
 use super::embeddings::{dot_product, ensure_capability_embeddings, normalize_vector};
 use super::error::{CapabilityDiscoveryError, CapabilityDiscoveryResult};
@@ -83,6 +83,10 @@ where
         .map(|candidate| candidate.score)
         .unwrap_or(0.0);
     let clear_margin = top.score - second_score >= SEMANTIC_CLEAR_MARGIN;
+
+    if !query_is_specific_enough_for_semantic_acceptance(query, top, clear_margin) {
+        return semantic_available_outcome(unknown_semantic_intent_with_matches(matches));
+    }
 
     if top.score >= SEMANTIC_FAST_PATH_SCORE && clear_margin {
         return semantic_available_outcome(matched_semantic_intent(top.clone(), matches));
@@ -193,6 +197,18 @@ where
         .unwrap_or(0.0);
     let clear_margin = top.score - second_score >= SEMANTIC_CLEAR_MARGIN;
 
+    if !query_is_specific_enough_for_semantic_acceptance(query, top, clear_margin) {
+        return TracedSemanticIntentClassification {
+            intent: unknown_semantic_intent_with_matches(matches),
+            semantic_retrieval_elapsed_ms,
+            qwen_resolver_elapsed_ms: None,
+            resolver_attempted: false,
+            resolver_candidate_count: 0,
+            keyword_fallback_used: false,
+            provider_error: None,
+        };
+    }
+
     if top.score >= SEMANTIC_FAST_PATH_SCORE && clear_margin {
         return TracedSemanticIntentClassification {
             intent: matched_semantic_intent(top.clone(), matches),
@@ -293,7 +309,8 @@ pub fn semantic_retrieve<M>(
 where
     M: CapabilityEmbeddingProvider,
 {
-    ensure_capability_embeddings(repository, capabilities, embedder)?;
+    let searchable_capabilities = searchable_capabilities(repository, capabilities)?;
+    ensure_capability_embeddings(repository, &searchable_capabilities, embedder)?;
 
     let query_embedding = embedder.embed_texts(CapabilityEmbeddingRequest {
         model_id: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
@@ -308,7 +325,7 @@ where
         CAPABILITY_EMBEDDING_MODEL_ID,
         CAPABILITY_EMBEDDING_MODEL_ID,
     )?;
-    let capabilities_by_id = capabilities
+    let capabilities_by_id = searchable_capabilities
         .iter()
         .map(|capability| (capability.id.as_str(), capability))
         .collect::<BTreeMap<_, _>>();
@@ -330,6 +347,162 @@ where
     matches.truncate(SEMANTIC_TOP_K);
 
     Ok(matches)
+}
+
+fn searchable_capabilities(
+    repository: &Repository,
+    capabilities: &[CapabilityRecord],
+) -> CapabilityDiscoveryResult<Vec<CapabilityRecord>> {
+    let origins = repository
+        .list_capability_details()?
+        .into_iter()
+        .map(|capability| (capability.id, capability.origin))
+        .collect::<BTreeMap<_, _>>();
+    let mut searchable = Vec::new();
+
+    for capability in capabilities {
+        match origins.get(&capability.id).map(String::as_str) {
+            Some(SEEDED_CAPABILITY_ORIGIN) => searchable.push(capability.clone()),
+            Some(DISCOVERED_CAPABILITY_ORIGIN)
+                if repository.capability_has_evidence(&capability.id)? =>
+            {
+                searchable.push(capability.clone());
+            }
+            Some(DISCOVERED_CAPABILITY_ORIGIN) => {}
+            _ => searchable.push(capability.clone()),
+        }
+    }
+
+    Ok(searchable)
+}
+
+fn query_is_specific_enough_for_semantic_acceptance(
+    query: &NormalizedQuery,
+    top: &SemanticCapabilityMatch,
+    _clear_margin: bool,
+) -> bool {
+    let query_tokens = meaningful_query_tokens(&query.tokens);
+
+    if query_tokens.len() >= 3 {
+        return true;
+    }
+
+    let capability_is_substantive = capability_match_is_substantive(top);
+    let strong_score = top.score >= SEMANTIC_FAST_PATH_SCORE;
+    if query_tokens.len() == 2 {
+        return strong_score
+            && capability_is_substantive
+            && (query_tokens.iter().any(|token| token_is_action_like(token))
+                || query_tokens_are_covered_by_capability(&query_tokens, top));
+    }
+
+    let Some(token) = query_tokens.first() else {
+        return false;
+    };
+
+    strong_score && capability_is_substantive && token_is_action_like(token)
+}
+
+fn meaningful_query_tokens(tokens: &[String]) -> Vec<String> {
+    tokens
+        .iter()
+        .map(|token| normalized_token(token))
+        .filter(|token| token.chars().count() > 1)
+        .collect()
+}
+
+fn capability_match_is_substantive(candidate: &SemanticCapabilityMatch) -> bool {
+    let name = normalized_text(&candidate.name);
+    let description = normalized_text(&candidate.description);
+    let tokens = token_set_from_text(&format!("{name} {description}"));
+
+    !(name == description && tokens.len() <= 2) && tokens.len() >= 3
+}
+
+fn query_tokens_are_covered_by_capability(
+    query_tokens: &[String],
+    candidate: &SemanticCapabilityMatch,
+) -> bool {
+    let capability_tokens =
+        token_set_from_text(&format!("{} {}", candidate.name, candidate.description));
+
+    query_tokens.iter().all(|token| {
+        capability_tokens
+            .iter()
+            .any(|capability_token| tokens_are_compatible(token, capability_token))
+    })
+}
+
+fn token_is_action_like(token: &str) -> bool {
+    let token = normalized_token(token);
+
+    [
+        "archive",
+        "backup",
+        "capture",
+        "compress",
+        "convert",
+        "copy",
+        "create",
+        "export",
+        "extract",
+        "find",
+        "merge",
+        "ocr",
+        "record",
+        "rename",
+        "resize",
+        "restore",
+        "search",
+        "split",
+        "translate",
+        "zip",
+        "архів",
+        "запис",
+        "знайти",
+        "пошук",
+        "стиснути",
+    ]
+    .iter()
+    .any(|action| tokens_are_compatible(&token, action))
+}
+
+fn normalized_text(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|character| {
+            if character.is_alphanumeric() {
+                character
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn normalized_token(value: &str) -> String {
+    normalized_text(value)
+}
+
+fn token_set_from_text(value: &str) -> BTreeSet<String> {
+    normalized_text(value)
+        .split_whitespace()
+        .filter(|token| token.chars().count() > 2)
+        .map(str::to_string)
+        .collect()
+}
+
+fn tokens_are_compatible(left: &str, right: &str) -> bool {
+    let left = left.trim_end_matches('s');
+    let right = right.trim_end_matches('s');
+
+    left == right
+        || (left.chars().count() >= 4 && right.starts_with(left))
+        || (right.chars().count() >= 4 && left.starts_with(right))
 }
 
 fn keyword_fallback_intent(

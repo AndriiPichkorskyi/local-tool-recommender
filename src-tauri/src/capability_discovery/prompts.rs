@@ -18,6 +18,9 @@ pub(super) fn build_extraction_prompt(request: &CapabilityExtractionRequest) -> 
 Use only facts explicitly supported by the provided source text or metadata.\n\
 Do not use general knowledge about the application. Do not infer unsupported behavior.\n\
 Do not invent capabilities. Keep capability names and descriptions application-independent.\n\
+A capability must be a user-performable operation or task. Do not extract menu labels,\n\
+navigation labels, button names, headings, isolated nouns, release-note fragments, or documentation\n\
+chrome unless the source text also explains what the user can do with them.\n\
 Keep every JSON string concise: one short phrase for name and one sentence for description/evidence.\n\
 Return structured JSON only. Do not assign persistent IDs.\n\
 Return at most {MAX_PROPOSALS_PER_SOURCE} proposals. If the source does not explicitly support any user-task capability, return an empty proposals array.\n\n\
@@ -131,6 +134,7 @@ pub(super) fn build_shortlist_resolver_prompt(
     format!(
         "You resolve a user query against only the provided semantic shortlist.\n\
 Choose one capabilityId from the shortlist only when it clearly matches, otherwise return null.\n\
+Return null when the request is vague, underspecified, a greeting, placeholder, or probe phrase, or does not contain enough task information to choose confidently.\n\
 Do not invent capabilities. Do not use application data. Return JSON only.\n\n\
 Original query: {}\n\
 Normalized query: {}\n\

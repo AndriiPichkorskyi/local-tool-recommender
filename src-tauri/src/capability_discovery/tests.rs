@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use crate::candidate_resolution;
 use crate::database::models::{
-    ApplicationMetadataRecord, CapabilityRecord, DetectedApplicationRecord,
-    DocumentationAnalysisRecord, DocumentationSourceRecord,
+    ApplicationMetadataRecord, CapabilityEvidenceRecord, CapabilityRecord,
+    DetectedApplicationRecord, DocumentationAnalysisRecord, DocumentationSourceRecord,
 };
 use crate::database::{seed_initial_data, DatabaseResult, Repository};
 use crate::keyword_intent_engine::{
@@ -743,6 +743,192 @@ fn qwen_shortlist_resolver_may_return_null() -> Result<(), Box<dyn Error + Send 
 }
 
 #[test]
+fn vague_queries_do_not_bind_to_noisy_discovered_catalog(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = noisy_discovered_catalog_repository()?;
+    let capabilities = repository.list_capabilities()?;
+    let keyword_engine = keyword_engine(&repository, &capabilities)?;
+    let resolver = RecordingResolver::returning(Some("discovered.multi_word_search"));
+
+    for query in [
+        "test",
+        "hello",
+        "app",
+        "do something",
+        "help",
+        "database",
+        "quick search",
+    ] {
+        let intent = classify_intent_with_semantic_retrieval(
+            &repository,
+            &normalize_query(query),
+            &capabilities,
+            &keyword_engine,
+            &NoisyCatalogEmbeddingProvider,
+            &resolver,
+        );
+
+        assert_eq!(
+            intent.status,
+            IntentClassificationStatus::Unknown,
+            "{query}"
+        );
+        assert_eq!(intent.capability_id, None, "{query}");
+    }
+
+    assert!(
+        resolver.last_request.borrow().is_none(),
+        "weak OOD queries should be rejected before Qwen shortlist resolution"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn specific_discovered_task_still_uses_semantic_fast_path(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = noisy_discovered_catalog_repository()?;
+    let capabilities = repository.list_capabilities()?;
+    let keyword_engine = keyword_engine(&repository, &capabilities)?;
+    let resolver = RecordingResolver::returning(None);
+    let intent = classify_intent_with_semantic_retrieval(
+        &repository,
+        &normalize_query("search objects in database"),
+        &capabilities,
+        &keyword_engine,
+        &NoisyCatalogEmbeddingProvider,
+        &resolver,
+    );
+
+    assert_eq!(intent.status, IntentClassificationStatus::Matched);
+    assert_eq!(
+        intent.capability_id.as_deref(),
+        Some("discovered.search_objects")
+    );
+    assert_eq!(intent.method, SEMANTIC_INTENT_METHOD);
+    assert!(resolver.last_request.borrow().is_none());
+
+    Ok(())
+}
+
+#[test]
+fn concise_action_query_is_not_rejected_only_for_being_one_token(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = noisy_discovered_catalog_repository()?;
+    let capabilities = repository.list_capabilities()?;
+    let keyword_engine = keyword_engine(&repository, &capabilities)?;
+    let intent = classify_intent_with_semantic_retrieval(
+        &repository,
+        &normalize_query("archive"),
+        &capabilities,
+        &keyword_engine,
+        &NoisyCatalogEmbeddingProvider,
+        &RecordingResolver::returning(None),
+    );
+
+    assert_eq!(intent.status, IntentClassificationStatus::Matched);
+    assert_eq!(intent.capability_id.as_deref(), Some("files.archive"));
+
+    Ok(())
+}
+
+#[test]
+fn discovered_capability_without_evidence_is_not_semantic_target(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    repository.upsert_capability_with_origin(
+        &CapabilityRecord {
+            id: "discovered.quick_search".to_string(),
+            name: "Quick search".to_string(),
+            description: "Quick search".to_string(),
+        },
+        DISCOVERED_CAPABILITY_ORIGIN,
+    )?;
+    let capabilities = repository.list_capabilities()?;
+    let matches = semantic_retrieve(
+        &repository,
+        &normalize_query("quick search"),
+        &capabilities,
+        &NoisyCatalogEmbeddingProvider,
+    )?;
+
+    assert!(!matches
+        .iter()
+        .any(|candidate| candidate.capability_id == "discovered.quick_search"));
+
+    Ok(())
+}
+
+#[test]
+fn weak_title_only_proposal_is_rejected_without_removing_existing_evidence_on_failure(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    insert_detected_application_with_documentation(
+        &repository,
+        "detected-docs",
+        "Docs",
+        "docs-quick-search",
+        "Licence Quick search Navigation index next previous Copyright documentation footer.",
+    )?;
+    let extractor =
+        SequenceExtractor::with_responses(vec![FakeExtraction::Proposals(vec![proposal(
+            "Quick search",
+            "Quick search",
+            "Quick search appears in the footer navigation.",
+            "docs-quick-search",
+        )])]);
+
+    let summary = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(1),
+    )?;
+
+    assert_eq!(summary.sources_analyzed, 1);
+    assert_eq!(summary.proposals, 1);
+    assert_eq!(summary.evidence_records, 0);
+    assert_eq!(repository.count_capabilities_by_origin("discovered")?, 0);
+    assert_eq!(repository.count_capability_evidence()?, 0);
+
+    Ok(())
+}
+
+#[test]
+fn concise_name_with_substantive_evidence_is_accepted() -> Result<(), Box<dyn Error + Send + Sync>>
+{
+    let repository = seeded_repository()?;
+    insert_detected_application_with_documentation(
+        &repository,
+        "detected-search",
+        "Search Tool",
+        "docs-search",
+        "Search can find multiple words and show matches containing all words in the local document index.",
+    )?;
+    let extractor =
+        SequenceExtractor::with_responses(vec![FakeExtraction::Proposals(vec![proposal(
+            "Search",
+            "Find matching documents by words.",
+            "The source says search can find multiple words and show matching results.",
+            "docs-search",
+        )])]);
+
+    let summary = analyze_dynamic_capabilities_for_platform(
+        &repository,
+        PLATFORM,
+        &extractor,
+        &CountingEmbeddingProvider::default(),
+        Some(1),
+    )?;
+
+    assert_eq!(summary.evidence_records, 1);
+    assert_eq!(repository.count_capability_evidence()?, 1);
+
+    Ok(())
+}
+
+#[test]
 fn shortlist_resolver_response_cannot_return_outside_shortlist() {
     let candidates = vec![SemanticCapabilityMatch {
         capability_id: "pdf.merge".to_string(),
@@ -941,6 +1127,25 @@ impl CapabilityEmbeddingProvider for AmbiguousPdfEmbeddingProvider {
     }
 }
 
+struct NoisyCatalogEmbeddingProvider;
+
+impl CapabilityEmbeddingProvider for NoisyCatalogEmbeddingProvider {
+    fn embed_texts(
+        &self,
+        request: CapabilityEmbeddingRequest,
+    ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+        Ok(CapabilityEmbeddingBatch {
+            model_version: request.model_id,
+            embeddings: request
+                .texts
+                .iter()
+                .map(|text| noisy_catalog_embedding(text))
+                .collect(),
+            elapsed_ms: 1,
+        })
+    }
+}
+
 struct FailingEmbeddingProvider;
 
 impl CapabilityEmbeddingProvider for FailingEmbeddingProvider {
@@ -1009,6 +1214,36 @@ fn fixture_embedding(text: &str) -> Vec<f32> {
     vec![0.02, 0.02, 0.02, 0.02]
 }
 
+fn noisy_catalog_embedding(text: &str) -> Vec<f32> {
+    let normalized = text.to_ascii_lowercase();
+
+    if normalized.contains("search objects")
+        || normalized.contains("objects in database")
+        || normalized.contains("database using the")
+    {
+        return vec![0.0, 1.0, 0.0, 0.0, 0.0];
+    }
+
+    if normalized.contains("archive") || normalized.contains("zip") {
+        return vec![0.0, 0.0, 1.0, 0.0, 0.0];
+    }
+
+    if normalized.contains("quick search")
+        || normalized.contains("multi word search")
+        || normalized.contains("query tool")
+        || normalized == "test"
+        || normalized == "hello"
+        || normalized == "do something"
+        || normalized == "help"
+        || normalized == "app"
+        || normalized == "database"
+    {
+        return vec![1.0, 0.0, 0.0, 0.0, 0.0];
+    }
+
+    fixture_embedding(text)
+}
+
 fn seeded_repository() -> DatabaseResult<Repository> {
     let repository = Repository::open_in_memory()?;
     seed_initial_data(&repository)?;
@@ -1024,6 +1259,63 @@ fn repository_with_capabilities_only(ids: &[&str]) -> DatabaseResult<Repository>
             id: (*id).to_string(),
             name: capability_name(id),
             description: capability_description(id),
+        })?;
+    }
+
+    Ok(repository)
+}
+
+fn noisy_discovered_catalog_repository() -> DatabaseResult<Repository> {
+    let repository = seeded_repository()?;
+    repository
+        .upsert_detected_application(&detected_application("detected-pgadmin", "pgAdmin 4"))?;
+
+    for (id, name, description) in [
+        ("discovered.quick_search", "Quick search", "Quick search"),
+        (
+            "discovered.multi_word_search",
+            "Multi-word Search",
+            "Search can find multiple words and show matches containing all words.",
+        ),
+        (
+            "discovered.change_password_in_app",
+            "Change Password in App",
+            "Allow changing user password without leaving the app.",
+        ),
+        (
+            "discovered.database_size_in_mb",
+            "Database size in MB",
+            "Displays the size of the selected database in megabytes.",
+        ),
+        (
+            "discovered.help_menu_access",
+            "Help Menu Access",
+            "Open Help Menu to access online help documents.",
+        ),
+        (
+            "discovered.search_objects",
+            "Search Objects",
+            "Search for objects in a database using the Search objects feature.",
+        ),
+    ] {
+        repository.upsert_capability_with_origin(
+            &CapabilityRecord {
+                id: id.to_string(),
+                name: name.to_string(),
+                description: description.to_string(),
+            },
+            DISCOVERED_CAPABILITY_ORIGIN,
+        )?;
+        repository.upsert_capability_evidence(&CapabilityEvidenceRecord {
+            id: format!("evidence-{id}"),
+            detected_application_id: "detected-pgadmin".to_string(),
+            capability_id: id.to_string(),
+            source_type: "document_chunk".to_string(),
+            source_reference: format!("source-{id}"),
+            evidence_text: "Fixture document evidence.".to_string(),
+            confidence: 0.72,
+            inference_method: LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD.to_string(),
+            collected_at: "2026-08-11 12:00:00".to_string(),
         })?;
     }
 

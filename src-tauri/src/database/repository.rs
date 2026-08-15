@@ -151,6 +151,14 @@ impl Repository {
         )
     }
 
+    pub fn capability_has_evidence(&self, capability_id: &str) -> rusqlite::Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM capability_evidence WHERE capability_id = ?1)",
+            params![capability_id],
+            |row| row.get(0),
+        )
+    }
+
     pub fn upsert_application(&self, application: &ApplicationRecord) -> rusqlite::Result<()> {
         self.connection.execute(
             r#"
@@ -1079,6 +1087,21 @@ impl Repository {
                 AND inference_method = ?2
             "#,
             params![prefix, inference_method],
+        )
+    }
+
+    pub fn delete_discovered_capabilities_without_evidence(&self) -> rusqlite::Result<usize> {
+        self.connection.execute(
+            r#"
+            DELETE FROM capabilities
+            WHERE origin = 'discovered'
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM capability_evidence
+                    WHERE capability_evidence.capability_id = capabilities.id
+                )
+            "#,
+            [],
         )
     }
 

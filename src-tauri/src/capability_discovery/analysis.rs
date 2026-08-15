@@ -13,7 +13,7 @@ use super::types::{
     CapabilityProposal,
 };
 use super::types::{CapabilityEmbeddingProvider, CapabilityExtractionProvider};
-use super::util::stable_record_id;
+use super::util::{normalize_text, stable_record_id, token_set};
 use crate::database::models::{
     CapabilityEvidenceRecord, DocumentChunkRecord, DocumentationAnalysisRecord,
     DocumentationSourceRecord, PersistedDetectedApplicationRecord,
@@ -246,6 +246,11 @@ fn pending_analysis_sources(
 
             if index_result.chunks.is_empty() {
                 summary.sources_without_readable_text += 1;
+                repository.delete_local_ai_document_chunk_evidence_for_source(
+                    &source.id,
+                    LOCAL_AI_DOCUMENTATION_INFERENCE_METHOD,
+                )?;
+                repository.delete_discovered_capabilities_without_evidence()?;
                 persist_analysis_state(
                     repository,
                     &source,
@@ -347,6 +352,7 @@ where
             for evidence in completed.evidence {
                 repository.upsert_capability_evidence(&evidence)?;
             }
+            repository.delete_discovered_capabilities_without_evidence()?;
 
             summary.sources_analyzed += 1;
             persist_analysis_state(
@@ -467,6 +473,10 @@ where
             let mut proposal = proposal;
             proposal.source_id = chunk.id.clone();
 
+            if !capability_proposal_has_substantive_support(&proposal, chunk) {
+                continue;
+            }
+
             if control.should_cancel() {
                 summary.cancelled = true;
                 control.report_progress(summary);
@@ -505,6 +515,117 @@ where
         evidence_count: evidence.len(),
         evidence,
     }))
+}
+
+fn capability_proposal_has_substantive_support(
+    proposal: &CapabilityProposal,
+    chunk: &DocumentChunkRecord,
+) -> bool {
+    let name = normalize_text(&proposal.name);
+    let description = normalize_text(&proposal.description);
+    let evidence = normalize_text(&proposal.evidence_summary);
+    let chunk_text = normalize_text(&chunk.text);
+
+    if name.is_empty() || description.is_empty() || evidence.is_empty() {
+        return false;
+    }
+
+    let proposal_tokens = token_set(&format!("{name} {description}"));
+    let evidence_tokens = token_set(&format!("{evidence} {chunk_text}"));
+
+    if proposal_tokens.is_empty() || evidence_tokens.len() < 4 {
+        return false;
+    }
+
+    let weak_label = name == description && proposal_tokens.len() <= 2;
+    let boilerplate_context = looks_like_documentation_chrome(&chunk_text);
+
+    if weak_label && (boilerplate_context || evidence_tokens.len() < 8) {
+        return false;
+    }
+
+    if boilerplate_context && !has_user_task_context(&chunk_text) {
+        return false;
+    }
+
+    proposal_tokens
+        .iter()
+        .any(|token| evidence_tokens.contains(token))
+        && (has_user_task_context(&chunk_text) || !weak_label)
+}
+
+fn looks_like_documentation_chrome(text: &str) -> bool {
+    let tokens = token_set(text);
+
+    if tokens.is_empty() {
+        return true;
+    }
+
+    let chrome_hits = [
+        "breadcrumb",
+        "contents",
+        "copyright",
+        "footer",
+        "header",
+        "index",
+        "licence",
+        "license",
+        "navigation",
+        "next",
+        "previous",
+        "release",
+        "sidebar",
+    ]
+    .iter()
+    .filter(|token| tokens.contains(**token))
+    .count();
+
+    chrome_hits >= 3 && tokens.len() <= 48
+}
+
+fn has_user_task_context(text: &str) -> bool {
+    let tokens = token_set(text);
+
+    if tokens.len() < 6 {
+        return false;
+    }
+
+    [
+        "access",
+        "add",
+        "backup",
+        "change",
+        "configure",
+        "convert",
+        "copy",
+        "create",
+        "delete",
+        "edit",
+        "enable",
+        "export",
+        "extract",
+        "filter",
+        "generate",
+        "manage",
+        "open",
+        "record",
+        "recognize",
+        "restore",
+        "save",
+        "search",
+        "select",
+        "split",
+        "створити",
+        "змінити",
+        "знайти",
+        "керувати",
+        "налаштувати",
+        "обрати",
+        "пошук",
+        "розпізнати",
+    ]
+    .iter()
+    .any(|token| tokens.contains(*token))
 }
 
 fn source_error_stops_current_drain(error: &super::error::CapabilityDiscoveryError) -> bool {
