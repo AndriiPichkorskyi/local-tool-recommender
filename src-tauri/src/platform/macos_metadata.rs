@@ -85,6 +85,25 @@ fn collect_info_plist_metadata(dictionary: &Dictionary, metadata: &mut Vec<Local
     collect_type_declarations(metadata, dictionary, "UTImportedTypeDeclarations");
     collect_url_schemes(metadata, dictionary);
     collect_services(metadata, dictionary);
+    collect_usage_description_metadata(metadata, dictionary);
+}
+
+/// Usage-description keys directly identify what device capabilities (or
+/// device-facing categories) an application declares it uses. This is free,
+/// structured signal already present in Info.plist — e.g. an app that
+/// declares `NSMicrophoneUsageDescription` is a strong deterministic
+/// indicator of microphone-related functionality, without requiring Local
+/// AI documentation analysis to infer it.
+fn collect_usage_description_metadata(
+    metadata: &mut Vec<LocalMetadataItem>,
+    dictionary: &Dictionary,
+) {
+    collect_string_metadata(metadata, dictionary, "NSMicrophoneUsageDescription");
+    collect_string_metadata(metadata, dictionary, "NSCameraUsageDescription");
+    collect_string_metadata(metadata, dictionary, "NSScreenCaptureUsageDescription");
+    collect_string_metadata(metadata, dictionary, "NSSpeechRecognitionUsageDescription");
+    collect_string_metadata(metadata, dictionary, "NSDocumentsFolderUsageDescription");
+    collect_string_metadata(metadata, dictionary, "LSApplicationCategoryType");
 }
 
 fn collect_string_metadata(
@@ -749,6 +768,71 @@ mod tests {
             .metadata
             .iter()
             .all(|metadata| metadata.source_type == "info_plist"));
+
+        remove_test_directory(&root);
+    }
+
+    #[test]
+    fn usage_description_and_category_metadata_is_collected() {
+        let root = unique_test_directory("usage-descriptions");
+        let app_path = root.join("VoiceMemos.app");
+
+        write_app_bundle(
+            &app_path,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Voice Memos</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Voice Memos uses the microphone to record audio.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Voice Memos uses the camera to attach photos.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Voice Memos uses screen recording to capture waveforms.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Voice Memos uses speech recognition to transcribe recordings.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Voice Memos uses the Documents folder to save recordings.</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.music</string>
+</dict>
+</plist>
+"#,
+        );
+
+        let evidence = MacOsApplicationEvidenceCollector.collect(&app_path);
+
+        assert_metadata(
+            &evidence,
+            "NSMicrophoneUsageDescription",
+            "Voice Memos uses the microphone to record audio.",
+        );
+        assert_metadata(
+            &evidence,
+            "NSCameraUsageDescription",
+            "Voice Memos uses the camera to attach photos.",
+        );
+        assert_metadata(
+            &evidence,
+            "NSScreenCaptureUsageDescription",
+            "Voice Memos uses screen recording to capture waveforms.",
+        );
+        assert_metadata(
+            &evidence,
+            "NSSpeechRecognitionUsageDescription",
+            "Voice Memos uses speech recognition to transcribe recordings.",
+        );
+        assert_metadata(
+            &evidence,
+            "NSDocumentsFolderUsageDescription",
+            "Voice Memos uses the Documents folder to save recordings.",
+        );
+        assert_metadata(
+            &evidence,
+            "LSApplicationCategoryType",
+            "public.app-category.music",
+        );
 
         remove_test_directory(&root);
     }

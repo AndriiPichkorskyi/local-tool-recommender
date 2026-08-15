@@ -8,8 +8,9 @@ use std::path::PathBuf;
 
 use crate::candidate_resolution;
 use crate::database::models::{
-    ApplicationMetadataRecord, CapabilityEvidenceRecord, CapabilityRecord,
-    DetectedApplicationRecord, DocumentationAnalysisRecord, DocumentationSourceRecord,
+    ApplicationMetadataRecord, CapabilityEmbeddingRecord, CapabilityEvidenceRecord,
+    CapabilityRecord, DetectedApplicationRecord, DocumentationAnalysisRecord,
+    DocumentationSourceRecord,
 };
 use crate::database::{seed_initial_data, DatabaseResult, Repository};
 use crate::keyword_intent_engine::{
@@ -624,6 +625,107 @@ fn capability_embeddings_are_cached() -> Result<(), Box<dyn Error + Send + Sync>
     assert_eq!(embedder.calls.get(), 1);
 
     Ok(())
+}
+
+#[test]
+fn dot_product_rejects_mismatched_vector_lengths() {
+    let error = dot_product(&[1.0, 0.0, 0.0], &[1.0, 0.0])
+        .expect_err("mismatched-length vectors must not be silently zipped");
+
+    assert!(matches!(
+        error,
+        CapabilityDiscoveryError::EmbeddingDimensionMismatch {
+            expected: 3,
+            actual: 2,
+        }
+    ));
+}
+
+#[test]
+fn dot_product_scores_matching_vector_lengths() {
+    let score =
+        dot_product(&[1.0, 0.0, 0.0, 0.0], &[1.0, 0.0, 0.0, 0.0]).expect("dimensions match");
+
+    assert_eq!(score, 1.0);
+}
+
+#[test]
+fn drop_embeddings_with_mismatched_dimension_keeps_only_matching_vectors() {
+    let embeddings = vec![
+        capability_embedding_fixture("a", vec![1.0, 0.0, 0.0, 0.0]),
+        capability_embedding_fixture("b", vec![1.0, 0.0]),
+        capability_embedding_fixture("c", vec![0.0, 1.0, 0.0, 0.0]),
+    ];
+
+    let kept = drop_embeddings_with_mismatched_dimension(embeddings, 4);
+    let kept_ids = kept
+        .iter()
+        .map(|embedding| embedding.capability_id.as_str())
+        .collect::<Vec<_>>();
+
+    assert_eq!(kept_ids, vec!["a", "c"]);
+}
+
+#[test]
+fn stale_dimension_embedding_is_excluded_instead_of_corrupting_scores(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = seeded_repository()?;
+    let capabilities = repository.list_capabilities()?;
+    let embedder = CountingEmbeddingProvider::default();
+
+    // Populate real (4-dim, per `fixture_embedding`) embeddings for every
+    // seeded capability, then corrupt one row's vector in place (keeping its
+    // real `source_text_hash` so the cache-freshness check in
+    // `ensure_capability_embeddings` does not just rewrite it), as if it had
+    // been written by a provider with a different output dimension (e.g.
+    // after a model swap that reused the same `embedding_model`/
+    // `model_version` identifiers).
+    ensure_capability_embeddings(&repository, &capabilities, &embedder)?;
+    let cached = repository
+        .get_capability_embedding(
+            "image.ocr",
+            CAPABILITY_EMBEDDING_MODEL_ID,
+            CAPABILITY_EMBEDDING_MODEL_ID,
+        )?
+        .expect("image.ocr embedding was just written");
+    repository.upsert_capability_embedding(&CapabilityEmbeddingRecord {
+        embedding: vec![1.0, 0.0],
+        ..cached
+    })?;
+
+    let matches = semantic_retrieve(
+        &repository,
+        &normalize_query("extract text from image"),
+        &capabilities,
+        &embedder,
+    )?;
+
+    assert!(
+        !matches
+            .iter()
+            .any(|candidate| candidate.capability_id == "image.ocr"),
+        "a capability with a dimension-mismatched stored embedding must not be scored"
+    );
+    assert!(
+        !matches.is_empty(),
+        "unrelated capabilities with valid embeddings must still be retrievable"
+    );
+
+    Ok(())
+}
+
+fn capability_embedding_fixture(
+    capability_id: &str,
+    embedding: Vec<f32>,
+) -> CapabilityEmbeddingRecord {
+    CapabilityEmbeddingRecord {
+        capability_id: capability_id.to_string(),
+        embedding_model: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+        model_version: CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+        embedding,
+        source_text_hash: "fixture-hash".to_string(),
+        updated_at: "2026-01-01 00:00:00".to_string(),
+    }
 }
 
 #[test]

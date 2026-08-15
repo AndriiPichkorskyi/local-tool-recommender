@@ -35,6 +35,8 @@ pub(crate) use constants::{
 };
 #[cfg(test)]
 pub(crate) use embeddings::ensure_capability_embeddings;
+#[cfg(test)]
+pub(crate) use embeddings::{dot_product, drop_embeddings_with_mismatched_dimension};
 pub use error::CapabilityDiscoveryError;
 pub(crate) use error::CapabilityDiscoveryResult;
 pub(crate) use semantic_retrieval::classify_intent_with_semantic_retrieval_outcome;

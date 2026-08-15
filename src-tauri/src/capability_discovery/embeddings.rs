@@ -119,9 +119,41 @@ pub(super) fn normalize_vector(vector: Vec<f32>) -> Vec<f32> {
         .collect()
 }
 
-pub(super) fn dot_product(left: &[f32], right: &[f32]) -> f64 {
-    left.iter()
+/// Computes a dot product, rejecting mismatched-length vectors instead of
+/// silently zipping to the shorter length. A silent truncation would still
+/// produce a plausible-looking score, masking cases where the embedding
+/// model (and therefore its output dimension) changed underneath stale
+/// persisted vectors.
+pub(crate) fn dot_product(left: &[f32], right: &[f32]) -> CapabilityDiscoveryResult<f64> {
+    if left.len() != right.len() {
+        return Err(CapabilityDiscoveryError::EmbeddingDimensionMismatch {
+            expected: left.len(),
+            actual: right.len(),
+        });
+    }
+
+    Ok(left
+        .iter()
         .zip(right.iter())
         .map(|(left, right)| f64::from(*left) * f64::from(*right))
-        .sum()
+        .sum())
+}
+
+/// Drops any loaded embedding whose stored vector length does not match
+/// `expected_dimension` (the dimension of the vector it will be compared
+/// against). Persisted embeddings are keyed by `embedding_model` and
+/// `model_version` strings, which is not a hard structural guarantee that
+/// their vectors share the query's dimension — e.g. after an embedding
+/// provider change that reuses the same model identifier. Filtering here,
+/// before any `dot_product` call, keeps a handful of stale/corrupt rows
+/// from being silently scored instead of surfacing (or crashing on) the
+/// mismatch.
+pub(crate) fn drop_embeddings_with_mismatched_dimension(
+    embeddings: Vec<CapabilityEmbeddingRecord>,
+    expected_dimension: usize,
+) -> Vec<CapabilityEmbeddingRecord> {
+    embeddings
+        .into_iter()
+        .filter(|embedding| embedding.embedding.len() == expected_dimension)
+        .collect()
 }

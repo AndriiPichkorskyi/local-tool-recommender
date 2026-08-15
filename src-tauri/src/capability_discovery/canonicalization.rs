@@ -8,7 +8,8 @@ use super::constants::{
     DISCOVERED_CAPABILITY_ORIGIN,
 };
 use super::embeddings::{
-    capability_semantic_text, dot_product, ensure_capability_embeddings, normalize_vector,
+    capability_semantic_text, dot_product, drop_embeddings_with_mismatched_dimension,
+    ensure_capability_embeddings, normalize_vector,
 };
 use super::error::{CapabilityDiscoveryError, CapabilityDiscoveryResult};
 use super::types::{CapabilityEmbeddingProvider, CapabilityEmbeddingRequest, CapabilityProposal};
@@ -102,6 +103,8 @@ where
         CAPABILITY_EMBEDDING_MODEL_ID,
         CAPABILITY_EMBEDDING_MODEL_ID,
     )?;
+    let existing_embeddings =
+        drop_embeddings_with_mismatched_dimension(existing_embeddings, proposal_embedding.len());
     let capabilities_by_id = capabilities
         .iter()
         .map(|capability| (capability.id.as_str(), capability))
@@ -111,10 +114,8 @@ where
         .into_iter()
         .filter_map(|embedding| {
             let capability = capabilities_by_id.get(embedding.capability_id.as_str())?;
-            Some((
-                dot_product(&proposal_embedding, &embedding.embedding),
-                (*capability).clone(),
-            ))
+            let score = dot_product(&proposal_embedding, &embedding.embedding).ok()?;
+            Some((score, (*capability).clone()))
         })
         .max_by(|left, right| left.0.partial_cmp(&right.0).unwrap_or(Ordering::Equal));
 

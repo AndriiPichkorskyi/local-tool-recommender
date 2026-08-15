@@ -11,7 +11,10 @@ use super::constants::{
     SEMANTIC_INTENT_METHOD, SEMANTIC_MIN_SCORE, SEMANTIC_SHORTLIST_RESOLVER_METHOD,
     SEMANTIC_SHORT_QUERY_SCORE_PENALTY, SEMANTIC_SHORT_QUERY_TOKEN_THRESHOLD, SEMANTIC_TOP_K,
 };
-use super::embeddings::{dot_product, ensure_capability_embeddings, normalize_vector};
+use super::embeddings::{
+    dot_product, drop_embeddings_with_mismatched_dimension, ensure_capability_embeddings,
+    normalize_vector,
+};
 use super::error::{CapabilityDiscoveryError, CapabilityDiscoveryResult};
 use super::types::{
     CapabilityEmbeddingProvider, CapabilityEmbeddingRequest, SemanticCapabilityMatch,
@@ -342,15 +345,18 @@ where
         .map(|capability| (capability.id.as_str(), capability))
         .collect::<BTreeMap<_, _>>();
     let query_vector = normalize_vector(query_vector);
+    let capability_embeddings =
+        drop_embeddings_with_mismatched_dimension(capability_embeddings, query_vector.len());
     let mut matches = capability_embeddings
         .into_iter()
         .filter_map(|embedding| {
             let capability = capabilities_by_id.get(embedding.capability_id.as_str())?;
+            let score = dot_product(&query_vector, &embedding.embedding).ok()?;
             Some(SemanticCapabilityMatch {
                 capability_id: capability.id.clone(),
                 name: capability.name.clone(),
                 description: capability.description.clone(),
-                score: round_score(dot_product(&query_vector, &embedding.embedding)),
+                score: round_score(score),
             })
         })
         .collect::<Vec<_>>();
