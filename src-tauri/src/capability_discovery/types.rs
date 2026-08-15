@@ -93,10 +93,36 @@ pub(crate) struct TracedSemanticIntentClassification {
     pub provider_error: Option<String>,
 }
 
+/// Why semantic retrieval did not accept a capability match. Lets the
+/// pipeline (and, through it, the UI) distinguish "nothing scored high
+/// enough" from "something scored high enough but was rejected" instead of
+/// collapsing both into a single opaque Unknown state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SemanticRejectionReason {
+    /// The best candidate (after any quality filtering) still scored below
+    /// the acceptance threshold for this query.
+    BelowMinScore,
+    /// A candidate scored high enough to be considered, but was discarded:
+    /// either by the capability-data-quality filter for short queries, or
+    /// by the local-AI shortlist resolver explicitly declining every
+    /// candidate.
+    GateRejected,
+}
+
+impl SemanticRejectionReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::BelowMinScore => "below_min_score",
+            Self::GateRejected => "gate_rejected",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SemanticIntentClassificationOutcome {
     pub intent: IntentClassification,
     pub semantic_unavailable: bool,
+    pub rejection_reason: Option<SemanticRejectionReason>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]

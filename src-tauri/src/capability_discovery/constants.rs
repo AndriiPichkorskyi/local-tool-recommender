@@ -24,6 +24,12 @@ pub(super) const SEMANTIC_TOP_K: usize = 5;
 pub(super) const SEMANTIC_MIN_SCORE: f64 = 0.46;
 pub(super) const SEMANTIC_FAST_PATH_SCORE: f64 = 0.68;
 pub(super) const SEMANTIC_CLEAR_MARGIN: f64 = 0.08;
+/// Queries at or below this many meaningful tokens are short/ambiguous and
+/// require a higher acceptance score than longer, more specific queries.
+pub(super) const SEMANTIC_SHORT_QUERY_TOKEN_THRESHOLD: usize = 2;
+/// Soft score penalty applied to the acceptance threshold for short queries,
+/// replacing the previous hard specificity gate.
+pub(super) const SEMANTIC_SHORT_QUERY_SCORE_PENALTY: f64 = 0.05;
 pub(super) const CANONICAL_TOKEN_REUSE_SCORE: f64 = 0.72;
 pub(super) const CANONICAL_SEMANTIC_REUSE_SCORE: f64 = 0.82;
 pub(super) const LOCAL_AI_DOCUMENTATION_CONFIDENCE: f64 = 0.72;

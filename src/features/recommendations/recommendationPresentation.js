@@ -195,6 +195,45 @@ export function errorStatePresentation(message) {
   };
 }
 
+/** @type {Record<string, { en: string; uk: string }>} */
+const REJECTION_REASON_LABELS = {
+  gate_rejected: {
+    en: "Rejected: a candidate scored high enough but was discarded by a quality/shortlist check",
+    uk: "Відхилено: кандидат мав достатню оцінку, але не пройшов перевірку якості/шортліста",
+  },
+  below_min_score: {
+    en: "Rejected: no candidate reached the semantic match threshold",
+    uk: "Відхилено: жоден кандидат не досяг порогу семантичного збігу",
+  },
+  no_candidates: {
+    en: "Rejected: no locally available tool has confirmed evidence for this capability",
+    uk: "Відхилено: жоден локальний інструмент не має підтверджених доказів для цієї можливості",
+  },
+  semantic_unavailable: {
+    en: "Rejected: semantic matching infrastructure is unavailable",
+    uk: "Відхилено: інфраструктура семантичного пошуку недоступна",
+  },
+};
+
+/**
+ * @param {string | null | undefined} rejectionReason
+ * @param {QueryLanguage} language
+ */
+export function rejectionReasonMeta(rejectionReason, language) {
+  if (!rejectionReason) {
+    return null;
+  }
+
+  const label = REJECTION_REASON_LABELS[rejectionReason];
+  const isUkrainian = language === "uk";
+
+  if (!label) {
+    return `${isUkrainian ? "Причина відмови" : "Rejection reason"}: ${rejectionReason}`;
+  }
+
+  return isUkrainian ? label.uk : label.en;
+}
+
 /**
  * @param {RecommendationPipelineResult} result
  */
@@ -205,6 +244,7 @@ export function unknownIntentPresentation(result) {
     description: isUkrainian
       ? `Спробуйте описати підтримувану локальну задачу конкретніше. Запит: "${result.originalQuery}".`
       : `Try describing a supported local task more specifically. Query: "${result.originalQuery}".`,
+    meta: rejectionReasonMeta(result.rejectionReason, result.language),
     title: isUkrainian
       ? "Не вдалося визначити підтримувану локальну задачу"
       : "Supported local task not recognized",
@@ -243,6 +283,7 @@ export function semanticUnavailablePresentation(result) {
     description: isUkrainian
       ? `Базові задачі з ключовими словами усе ще працюють. Семантичний пошук зараз недоступний; запустіть або налаштуйте Local AI нижче, щоб перевірити ширші запити. Запит: "${result.originalQuery}".`
       : `Keyword-supported tasks still work. Semantic matching is unavailable right now; start or set up Local AI below to check broader requests. Query: "${result.originalQuery}".`,
+    meta: rejectionReasonMeta(result.rejectionReason, result.language),
     title: isUkrainian ? "Семантичний пошук недоступний" : "Semantic matching unavailable",
   };
 }

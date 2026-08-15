@@ -140,6 +140,20 @@ test("unknown intent presentation does not imply a missing application", () => {
   assert.equal(presentation.description.includes("install"), false);
 });
 
+test("unknown intent presentation surfaces which stage rejected the query", () => {
+  const belowMinScore = unknownIntentPresentation(
+    pipelineResult("unknownIntent", null, [], null, "below_min_score"),
+  );
+  const gateRejected = unknownIntentPresentation(
+    pipelineResult("unknownIntent", null, [], null, "gate_rejected"),
+  );
+  const noReason = unknownIntentPresentation(pipelineResult("unknownIntent", null, []));
+
+  assert.equal(belowMinScore.meta.includes("threshold"), true);
+  assert.equal(gateRejected.meta.includes("quality/shortlist"), true);
+  assert.equal(noReason.meta, null);
+});
+
 test("no-candidates presentation preserves capability meaning", () => {
   const presentation = noCandidatesPresentation(
     pipelineResult("noCandidates", "image.ocr", [], capability("image.ocr", "Image OCR")),
@@ -236,7 +250,13 @@ function recommendation(id, name, capabilityId, reasonTexts = ["Backend reason"]
   };
 }
 
-function pipelineResult(status, capabilityId, recommendations, capabilityRecord = null) {
+function pipelineResult(
+  status,
+  capabilityId,
+  recommendations,
+  capabilityRecord = null,
+  rejectionReason = null,
+) {
   return {
     candidateCount: recommendations.length,
     capability: capabilityRecord,
@@ -252,6 +272,7 @@ function pipelineResult(status, capabilityId, recommendations, capabilityRecord 
     normalizedQuery: "fixture query",
     originalQuery: "fixture query",
     recommendations,
+    rejectionReason,
     status,
     tokens: ["fixture", "query"],
   };

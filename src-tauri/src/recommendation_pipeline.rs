@@ -8,7 +8,8 @@ use serde::Serialize;
 
 use crate::candidate_resolution::{self, CandidateResolutionError};
 use crate::capability_discovery::{
-    self, CapabilityEmbeddingProvider, SemanticShortlistResolverProvider, SEEDED_CAPABILITY_ORIGIN,
+    self, CapabilityEmbeddingProvider, SemanticRejectionReason, SemanticShortlistResolverProvider,
+    SEEDED_CAPABILITY_ORIGIN,
 };
 use crate::database::models::{CapabilityExampleRecord, CapabilityRecord};
 use crate::database::Repository;
@@ -35,6 +36,10 @@ pub struct RecommendationPipelineResult {
     pub status: RecommendationPipelineStatus,
     pub candidate_count: usize,
     pub recommendations: Vec<ExplainedRecommendation>,
+    /// Which stage rejected the query, when `status` is not `Recommendations`.
+    /// One of `gate_rejected`, `below_min_score`, `no_candidates`,
+    /// `semantic_unavailable`, or `None` when the query matched.
+    pub rejection_reason: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -119,6 +124,24 @@ where
     let intent = resolved_intent.intent;
 
     if intent.status == IntentClassificationStatus::Unknown {
+        let (status, rejection_reason) = if resolved_intent.semantic_unavailable {
+            (
+                RecommendationPipelineStatus::SemanticUnavailable,
+                Some(SEMANTIC_UNAVAILABLE_REJECTION_REASON.to_string()),
+            )
+        } else {
+            (
+                RecommendationPipelineStatus::UnknownIntent,
+                Some(
+                    resolved_intent
+                        .rejection_reason
+                        .map(SemanticRejectionReason::as_str)
+                        .unwrap_or(BELOW_MIN_SCORE_REJECTION_REASON)
+                        .to_string(),
+                ),
+            )
+        };
+
         return Ok(RecommendationPipelineResult {
             original_query: normalized_query.original,
             normalized_query: normalized_query.normalized,
@@ -126,13 +149,10 @@ where
             tokens: normalized_query.tokens,
             intent,
             capability: None,
-            status: if resolved_intent.semantic_unavailable {
-                RecommendationPipelineStatus::SemanticUnavailable
-            } else {
-                RecommendationPipelineStatus::UnknownIntent
-            },
+            status,
             candidate_count: 0,
             recommendations: Vec::new(),
+            rejection_reason,
         });
     }
 
@@ -155,6 +175,7 @@ where
             status: RecommendationPipelineStatus::NoCandidates,
             candidate_count,
             recommendations: Vec::new(),
+            rejection_reason: Some(NO_CANDIDATES_REJECTION_REASON.to_string()),
         });
     }
 
@@ -163,10 +184,13 @@ where
         ranked_recommendations,
         normalized_query.language,
     );
-    let status = if recommendations.is_empty() {
-        RecommendationPipelineStatus::NoCandidates
+    let (status, rejection_reason) = if recommendations.is_empty() {
+        (
+            RecommendationPipelineStatus::NoCandidates,
+            Some(NO_CANDIDATES_REJECTION_REASON.to_string()),
+        )
     } else {
-        RecommendationPipelineStatus::Recommendations
+        (RecommendationPipelineStatus::Recommendations, None)
     };
 
     Ok(RecommendationPipelineResult {
@@ -179,13 +203,19 @@ where
         status,
         candidate_count,
         recommendations,
+        rejection_reason,
     })
 }
+
+const NO_CANDIDATES_REJECTION_REASON: &str = "no_candidates";
+const SEMANTIC_UNAVAILABLE_REJECTION_REASON: &str = "semantic_unavailable";
+const BELOW_MIN_SCORE_REJECTION_REASON: &str = "below_min_score";
 
 #[derive(Clone, Debug, PartialEq)]
 struct ResolvedIntent {
     intent: IntentClassification,
     semantic_unavailable: bool,
+    rejection_reason: Option<SemanticRejectionReason>,
 }
 
 struct SeededKeywordIntentEngine {
@@ -235,6 +265,7 @@ where
         return ResolvedIntent {
             intent: keyword_fast_path_intent(keyword_intent),
             semantic_unavailable: false,
+            rejection_reason: None,
         };
     }
 
@@ -250,6 +281,7 @@ where
     ResolvedIntent {
         intent: outcome.intent,
         semantic_unavailable: outcome.semantic_unavailable,
+        rejection_reason: outcome.rejection_reason,
     }
 }
 
@@ -524,6 +556,7 @@ mod tests {
         assert_eq!(result.capability, None);
         assert_eq!(result.candidate_count, 0);
         assert!(result.recommendations.is_empty());
+        assert_eq!(result.rejection_reason.as_deref(), Some("below_min_score"));
 
         Ok(())
     }
@@ -550,6 +583,7 @@ mod tests {
         assert_eq!(result.capability, None);
         assert_eq!(result.candidate_count, 0);
         assert!(result.recommendations.is_empty());
+        assert_eq!(result.rejection_reason.as_deref(), Some("below_min_score"));
 
         Ok(())
     }
@@ -575,6 +609,7 @@ mod tests {
         );
         assert_eq!(result.candidate_count, 0);
         assert!(result.recommendations.is_empty());
+        assert_eq!(result.rejection_reason.as_deref(), Some("no_candidates"));
 
         Ok(())
     }
@@ -1173,6 +1208,26 @@ mod tests {
     }
 
     #[test]
+    fn shortlist_resolver_declining_every_candidate_is_gate_rejected() -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        let provider = AmbiguousPdfSemanticProvider::returning(None);
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "pdf pages",
+            &provider,
+        )?;
+
+        assert_eq!(result.status, RecommendationPipelineStatus::UnknownIntent);
+        assert_eq!(result.intent.capability_id, None);
+        assert_eq!(provider.resolver_calls.get(), 1);
+        assert_eq!(result.rejection_reason.as_deref(), Some("gate_rejected"));
+
+        Ok(())
+    }
+
+    #[test]
     fn low_relevance_semantic_fallback_returns_unknown_intent() -> DatabaseResult<()> {
         let repository = seeded_repository()?;
         let provider = LowRelevanceSemanticProvider::default();
@@ -1236,6 +1291,10 @@ mod tests {
         assert_eq!(result.capability, None);
         assert_eq!(result.candidate_count, 0);
         assert!(result.recommendations.is_empty());
+        assert_eq!(
+            result.rejection_reason.as_deref(),
+            Some("semantic_unavailable")
+        );
 
         Ok(())
     }
@@ -1877,7 +1936,14 @@ mod tests {
             || normalized == "app"
             || normalized == "database"
         {
-            return vec![1.0, 0.0, 0.0, 0.0, 0.0];
+            // A meaningless/vague query carries no real semantic signal, so
+            // give it a zero vector: `dot_product` then scores it 0 against
+            // every capability, regardless of which one-hot bucket that
+            // capability happens to land in. (Any nonzero one-hot position
+            // here would risk an accidental collision with one of
+            // `fixture_embedding`'s unrelated one-hot buckets once
+            // `dot_product` zips vectors of different lengths together.)
+            return vec![0.0, 0.0, 0.0, 0.0, 0.0];
         }
 
         fixture_embedding(text)

@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 type EmptyStateProps = {
   action?: ReactNode;
   description?: string;
+  meta?: string | null;
   title?: string;
 };
 
@@ -16,6 +17,7 @@ type EmptyStateProps = {
 export default function EmptyState({
   action,
   description = "Try another task.",
+  meta,
   title = "No recommendations yet",
 }: EmptyStateProps) {
   return (
@@ -26,6 +28,7 @@ export default function EmptyState({
       <div>
         <h2>{title}</h2>
         <p>{description}</p>
+        {meta ? <p className="recommendation-result__meta">{meta}</p> : null}
         {action ? <div className="state-panel__action">{action}</div> : null}
       </div>
     </section>

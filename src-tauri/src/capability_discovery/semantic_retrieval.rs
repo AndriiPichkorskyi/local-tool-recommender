@@ -8,14 +8,15 @@ use std::time::Instant;
 use super::constants::{
     CAPABILITY_EMBEDDING_MODEL_ID, CAPABILITY_EXTRACTION_MODEL_ID, DISCOVERED_CAPABILITY_ORIGIN,
     SEEDED_CAPABILITY_ORIGIN, SEMANTIC_CLEAR_MARGIN, SEMANTIC_FAST_PATH_SCORE,
-    SEMANTIC_INTENT_METHOD, SEMANTIC_MIN_SCORE, SEMANTIC_SHORTLIST_RESOLVER_METHOD, SEMANTIC_TOP_K,
+    SEMANTIC_INTENT_METHOD, SEMANTIC_MIN_SCORE, SEMANTIC_SHORTLIST_RESOLVER_METHOD,
+    SEMANTIC_SHORT_QUERY_SCORE_PENALTY, SEMANTIC_SHORT_QUERY_TOKEN_THRESHOLD, SEMANTIC_TOP_K,
 };
 use super::embeddings::{dot_product, ensure_capability_embeddings, normalize_vector};
 use super::error::{CapabilityDiscoveryError, CapabilityDiscoveryResult};
 use super::types::{
     CapabilityEmbeddingProvider, CapabilityEmbeddingRequest, SemanticCapabilityMatch,
-    SemanticIntentClassificationOutcome, SemanticShortlistResolverProvider,
-    SemanticShortlistResolverRequest,
+    SemanticIntentClassificationOutcome, SemanticRejectionReason,
+    SemanticShortlistResolverProvider, SemanticShortlistResolverRequest,
 };
 #[cfg(test)]
 use super::types::{SemanticIntentThresholds, TracedSemanticIntentClassification};
@@ -65,19 +66,33 @@ where
     R: SemanticShortlistResolverProvider,
 {
     let semantic = semantic_retrieve(repository, query, capabilities, embedder);
-    let matches = match semantic {
+    let raw_matches = match semantic {
         Ok(matches) => matches,
         Err(error) => {
             return semantic_unavailable_outcome(keyword_engine, query, error);
         }
     };
 
+    let acceptance_min_score = semantic_acceptance_min_score(query);
+    let raw_top_was_viable = raw_matches
+        .first()
+        .is_some_and(|top| top.score >= acceptance_min_score);
+    let matches = discard_low_quality_matches_for_short_query(query, raw_matches);
+
     let Some(top) = matches.first() else {
-        return semantic_available_outcome(unknown_semantic_intent());
+        let reason = if raw_top_was_viable {
+            SemanticRejectionReason::GateRejected
+        } else {
+            SemanticRejectionReason::BelowMinScore
+        };
+        return semantic_rejected_outcome(unknown_semantic_intent(), reason);
     };
 
-    if top.score < SEMANTIC_MIN_SCORE {
-        return semantic_available_outcome(unknown_semantic_intent_with_matches(matches));
+    if top.score < acceptance_min_score {
+        return semantic_rejected_outcome(
+            unknown_semantic_intent_with_matches(matches),
+            SemanticRejectionReason::BelowMinScore,
+        );
     }
 
     let second_score = matches
@@ -86,23 +101,22 @@ where
         .unwrap_or(0.0);
     let clear_margin = top.score - second_score >= SEMANTIC_CLEAR_MARGIN;
 
-    if !query_is_specific_enough_for_semantic_acceptance(query, top, clear_margin) {
-        return semantic_available_outcome(unknown_semantic_intent_with_matches(matches));
-    }
-
     if top.score >= SEMANTIC_FAST_PATH_SCORE && clear_margin {
         return semantic_available_outcome(matched_semantic_intent(top.clone(), matches));
     }
 
     let candidates = matches
         .iter()
-        .filter(|candidate| candidate.score >= SEMANTIC_MIN_SCORE)
+        .filter(|candidate| candidate.score >= acceptance_min_score)
         .take(SEMANTIC_TOP_K)
         .cloned()
         .collect::<Vec<_>>();
 
     if candidates.is_empty() {
-        return semantic_available_outcome(unknown_semantic_intent());
+        return semantic_rejected_outcome(
+            unknown_semantic_intent(),
+            SemanticRejectionReason::BelowMinScore,
+        );
     }
 
     match resolver.resolve_semantic_shortlist(SemanticShortlistResolverRequest {
@@ -112,14 +126,20 @@ where
     }) {
         Ok(response) => {
             let Some(capability_id) = response.capability_id else {
-                return semantic_available_outcome(unknown_shortlist_intent(candidates));
+                return semantic_rejected_outcome(
+                    unknown_shortlist_intent(candidates),
+                    SemanticRejectionReason::GateRejected,
+                );
             };
             let Some(selected) = candidates
                 .iter()
                 .find(|candidate| candidate.capability_id == capability_id)
                 .cloned()
             else {
-                return semantic_available_outcome(unknown_shortlist_intent(candidates));
+                return semantic_rejected_outcome(
+                    unknown_shortlist_intent(candidates),
+                    SemanticRejectionReason::GateRejected,
+                );
             };
 
             semantic_available_outcome(matched_shortlist_intent(selected, candidates))
@@ -168,6 +188,7 @@ where
             };
         }
     };
+    let matches = discard_low_quality_matches_for_short_query(query, matches);
 
     let Some(top) = matches.first() else {
         return TracedSemanticIntentClassification {
@@ -181,7 +202,8 @@ where
         };
     };
 
-    if top.score < SEMANTIC_MIN_SCORE {
+    let acceptance_min_score = semantic_acceptance_min_score(query);
+    if top.score < acceptance_min_score {
         return TracedSemanticIntentClassification {
             intent: unknown_semantic_intent_with_matches(matches),
             semantic_retrieval_elapsed_ms,
@@ -199,18 +221,6 @@ where
         .unwrap_or(0.0);
     let clear_margin = top.score - second_score >= SEMANTIC_CLEAR_MARGIN;
 
-    if !query_is_specific_enough_for_semantic_acceptance(query, top, clear_margin) {
-        return TracedSemanticIntentClassification {
-            intent: unknown_semantic_intent_with_matches(matches),
-            semantic_retrieval_elapsed_ms,
-            qwen_resolver_elapsed_ms: None,
-            resolver_attempted: false,
-            resolver_candidate_count: 0,
-            keyword_fallback_used: false,
-            provider_error: None,
-        };
-    }
-
     if top.score >= SEMANTIC_FAST_PATH_SCORE && clear_margin {
         return TracedSemanticIntentClassification {
             intent: matched_semantic_intent(top.clone(), matches),
@@ -225,7 +235,7 @@ where
 
     let candidates = matches
         .iter()
-        .filter(|candidate| candidate.score >= SEMANTIC_MIN_SCORE)
+        .filter(|candidate| candidate.score >= acceptance_min_score)
         .take(SEMANTIC_TOP_K)
         .cloned()
         .collect::<Vec<_>>();
@@ -378,38 +388,39 @@ fn searchable_capabilities(
     Ok(searchable)
 }
 
-fn query_is_specific_enough_for_semantic_acceptance(
-    query: &NormalizedQuery,
-    top: &SemanticCapabilityMatch,
-    _clear_margin: bool,
-) -> bool {
-    let query_tokens = meaningful_query_tokens(&query.tokens);
-
-    if query_tokens.len() >= 3 {
-        return true;
+/// Short/ambiguous queries require a higher acceptance score than longer,
+/// more specific queries. This replaces the previous hard rejection gate
+/// (a hardcoded action-word list plus a query-token-count cutoff) with a
+/// soft score penalty so that a strong semantic match is never rejected
+/// outright merely for being short.
+fn semantic_acceptance_min_score(query: &NormalizedQuery) -> f64 {
+    if is_short_query(query) {
+        SEMANTIC_MIN_SCORE + SEMANTIC_SHORT_QUERY_SCORE_PENALTY
+    } else {
+        SEMANTIC_MIN_SCORE
     }
-
-    let capability_is_substantive = capability_match_is_substantive(top);
-    let strong_score = top.score >= SEMANTIC_FAST_PATH_SCORE;
-    if query_tokens.len() == 2 {
-        return strong_score
-            && capability_is_substantive
-            && (query_tokens.iter().any(|token| token_is_action_like(token))
-                || query_tokens_are_covered_by_capability(&query_tokens, top));
-    }
-
-    let Some(token) = query_tokens.first() else {
-        return false;
-    };
-
-    strong_score && capability_is_substantive && token_is_action_like(token)
 }
 
-fn meaningful_query_tokens(tokens: &[String]) -> Vec<String> {
-    tokens
-        .iter()
-        .map(|token| normalized_token(token))
-        .filter(|token| token.chars().count() > 1)
+fn is_short_query(query: &NormalizedQuery) -> bool {
+    meaningful_query_tokens(&query.tokens).len() <= SEMANTIC_SHORT_QUERY_TOKEN_THRESHOLD
+}
+
+/// For short/ambiguous queries only, drop matches against capabilities whose
+/// name and description are the same short placeholder-quality text. This is
+/// a capability-data-quality signal, independent of query wording, and
+/// (unlike the removed action-word list) requires no language-specific
+/// vocabulary.
+fn discard_low_quality_matches_for_short_query(
+    query: &NormalizedQuery,
+    matches: Vec<SemanticCapabilityMatch>,
+) -> Vec<SemanticCapabilityMatch> {
+    if !is_short_query(query) {
+        return matches;
+    }
+
+    matches
+        .into_iter()
+        .filter(capability_match_is_substantive)
         .collect()
 }
 
@@ -421,52 +432,20 @@ fn capability_match_is_substantive(candidate: &SemanticCapabilityMatch) -> bool 
     !(name == description && tokens.len() <= 2) && tokens.len() >= 3
 }
 
-fn query_tokens_are_covered_by_capability(
-    query_tokens: &[String],
-    candidate: &SemanticCapabilityMatch,
-) -> bool {
-    let capability_tokens =
-        token_set_from_text(&format!("{} {}", candidate.name, candidate.description));
-
-    query_tokens.iter().all(|token| {
-        capability_tokens
-            .iter()
-            .any(|capability_token| tokens_are_compatible(token, capability_token))
-    })
+fn token_set_from_text(value: &str) -> BTreeSet<String> {
+    normalized_text(value)
+        .split_whitespace()
+        .filter(|token| token.chars().count() > 2)
+        .map(str::to_string)
+        .collect()
 }
 
-fn token_is_action_like(token: &str) -> bool {
-    let token = normalized_token(token);
-
-    [
-        "archive",
-        "backup",
-        "capture",
-        "compress",
-        "convert",
-        "copy",
-        "create",
-        "export",
-        "extract",
-        "find",
-        "merge",
-        "ocr",
-        "record",
-        "rename",
-        "resize",
-        "restore",
-        "search",
-        "split",
-        "translate",
-        "zip",
-        "архів",
-        "запис",
-        "знайти",
-        "пошук",
-        "стиснути",
-    ]
-    .iter()
-    .any(|action| tokens_are_compatible(&token, action))
+fn meaningful_query_tokens(tokens: &[String]) -> Vec<String> {
+    tokens
+        .iter()
+        .map(|token| normalized_token(token))
+        .filter(|token| token.chars().count() > 1)
+        .collect()
 }
 
 fn normalized_text(value: &str) -> String {
@@ -490,23 +469,6 @@ fn normalized_token(value: &str) -> String {
     normalized_text(value)
 }
 
-fn token_set_from_text(value: &str) -> BTreeSet<String> {
-    normalized_text(value)
-        .split_whitespace()
-        .filter(|token| token.chars().count() > 2)
-        .map(str::to_string)
-        .collect()
-}
-
-fn tokens_are_compatible(left: &str, right: &str) -> bool {
-    let left = left.trim_end_matches('s');
-    let right = right.trim_end_matches('s');
-
-    left == right
-        || (left.chars().count() >= 4 && right.starts_with(left))
-        || (right.chars().count() >= 4 && left.starts_with(right))
-}
-
 fn keyword_fallback_intent(
     keyword_engine: &KeywordIntentEngine,
     query: &NormalizedQuery,
@@ -520,6 +482,18 @@ fn semantic_available_outcome(intent: IntentClassification) -> SemanticIntentCla
     SemanticIntentClassificationOutcome {
         intent,
         semantic_unavailable: false,
+        rejection_reason: None,
+    }
+}
+
+fn semantic_rejected_outcome(
+    intent: IntentClassification,
+    reason: SemanticRejectionReason,
+) -> SemanticIntentClassificationOutcome {
+    SemanticIntentClassificationOutcome {
+        intent,
+        semantic_unavailable: false,
+        rejection_reason: Some(reason),
     }
 }
 
@@ -531,6 +505,7 @@ fn semantic_unavailable_outcome(
     SemanticIntentClassificationOutcome {
         intent: keyword_fallback_intent(keyword_engine, query),
         semantic_unavailable: true,
+        rejection_reason: None,
     }
 }
 

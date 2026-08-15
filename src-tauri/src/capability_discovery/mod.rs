@@ -44,6 +44,7 @@ pub(crate) use semantic_retrieval::{
     semantic_intent_thresholds, semantic_retrieve,
 };
 pub(crate) use types::CapabilityAnalysisControl;
+pub(crate) use types::SemanticRejectionReason;
 pub use types::{
     CapabilityAnalysisSummary, CapabilityEmbeddingProvider, CapabilityExtractionProvider,
     SemanticShortlistResolverProvider,

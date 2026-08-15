@@ -321,6 +321,7 @@ export type RecommendationPipelineResult = {
   normalizedQuery: string;
   originalQuery: string;
   recommendations: ExplainedRecommendation[];
+  rejectionReason: string | null;
   status: RecommendationPipelineStatus;
   tokens: string[];
 };

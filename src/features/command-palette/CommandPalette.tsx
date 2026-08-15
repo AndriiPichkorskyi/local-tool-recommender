@@ -195,7 +195,13 @@ export default function CommandPalette() {
 function UnknownIntentState({ result }: { result: RecommendationPipelineResult }) {
   const presentation = unknownIntentPresentation(result);
 
-  return <EmptyState description={presentation.description} title={presentation.title} />;
+  return (
+    <EmptyState
+      description={presentation.description}
+      meta={presentation.meta}
+      title={presentation.title}
+    />
+  );
 }
 
 function NoCandidatesState({ result }: { result: RecommendationPipelineResult }) {
@@ -220,5 +226,11 @@ function NoCandidatesState({ result }: { result: RecommendationPipelineResult })
 function SemanticUnavailableState({ result }: { result: RecommendationPipelineResult }) {
   const presentation = semanticUnavailablePresentation(result);
 
-  return <EmptyState description={presentation.description} title={presentation.title} />;
+  return (
+    <EmptyState
+      description={presentation.description}
+      meta={presentation.meta}
+      title={presentation.title}
+    />
+  );
 }

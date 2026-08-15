@@ -835,6 +835,30 @@ fn concise_action_query_is_not_rejected_only_for_being_one_token(
 }
 
 #[test]
+fn concise_noun_query_is_not_rejected_for_lacking_a_hardcoded_action_word(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = noisy_discovered_catalog_repository()?;
+    let capabilities = repository.list_capabilities()?;
+    let keyword_engine = keyword_engine(&repository, &capabilities)?;
+    let intent = classify_intent_with_semantic_retrieval(
+        &repository,
+        &normalize_query("objects"),
+        &capabilities,
+        &keyword_engine,
+        &NoisyCatalogEmbeddingProvider,
+        &RecordingResolver::returning(None),
+    );
+
+    assert_eq!(intent.status, IntentClassificationStatus::Matched);
+    assert_eq!(
+        intent.capability_id.as_deref(),
+        Some("discovered.search_objects")
+    );
+
+    Ok(())
+}
+
+#[test]
 fn discovered_capability_without_evidence_is_not_semantic_target(
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let repository = seeded_repository()?;
@@ -1222,6 +1246,7 @@ fn noisy_catalog_embedding(text: &str) -> Vec<f32> {
     if normalized.contains("search objects")
         || normalized.contains("objects in database")
         || normalized.contains("database using the")
+        || normalized == "objects"
     {
         return vec![0.0, 1.0, 0.0, 0.0, 0.0];
     }
@@ -1240,7 +1265,14 @@ fn noisy_catalog_embedding(text: &str) -> Vec<f32> {
         || normalized == "app"
         || normalized == "database"
     {
-        return vec![1.0, 0.0, 0.0, 0.0, 0.0];
+        // A meaningless/vague query carries no real semantic signal, so
+        // give it a zero vector: `dot_product` then scores it 0 against
+        // every capability, regardless of which one-hot bucket that
+        // capability happens to land in. (Any nonzero one-hot position
+        // here would risk an accidental collision with one of
+        // `fixture_embedding`'s unrelated one-hot buckets once
+        // `dot_product` zips vectors of different lengths together.)
+        return vec![0.0, 0.0, 0.0, 0.0, 0.0];
     }
 
     fixture_embedding(text)
