@@ -7,10 +7,11 @@ use rusqlite::{params, params_from_iter, types::Type, Connection, OptionalExtens
 #[cfg(test)]
 use super::models::TestRecommendationRecord;
 use super::models::{
-    ApplicationCapabilityRecord, ApplicationInstructionRecord, ApplicationMetadataRecord,
-    ApplicationRecord, CandidateEvidenceJoinRecord, CapabilityDetailRecord,
-    CapabilityEmbeddingRecord, CapabilityEvidenceRecord, CapabilityExampleRecord, CapabilityRecord,
-    DetectedApplicationRecord, DocumentChunkEmbeddingJoinRecord, DocumentChunkEmbeddingRecord,
+    ApplicationCapabilityRecord, ApplicationInstructionRecord, ApplicationMetadataFtsMatchRecord,
+    ApplicationMetadataRecord, ApplicationRecord, CandidateEvidenceJoinRecord,
+    CapabilityDetailRecord, CapabilityEmbeddingRecord, CapabilityEvidenceRecord,
+    CapabilityExampleRecord, CapabilityRecord, DetectedApplicationRecord,
+    DocumentChunkEmbeddingJoinRecord, DocumentChunkEmbeddingRecord, DocumentChunkFtsMatchRecord,
     DocumentChunkRecord, DocumentationAnalysisRecord, DocumentationSourceRecord,
     PersistedDetectedApplicationRecord, ScanStateRecord,
 };
@@ -1074,6 +1075,165 @@ impl Repository {
         Ok(records)
     }
 
+    /// Full-text search over `document_chunks_fts`. `fts_match_query` is an
+    /// already-built FTS5 query expression (see `hybrid_retrieval`/
+    /// `document_knowledge` for construction). Rows are ordered by
+    /// `bm25(document_chunks_fts)` ascending, i.e. best match first, since
+    /// SQLite's bm25() returns more-negative-is-better scores.
+    pub fn search_document_chunks_fts(
+        &self,
+        fts_match_query: &str,
+        detected_application_id: Option<&str>,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<DocumentChunkFtsMatchRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                dc.id,
+                dc.documentation_source_id,
+                dc.detected_application_id,
+                dc.chunk_index,
+                dc.text,
+                dc.text_hash,
+                dc.parser_version,
+                dc.chunker_version,
+                dc.created_at,
+                ds.id,
+                ds.detected_application_id,
+                ds.source_type,
+                ds.source_reference,
+                ds.title,
+                ds.collected_at,
+                da.id,
+                da.application_id,
+                da.identifier,
+                da.match_method,
+                da.name,
+                da.path,
+                da.version,
+                da.platform,
+                da.detected_at,
+                bm25(document_chunks_fts) AS rank_score
+            FROM document_chunks_fts
+            INNER JOIN document_chunks dc
+                ON dc.id = document_chunks_fts.document_chunk_id
+            INNER JOIN documentation_sources ds
+                ON ds.id = dc.documentation_source_id
+            INNER JOIN detected_applications da
+                ON da.id = dc.detected_application_id
+            WHERE document_chunks_fts MATCH ?1
+                AND (?2 IS NULL OR dc.detected_application_id = ?2)
+            ORDER BY rank_score
+            LIMIT ?3
+            "#,
+        )?;
+
+        let records = statement
+            .query_map(
+                params![fts_match_query, detected_application_id, limit as i64],
+                |row| {
+                    Ok(DocumentChunkFtsMatchRecord {
+                        chunk: document_chunk_from_row(row)?,
+                        documentation_source: DocumentationSourceRecord {
+                            id: row.get(9)?,
+                            detected_application_id: row.get(10)?,
+                            source_type: row.get(11)?,
+                            source_reference: row.get(12)?,
+                            title: row.get(13)?,
+                            collected_at: row.get(14)?,
+                        },
+                        detected_application: DetectedApplicationRecord {
+                            id: row.get(15)?,
+                            application_id: row.get(16)?,
+                            identifier: row.get(17)?,
+                            match_method: row.get(18)?,
+                            name: row.get(19)?,
+                            path: row.get(20)?,
+                            version: row.get(21)?,
+                            platform: row.get(22)?,
+                            detected_at: row.get(23)?,
+                        },
+                        bm25_score: row.get(24)?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
+    /// Full-text search over `application_metadata_fts`. Same ordering
+    /// convention as `search_document_chunks_fts`.
+    pub fn search_application_metadata_fts(
+        &self,
+        fts_match_query: &str,
+        detected_application_id: Option<&str>,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<ApplicationMetadataFtsMatchRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                am.id,
+                am.detected_application_id,
+                am.source_type,
+                am.metadata_key,
+                am.metadata_value,
+                am.collected_at,
+                da.id,
+                da.application_id,
+                da.identifier,
+                da.match_method,
+                da.name,
+                da.path,
+                da.version,
+                da.platform,
+                da.detected_at,
+                bm25(application_metadata_fts) AS rank_score
+            FROM application_metadata_fts
+            INNER JOIN application_metadata am
+                ON am.id = application_metadata_fts.application_metadata_id
+            INNER JOIN detected_applications da
+                ON da.id = am.detected_application_id
+            WHERE application_metadata_fts MATCH ?1
+                AND (?2 IS NULL OR am.detected_application_id = ?2)
+            ORDER BY rank_score
+            LIMIT ?3
+            "#,
+        )?;
+
+        let records = statement
+            .query_map(
+                params![fts_match_query, detected_application_id, limit as i64],
+                |row| {
+                    Ok(ApplicationMetadataFtsMatchRecord {
+                        metadata: ApplicationMetadataRecord {
+                            id: row.get(0)?,
+                            detected_application_id: row.get(1)?,
+                            source_type: row.get(2)?,
+                            metadata_key: row.get(3)?,
+                            metadata_value: row.get(4)?,
+                            collected_at: row.get(5)?,
+                        },
+                        detected_application: DetectedApplicationRecord {
+                            id: row.get(6)?,
+                            application_id: row.get(7)?,
+                            identifier: row.get(8)?,
+                            match_method: row.get(9)?,
+                            name: row.get(10)?,
+                            path: row.get(11)?,
+                            version: row.get(12)?,
+                            platform: row.get(13)?,
+                            detected_at: row.get(14)?,
+                        },
+                        bm25_score: row.get(15)?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
     pub fn delete_local_ai_document_chunk_evidence_for_source(
         &self,
         documentation_source_id: &str,
@@ -1889,7 +2049,7 @@ mod tests {
     fn migrations_create_metadata_documentation_and_evidence_schema() -> DatabaseResult<()> {
         let repository = Repository::open_in_memory()?;
 
-        assert_eq!(schema_version(&repository)?, 9);
+        assert_eq!(schema_version(&repository)?, 10);
         assert!(table_column_exists(
             &repository,
             "applications",
@@ -1987,6 +2147,134 @@ mod tests {
             "table",
             "application_settings"
         )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "table",
+            "document_chunks_fts"
+        )?);
+        assert!(sqlite_object_exists(
+            &repository,
+            "table",
+            "application_metadata_fts"
+        )?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn document_chunks_fts_stays_in_sync_with_document_chunks() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+        repository.upsert_documentation_source(&documentation_source(
+            "docs-preview-help",
+            "detected-preview",
+            "local_html",
+            "/Applications/Preview.app/Contents/Resources/help.html",
+            None,
+        ))?;
+        let chunk = document_chunk(
+            "chunk-microphone",
+            "docs-preview-help",
+            "detected-preview",
+            0,
+            "Record audio from the built-in microphone.",
+        );
+        repository.upsert_document_chunk(&chunk)?;
+
+        let hits = repository.search_document_chunks_fts("\"microphone\"*", None, 5)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].chunk.id, "chunk-microphone");
+        assert_eq!(hits[0].detected_application.id, "detected-preview");
+        assert!(hits[0].bm25_score <= 0.0);
+
+        let mut updated = chunk.clone();
+        updated.text = "Export the current document as a PDF.".to_string();
+        updated.text_hash = "updated-hash".to_string();
+        repository.upsert_document_chunk(&updated)?;
+
+        assert!(repository
+            .search_document_chunks_fts("\"microphone\"*", None, 5)?
+            .is_empty());
+        assert_eq!(
+            repository
+                .search_document_chunks_fts("\"pdf\"*", None, 5)?
+                .len(),
+            1
+        );
+
+        repository.delete_document_chunks_for_source_except("docs-preview-help", &[])?;
+        assert!(repository
+            .search_document_chunks_fts("\"pdf\"*", None, 5)?
+            .is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn document_chunks_fts_backfill_is_idempotent() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_detected_application(&detected_application("detected-preview"))?;
+        repository.upsert_documentation_source(&documentation_source(
+            "docs-preview-help",
+            "detected-preview",
+            "local_html",
+            "/Applications/Preview.app/Contents/Resources/help.html",
+            None,
+        ))?;
+        repository.upsert_document_chunk(&document_chunk(
+            "chunk-microphone",
+            "docs-preview-help",
+            "detected-preview",
+            0,
+            "Record audio from the built-in microphone.",
+        ))?;
+
+        schema::run_migrations(&repository.connection)?;
+        schema::run_migrations(&repository.connection)?;
+
+        assert_eq!(
+            repository
+                .search_document_chunks_fts("\"microphone\"*", None, 5)?
+                .len(),
+            1
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn application_metadata_fts_stays_in_sync_and_backfills_idempotently() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_detected_application(&detected_application("detected-quicktime"))?;
+        repository.upsert_application_metadata(&application_metadata(
+            "metadata-mic-usage",
+            "detected-quicktime",
+            "info_plist",
+            "NSMicrophoneUsageDescription",
+            "QuickTime Player needs microphone access to record audio.",
+        ))?;
+
+        let hits = repository.search_application_metadata_fts("\"microphone\"*", None, 5)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].detected_application.id, "detected-quicktime");
+        assert!(hits[0].bm25_score <= 0.0);
+
+        schema::run_migrations(&repository.connection)?;
+        schema::run_migrations(&repository.connection)?;
+        assert_eq!(
+            repository
+                .search_application_metadata_fts("\"microphone\"*", None, 5)?
+                .len(),
+            1
+        );
+
+        repository.connection.execute(
+            "DELETE FROM application_metadata WHERE id = 'metadata-mic-usage'",
+            [],
+        )?;
+        assert!(repository
+            .search_application_metadata_fts("\"microphone\"*", None, 5)?
+            .is_empty());
 
         Ok(())
     }
@@ -2031,7 +2319,7 @@ mod tests {
 
         let repository = Repository { connection };
 
-        assert_eq!(schema_version(&repository)?, 9);
+        assert_eq!(schema_version(&repository)?, 10);
         assert!(table_column_exists(
             &repository,
             "applications",
@@ -2469,7 +2757,7 @@ mod tests {
         schema::run_migrations(&repository.connection)?;
         schema::run_migrations(&repository.connection)?;
 
-        assert_eq!(schema_version(&repository)?, 9);
+        assert_eq!(schema_version(&repository)?, 10);
         assert_eq!(repository.count_detected_applications()?, 1);
         assert_eq!(repository.count_application_metadata()?, 1);
 
@@ -2557,6 +2845,26 @@ mod tests {
             source_reference: source_reference.to_string(),
             title: title.map(str::to_string),
             collected_at: test_timestamp(),
+        }
+    }
+
+    fn document_chunk(
+        id: &str,
+        documentation_source_id: &str,
+        detected_application_id: &str,
+        chunk_index: i64,
+        text: &str,
+    ) -> DocumentChunkRecord {
+        DocumentChunkRecord {
+            id: id.to_string(),
+            documentation_source_id: documentation_source_id.to_string(),
+            detected_application_id: detected_application_id.to_string(),
+            chunk_index,
+            text: text.to_string(),
+            text_hash: format!("hash-{id}"),
+            parser_version: "test-parser-v1".to_string(),
+            chunker_version: "test-chunker-v1".to_string(),
+            created_at: test_timestamp(),
         }
     }
 

@@ -14,6 +14,7 @@ import DeviceKnowledgeStatusBar from "../diagnostics/DeviceKnowledgeStatusBar";
 import ScanDiagnosticsPanel from "../diagnostics/ScanDiagnosticsPanel";
 import { useDeviceAnalysisDiagnostics } from "../diagnostics/useDeviceAnalysisDiagnostics";
 import LocalModelStatusPanel from "../local-model/LocalModelStatusPanel";
+import DocumentMatchesList from "../recommendations/DocumentMatchesList";
 import RecommendationList from "../recommendations/RecommendationList";
 import {
   errorStatePresentation,
@@ -197,6 +198,7 @@ function UnknownIntentState({ result }: { result: RecommendationPipelineResult }
 
   return (
     <EmptyState
+      action={<DocumentMatchesList language={result.language} matches={result.documentMatches} />}
       description={presentation.description}
       meta={presentation.meta}
       title={presentation.title}
@@ -228,6 +230,7 @@ function SemanticUnavailableState({ result }: { result: RecommendationPipelineRe
 
   return (
     <EmptyState
+      action={<DocumentMatchesList language={result.language} matches={result.documentMatches} />}
       description={presentation.description}
       meta={presentation.meta}
       title={presentation.title}

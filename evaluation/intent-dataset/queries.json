@@ -718,5 +718,41 @@
     "language": "uk",
     "query": "Потрібна інформація про операційну систему",
     "capabilityId": "system.info"
+  },
+  {
+    "id": "intent-doc-uk-microphone-001",
+    "language": "uk",
+    "query": "мікрофон",
+    "expectedApplicationIdentifier": "com.apple.QuickTimePlayerX"
+  },
+  {
+    "id": "intent-doc-uk-microphone-002",
+    "language": "uk",
+    "query": "записати мікрофон",
+    "expectedApplicationIdentifier": "com.apple.QuickTimePlayerX"
+  },
+  {
+    "id": "intent-doc-en-microphone-001",
+    "language": "en",
+    "query": "microphone",
+    "expectedApplicationIdentifier": "com.apple.QuickTimePlayerX"
+  },
+  {
+    "id": "intent-doc-uk-screenshot-001",
+    "language": "uk",
+    "query": "скріншот",
+    "capabilityId": "screen.capture"
+  },
+  {
+    "id": "intent-doc-uk-archive-001",
+    "language": "uk",
+    "query": "архів",
+    "capabilityId": "files.archive"
+  },
+  {
+    "id": "intent-doc-en-pdf-001",
+    "language": "en",
+    "query": "pdf",
+    "capabilityId": "pdf.merge"
   }
 ]

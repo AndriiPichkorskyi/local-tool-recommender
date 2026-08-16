@@ -52,6 +52,24 @@ struct SupportedIntentRecord {
     capability_id: String,
 }
 
+/// Raw shape of every record in `evaluation/intent-dataset/queries.json`,
+/// including the Phase 2a §2.5 `intent-doc-*` document-match regression
+/// additions (e.g. `мікрофон`), which have no capability in the seeded
+/// catalog and so no `capabilityId` -- see
+/// `evaluation/intent-dataset/README.md`. `supported_records()` below
+/// parses the file as this type, then filters back down to the original,
+/// immutable 120-query `SupportedIntentRecord` set every comparison in this
+/// file assumes, so nothing past that point needs to change.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawIntentDatasetRecord {
+    id: String,
+    language: String,
+    query: String,
+    capability_id: Option<String>,
+    expected_application_identifier: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OodIntentRecord {
@@ -784,7 +802,20 @@ fn run_real_ollama_intent_engine_comparison() -> TestResult {
 }
 
 fn supported_records() -> Result<Vec<SupportedIntentRecord>, serde_json::Error> {
-    serde_json::from_str(SUPPORTED_INTENT_JSON)
+    let records = serde_json::from_str::<Vec<RawIntentDatasetRecord>>(SUPPORTED_INTENT_JSON)?
+        .into_iter()
+        .filter(|record| !record.id.starts_with("intent-doc-"))
+        .map(|record| SupportedIntentRecord {
+            id: record.id,
+            language: record.language,
+            query: record.query,
+            capability_id: record
+                .capability_id
+                .expect("non intent-doc-* dataset records must have a capabilityId"),
+        })
+        .collect();
+
+    Ok(records)
 }
 
 fn ood_records() -> Result<Vec<OodIntentRecord>, serde_json::Error> {

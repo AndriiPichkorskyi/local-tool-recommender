@@ -2019,7 +2019,13 @@ mod tests {
     #[test]
     fn keyword_intent_engine_evaluation_dataset_report() -> DatabaseResult<()> {
         let engine = seeded_engine()?;
-        let records = serde_json::from_str::<Vec<IntentDatasetRecord>>(DATASET_JSON)?;
+        // The `intent-doc-*` records (Phase 2a §2.5) are additions to the
+        // original, immutable 120-query supported set this report's exact
+        // totals lock down; see `evaluation/intent-dataset/README.md`.
+        let records = serde_json::from_str::<Vec<IntentDatasetRecord>>(DATASET_JSON)?
+            .into_iter()
+            .filter(|record| !record.id.starts_with("intent-doc-"))
+            .collect::<Vec<_>>();
         let report = evaluate_dataset(&engine, &records);
 
         println!("{}", report.render());
@@ -2073,13 +2079,19 @@ mod tests {
         Ok(KeywordIntentEngine::new(capability_ids, examples)?)
     }
 
+    /// `capability_id` is `None` for the Phase 2a §2.5 document-match
+    /// regression additions (e.g. `мікрофон`), which have no capability in
+    /// the seeded catalog by design -- see
+    /// `evaluation/intent-dataset/README.md`.
     #[derive(Debug, Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct IntentDatasetRecord {
         id: String,
         language: String,
         query: String,
-        capability_id: String,
+        capability_id: Option<String>,
+        #[allow(dead_code)]
+        expected_application_identifier: Option<String>,
     }
 
     #[derive(Debug, Default)]
@@ -2127,7 +2139,14 @@ mod tests {
     impl EvaluationReport {
         fn record(&mut self, record: &IntentDatasetRecord, actual: Option<&str>) {
             let actual = actual.unwrap_or("unknown");
-            let correct = actual == record.capability_id;
+            // `evaluate_dataset` only ever passes records with a capabilityId
+            // (see the filter in `keyword_intent_engine_evaluation_dataset_report`),
+            // so this expect only fires if that filter is removed.
+            let expected = record
+                .capability_id
+                .as_deref()
+                .expect("dataset report records must have a capabilityId");
+            let correct = actual == expected;
 
             self.total += 1;
             if correct {
@@ -2135,12 +2154,12 @@ mod tests {
             } else {
                 *self
                     .confusions
-                    .entry((record.capability_id.clone(), actual.to_string()))
+                    .entry((expected.to_string(), actual.to_string()))
                     .or_default() += 1;
                 self.misses.push(EvaluationMiss {
                     id: record.id.clone(),
                     language: record.language.clone(),
-                    expected: record.capability_id.clone(),
+                    expected: expected.to_string(),
                     actual: actual.to_string(),
                     query: record.query.clone(),
                 });
@@ -2151,7 +2170,7 @@ mod tests {
                 .or_default()
                 .record(correct);
             self.by_capability
-                .entry(record.capability_id.clone())
+                .entry(expected.to_string())
                 .or_default()
                 .record(correct);
         }

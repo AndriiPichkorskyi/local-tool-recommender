@@ -213,6 +213,10 @@ const REJECTION_REASON_LABELS = {
     en: "Rejected: semantic matching infrastructure is unavailable",
     uk: "Відхилено: інфраструктура семантичного пошуку недоступна",
   },
+  documents_found: {
+    en: "No matching capability, but related application documentation was found",
+    uk: "Відповідної можливості не знайдено, але знайдено пов'язану документацію застосунків",
+  },
 };
 
 /**

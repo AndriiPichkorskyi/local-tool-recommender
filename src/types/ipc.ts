@@ -313,9 +313,34 @@ export type IntentClassification = {
 export type RecommendationPipelineStatus =
   "recommendations" | "unknownIntent" | "noCandidates" | "semanticUnavailable";
 
+export type DocumentationSourceRecord = {
+  collectedAt: string;
+  detectedApplicationId: string;
+  id: string;
+  sourceReference: string;
+  sourceType: string;
+  title: string | null;
+};
+
+export type RetrievalChannel = "lexical" | "vectorChunks" | "vectorCapabilities";
+
+/**
+ * Document/application-metadata evidence for a query, independent of
+ * whether a capability was resolved. See `hybrid_retrieval::DocumentMatch`.
+ */
+export type DocumentMatch = {
+  capabilityId: string | null;
+  channels: RetrievalChannel[];
+  detectedApplication: DetectedApplicationRecord;
+  documentationSource: DocumentationSourceRecord;
+  score: number;
+  snippet: string;
+};
+
 export type RecommendationPipelineResult = {
   candidateCount: number;
   capability: CapabilityRecord | null;
+  documentMatches: DocumentMatch[];
   intent: IntentClassification;
   language: QueryLanguage;
   normalizedQuery: string;

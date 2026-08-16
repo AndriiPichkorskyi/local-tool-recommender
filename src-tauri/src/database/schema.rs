@@ -2,7 +2,7 @@
 
 use rusqlite::Connection;
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 const SCHEMA_SQL: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -69,6 +69,46 @@ CREATE TABLE IF NOT EXISTS application_metadata (
 CREATE INDEX IF NOT EXISTS idx_application_metadata_detected_application_id
     ON application_metadata(detected_application_id);
 
+-- Migration 10: FTS5 index over application_metadata values (NS*UsageDescription,
+-- LSApplicationCategoryType, and everything else collected in application_metadata).
+-- This is a standalone FTS5 table, not an external-content one: application_metadata
+-- has a TEXT PRIMARY KEY, so it has no INTEGER PRIMARY KEY alias, and SQLite may
+-- renumber the implicit rowid of a table without one on VACUUM. An external-content
+-- FTS5 index keyed by that implicit rowid would silently desync from its shadow
+-- tables the next time the database is vacuumed. Rewriting application_metadata with
+-- a surrogate INTEGER PRIMARY KEY was rejected: it is a wider, riskier schema change
+-- for a table other code already keys and joins on by its TEXT id. Instead this table
+-- carries its own small copy of metadata_value, keyed by the stable application_metadata_id,
+-- and rows are kept in sync by triggers below rather than content_rowid. The
+-- duplicated text is a handful of short strings per app, so the storage cost is
+-- negligible.
+CREATE VIRTUAL TABLE IF NOT EXISTS application_metadata_fts USING fts5(
+    application_metadata_id UNINDEXED,
+    metadata_value,
+    tokenize = 'unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS application_metadata_fts_after_insert
+AFTER INSERT ON application_metadata
+BEGIN
+    INSERT INTO application_metadata_fts (application_metadata_id, metadata_value)
+    VALUES (new.id, new.metadata_value);
+END;
+
+CREATE TRIGGER IF NOT EXISTS application_metadata_fts_after_update
+AFTER UPDATE ON application_metadata
+BEGIN
+    DELETE FROM application_metadata_fts WHERE application_metadata_id = old.id;
+    INSERT INTO application_metadata_fts (application_metadata_id, metadata_value)
+    VALUES (new.id, new.metadata_value);
+END;
+
+CREATE TRIGGER IF NOT EXISTS application_metadata_fts_after_delete
+AFTER DELETE ON application_metadata
+BEGIN
+    DELETE FROM application_metadata_fts WHERE application_metadata_id = old.id;
+END;
+
 CREATE TABLE IF NOT EXISTS documentation_sources (
     id TEXT PRIMARY KEY,
     detected_application_id TEXT NOT NULL,
@@ -103,6 +143,46 @@ CREATE INDEX IF NOT EXISTS idx_document_chunks_documentation_source_id
 
 CREATE INDEX IF NOT EXISTS idx_document_chunks_detected_application_id
     ON document_chunks(detected_application_id);
+
+-- Migration 10: FTS5 lexical index over document_chunks(text). document_chunks.id
+-- is TEXT, so it has no INTEGER PRIMARY KEY rowid alias -- like application_metadata
+-- above, an implicit-rowid-keyed external-content FTS5 table would silently desync
+-- from document_chunks the next time the database is vacuumed, since only a
+-- declared `INTEGER PRIMARY KEY` column is exempt from VACUUM renumbering.
+-- Rebuilding document_chunks around a surrogate INTEGER PRIMARY KEY was rejected:
+-- document_chunk_embeddings and capability discovery both reference
+-- document_chunks.id as a stable TEXT foreign key today, and swapping the table's
+-- primary key out from under them for this migration would be a much larger,
+-- riskier change than the FTS index itself. So this is a standalone FTS5 table,
+-- not external-content: it carries its own copy of the chunk text, keyed by the
+-- existing stable document_chunk_id, and is kept in sync by triggers rather than
+-- content_rowid. Chunk text is capped at a few thousand characters and the corpus
+-- is a few thousand chunks, so duplicating it into the index is a few MB, not a
+-- concern.
+CREATE VIRTUAL TABLE IF NOT EXISTS document_chunks_fts USING fts5(
+    document_chunk_id UNINDEXED,
+    text,
+    tokenize = 'unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS document_chunks_fts_after_insert
+AFTER INSERT ON document_chunks
+BEGIN
+    INSERT INTO document_chunks_fts (document_chunk_id, text) VALUES (new.id, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS document_chunks_fts_after_update
+AFTER UPDATE ON document_chunks
+BEGIN
+    DELETE FROM document_chunks_fts WHERE document_chunk_id = old.id;
+    INSERT INTO document_chunks_fts (document_chunk_id, text) VALUES (new.id, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS document_chunks_fts_after_delete
+AFTER DELETE ON document_chunks
+BEGIN
+    DELETE FROM document_chunks_fts WHERE document_chunk_id = old.id;
+END;
 
 CREATE TABLE IF NOT EXISTS document_chunk_embeddings (
     document_chunk_id TEXT NOT NULL,
@@ -276,6 +356,12 @@ pub fn run_migrations(connection: &Connection) -> rusqlite::Result<()> {
         "INSERT OR IGNORE INTO schema_migrations (version) VALUES (9)",
         [],
     )?;
+    backfill_document_chunks_fts(connection)?;
+    backfill_application_metadata_fts(connection)?;
+    connection.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (10)",
+        [],
+    )?;
 
     let version: i64 = connection.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
@@ -284,6 +370,39 @@ pub fn run_migrations(connection: &Connection) -> rusqlite::Result<()> {
     )?;
 
     debug_assert_eq!(version, SCHEMA_VERSION);
+
+    Ok(())
+}
+
+/// One-time backfill of rows written before migration 10 existed. Idempotent:
+/// re-running only inserts chunks not already present in the FTS index, so
+/// running migrations twice does not duplicate rows.
+fn backfill_document_chunks_fts(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute(
+        r#"
+        INSERT INTO document_chunks_fts (document_chunk_id, text)
+        SELECT id, text
+        FROM document_chunks
+        WHERE id NOT IN (SELECT document_chunk_id FROM document_chunks_fts)
+        "#,
+        [],
+    )?;
+
+    Ok(())
+}
+
+/// One-time backfill of rows written before migration 10 existed. Idempotent
+/// for the same reason as `backfill_document_chunks_fts`.
+fn backfill_application_metadata_fts(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute(
+        r#"
+        INSERT INTO application_metadata_fts (application_metadata_id, metadata_value)
+        SELECT id, metadata_value
+        FROM application_metadata
+        WHERE id NOT IN (SELECT application_metadata_id FROM application_metadata_fts)
+        "#,
+        [],
+    )?;
 
     Ok(())
 }

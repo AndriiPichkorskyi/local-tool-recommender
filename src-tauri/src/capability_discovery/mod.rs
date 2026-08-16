@@ -40,10 +40,11 @@ pub(crate) use embeddings::ensure_capability_embeddings;
 pub use error::CapabilityDiscoveryError;
 pub(crate) use error::CapabilityDiscoveryResult;
 pub(crate) use semantic_retrieval::classify_intent_with_semantic_retrieval_outcome;
+pub(crate) use semantic_retrieval::semantic_retrieve;
 #[cfg(test)]
 pub(crate) use semantic_retrieval::{
     classify_intent_with_semantic_retrieval, classify_intent_with_semantic_retrieval_trace,
-    semantic_intent_thresholds, semantic_retrieve,
+    semantic_intent_thresholds,
 };
 pub(crate) use types::CapabilityAnalysisControl;
 pub(crate) use types::SemanticRejectionReason;
@@ -51,12 +52,14 @@ pub use types::{
     CapabilityAnalysisSummary, CapabilityEmbeddingProvider, CapabilityExtractionProvider,
     SemanticShortlistResolverProvider,
 };
-pub(crate) use types::{CapabilityEmbeddingBatch, CapabilityEmbeddingRequest};
+pub(crate) use types::{
+    CapabilityEmbeddingBatch, CapabilityEmbeddingRequest, SemanticCapabilityMatch,
+};
 #[cfg(test)]
 pub(crate) use types::{
     CapabilityExtractionRequest, CapabilityExtractionResponse, CapabilityProposal,
-    SemanticCapabilityMatch, SemanticIntentThresholds, SemanticShortlistResolverRequest,
-    SemanticShortlistResolverResponse, TracedSemanticIntentClassification,
+    SemanticIntentThresholds, SemanticShortlistResolverRequest, SemanticShortlistResolverResponse,
+    TracedSemanticIntentClassification,
 };
 
 #[cfg(test)]

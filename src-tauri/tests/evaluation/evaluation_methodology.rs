@@ -44,7 +44,8 @@ struct SupportedIntentRecord {
     id: String,
     language: String,
     query: String,
-    capability_id: String,
+    capability_id: Option<String>,
+    expected_application_identifier: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -222,9 +223,24 @@ struct AmbiguousOutcome<'a> {
 #[test]
 fn evaluation_fixtures_are_separate_bilingual_and_schema_valid() -> TestResult {
     let capability_ids = seeded_capability_ids()?;
-    let supported_records = fixture_records::<SupportedIntentRecord>(SUPPORTED_INTENT_JSON)?;
+    let all_supported_records = fixture_records::<SupportedIntentRecord>(SUPPORTED_INTENT_JSON)?;
     let ood_records = fixture_records::<OodIntentRecord>(OOD_INTENT_JSON)?;
     let ambiguous_records = fixture_records::<AmbiguousIntentRecord>(AMBIGUOUS_INTENT_JSON)?;
+
+    // The `intent-doc-*` records are the Phase 2a §2.5 regression additions
+    // (out-of-catalog/document-match noun queries such as `мікрофон`). The
+    // original, immutable 120-query supported set the counts below lock
+    // down is only the `intent-en-*`/`intent-uk-*` records; see
+    // `docs/week5-phase2a-brief.md` §2.5 and
+    // `evaluation/intent-dataset/README.md`.
+    let supported_records = all_supported_records
+        .iter()
+        .filter(|record| !record.id.starts_with("intent-doc-"))
+        .collect::<Vec<_>>();
+    let document_match_records = all_supported_records
+        .iter()
+        .filter(|record| record.id.starts_with("intent-doc-"))
+        .collect::<Vec<_>>();
 
     assert_eq!(supported_records.len(), EXPECTED_SUPPORTED_QUERY_COUNT);
     assert_eq!(
@@ -248,13 +264,16 @@ fn evaluation_fixtures_are_separate_bilingual_and_schema_valid() -> TestResult {
             "duplicate supported query text: {}",
             record.query
         );
+        let capability_id = record
+            .capability_id
+            .as_deref()
+            .unwrap_or_else(|| panic!("supported record {} is missing capabilityId", record.id));
         assert!(
-            capability_ids.contains(&record.capability_id),
-            "unknown supported capability {}",
-            record.capability_id
+            capability_ids.contains(capability_id),
+            "unknown supported capability {capability_id}"
         );
         *supported_capability_counts
-            .entry(record.capability_id.clone())
+            .entry(capability_id.to_string())
             .or_default() += 1;
     }
 
@@ -267,6 +286,37 @@ fn evaluation_fixtures_are_separate_bilingual_and_schema_valid() -> TestResult {
             query_count, EXPECTED_QUERIES_PER_SUPPORTED_CAPABILITY,
             "{capability_id} should have exactly {EXPECTED_QUERIES_PER_SUPPORTED_CAPABILITY} examples"
         );
+    }
+
+    // Every `intent-doc-*` record must still be schema-valid: a real
+    // language, a non-empty/unique query, and exactly one of `capabilityId`
+    // (must be a real seeded capability) or `expectedApplicationIdentifier`
+    // set -- see the schema note in `evaluation/intent-dataset/README.md`.
+    assert_unique_ids(
+        document_match_records
+            .iter()
+            .map(|record| record.id.as_str()),
+    );
+    for record in &document_match_records {
+        assert_supported_language(&record.language);
+        assert!(!record.query.trim().is_empty(), "empty query {}", record.id);
+        assert!(
+            supported_queries.insert(record.query.trim()),
+            "duplicate query text: {}",
+            record.query
+        );
+        assert_ne!(
+            record.capability_id.is_some(),
+            record.expected_application_identifier.is_some(),
+            "{} must set exactly one of capabilityId / expectedApplicationIdentifier",
+            record.id
+        );
+        if let Some(capability_id) = record.capability_id.as_deref() {
+            assert!(
+                capability_ids.contains(capability_id),
+                "unknown document-match capability {capability_id}"
+            );
+        }
     }
 
     assert_eq!(ood_records.len(), EXPECTED_OOD_QUERY_COUNT);

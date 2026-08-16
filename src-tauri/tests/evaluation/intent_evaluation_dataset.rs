@@ -11,13 +11,20 @@ const MIN_LABELED_QUERY_COUNT: usize = 100;
 const MIN_QUERIES_PER_CAPABILITY: usize = 5;
 const SUPPORTED_LANGUAGES: [&str; 2] = ["en", "uk"];
 
+/// `capabilityId`/`expectedApplicationIdentifier` are mutually exclusive:
+/// see the schema note in `evaluation/intent-dataset/README.md`. A record
+/// with the latter (Phase 2a §2.5's document-match regression additions,
+/// e.g. `мікрофон`) has no capability in the seeded catalog by design, so
+/// it is excluded from the capability-coverage checks below rather than
+/// forced to carry a capability id it does not have.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct IntentDatasetRecord {
     id: String,
     language: String,
     query: String,
-    capability_id: String,
+    capability_id: Option<String>,
+    expected_application_identifier: Option<String>,
 }
 
 #[test]
@@ -65,16 +72,24 @@ fn intent_evaluation_dataset_matches_seeded_capability_catalog() -> DatabaseResu
         );
         represented_languages.insert(record.language.as_str());
 
-        assert!(
-            capability_ids.contains(record.capability_id.as_str()),
-            "unknown capabilityId '{}' for id {}",
-            record.capability_id,
+        assert_ne!(
+            record.capability_id.is_some(),
+            record.expected_application_identifier.is_some(),
+            "{} must set exactly one of capabilityId / expectedApplicationIdentifier",
             record.id
         );
 
-        *coverage_by_capability
-            .entry(record.capability_id.as_str())
-            .or_default() += 1;
+        let Some(capability_id) = record.capability_id.as_deref() else {
+            continue;
+        };
+
+        assert!(
+            capability_ids.contains(capability_id),
+            "unknown capabilityId '{capability_id}' for id {}",
+            record.id
+        );
+
+        *coverage_by_capability.entry(capability_id).or_default() += 1;
     }
 
     for language in SUPPORTED_LANGUAGES {

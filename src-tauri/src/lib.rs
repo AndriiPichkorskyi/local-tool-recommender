@@ -17,6 +17,10 @@ mod document_knowledge;
 #[cfg(test)]
 #[path = "../tests/evaluation/evaluation_methodology.rs"]
 mod evaluation_methodology;
+mod hybrid_retrieval;
+#[cfg(test)]
+#[path = "../tests/evaluation/hybrid_retrieval_recall.rs"]
+mod hybrid_retrieval_recall;
 #[cfg(test)]
 #[path = "../tests/evaluation/intent_engine_comparison.rs"]
 mod intent_engine_comparison;

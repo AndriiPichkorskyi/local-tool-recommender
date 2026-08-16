@@ -11,15 +11,22 @@ use crate::capability_discovery::{
     CapabilityEmbeddingProvider, CapabilityEmbeddingRequest, CAPABILITY_EMBEDDING_MODEL_ID,
 };
 use crate::database::models::{
-    DetectedApplicationRecord, DocumentChunkEmbeddingRecord, DocumentChunkRecord,
-    DocumentationSourceRecord,
+    ApplicationMetadataRecord, DetectedApplicationRecord, DocumentChunkEmbeddingRecord,
+    DocumentChunkRecord, DocumentationSourceRecord,
 };
 use crate::database::Repository;
+use crate::query_normalization::NormalizedQuery;
 use crate::vector_math::{dot_product, normalize_vector};
 
 pub(crate) const DOCUMENT_PARSER_VERSION: &str = "document-parser-v1";
 pub(crate) const DOCUMENT_CHUNKER_VERSION: &str = "document-chunker-v1";
 pub(crate) const DOCUMENT_ANALYSIS_INPUT_VERSION: &str = "document-analysis-input-v3";
+
+/// Synthetic parser/chunker version tag applied to the `DocumentChunkRecord`
+/// wrapper built around an `application_metadata` row (see
+/// `synthetic_metadata_chunk`), so lexical metadata hits can flow through the
+/// same `DocumentChunkMatch` shape as real document chunks.
+const METADATA_SYNTHETIC_CHUNK_VERSION: &str = "application-metadata-v1";
 
 const CHUNK_TARGET_CHARS: usize = 1_800;
 const CHUNK_OVERLAP_CHARS: usize = 160;
@@ -28,7 +35,6 @@ const MAX_DOCUMENTATION_DEPTH: usize = 8;
 const MAX_DOCUMENT_FILES_PER_SOURCE: usize = 96;
 const MAX_DOCUMENT_BYTES: usize = 192 * 1024;
 const MAX_TOTAL_DOCUMENT_TEXT_CHARS: usize = 160_000;
-#[allow(dead_code)]
 const RETRIEVAL_SNIPPET_CHARS: usize = 260;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,7 +67,6 @@ pub(crate) struct DocumentEmbeddingSummary {
     pub model_version: String,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DocumentChunkMatch {
@@ -290,6 +295,137 @@ pub(crate) fn retrieve_document_chunks_with_embedding(
     matches.truncate(limit);
 
     Ok(matches)
+}
+
+/// Lexical (BM25, FTS5) retrieval over document chunk text and application
+/// metadata values, combined into one ranked list. Has no model dependency,
+/// so unlike `retrieve_document_chunks`/`retrieve_document_chunks_with_embedding`
+/// it keeps working when the embedding provider is unavailable.
+///
+/// Per AGENTS.md §26.1, this deliberately does not filter tokens against a
+/// stopword list: BM25's IDF term already down-weights frequent tokens, which
+/// is the data-driven equivalent of a stopword list without hardcoding one.
+pub(crate) fn retrieve_document_chunks_lexical(
+    repository: &Repository,
+    query: &NormalizedQuery,
+    detected_application_id: Option<&str>,
+    limit: usize,
+) -> CapabilityDiscoveryResult<Vec<DocumentChunkMatch>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+
+    let Some(fts_match_query) = fts5_prefix_match_query(&query.tokens) else {
+        return Ok(Vec::new());
+    };
+
+    let chunk_hits =
+        repository.search_document_chunks_fts(&fts_match_query, detected_application_id, limit)?;
+    let metadata_hits = repository.search_application_metadata_fts(
+        &fts_match_query,
+        detected_application_id,
+        limit,
+    )?;
+
+    let mut matches = Vec::with_capacity(chunk_hits.len() + metadata_hits.len());
+
+    matches.extend(chunk_hits.into_iter().map(|hit| DocumentChunkMatch {
+        snippet: limit_chars(&hit.chunk.text, RETRIEVAL_SNIPPET_CHARS),
+        detected_application: hit.detected_application,
+        documentation_source: hit.documentation_source,
+        chunk: hit.chunk,
+        score: normalize_bm25_score(hit.bm25_score),
+    }));
+
+    matches.extend(metadata_hits.into_iter().map(|hit| {
+        let (documentation_source, chunk) = synthetic_metadata_chunk(&hit.metadata);
+
+        DocumentChunkMatch {
+            snippet: limit_chars(&chunk.text, RETRIEVAL_SNIPPET_CHARS),
+            detected_application: hit.detected_application,
+            documentation_source,
+            chunk,
+            score: normalize_bm25_score(hit.bm25_score),
+        }
+    }));
+
+    matches.sort_by(|left, right| {
+        right
+            .score
+            .partial_cmp(&left.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                left.detected_application
+                    .name
+                    .cmp(&right.detected_application.name)
+            })
+            .then_with(|| {
+                left.documentation_source
+                    .id
+                    .cmp(&right.documentation_source.id)
+            })
+            .then_with(|| left.chunk.chunk_index.cmp(&right.chunk.chunk_index))
+    });
+    matches.truncate(limit);
+
+    Ok(matches)
+}
+
+/// Builds an FTS5 MATCH expression from already-normalized query tokens:
+/// each token is quoted (neutralizing FTS5 operator syntax like `AND`/`NOT`/
+/// column filters the user might type by accident) and suffixed with `*` for
+/// prefix matching, then the terms are joined with `OR` so multi-word queries
+/// stay tolerant of partial matches instead of requiring every token to hit.
+fn fts5_prefix_match_query(tokens: &[String]) -> Option<String> {
+    let terms = tokens
+        .iter()
+        .map(|token| token.trim())
+        .filter(|token| !token.is_empty())
+        .map(|token| format!("\"{}\"*", token.replace('"', "\"\"")))
+        .collect::<Vec<_>>();
+
+    (!terms.is_empty()).then(|| terms.join(" OR "))
+}
+
+/// SQLite's `bm25()` returns a more-negative-is-better score. Everything
+/// downstream of retrieval (RRF fusion, `DocumentChunkMatch` sort order)
+/// expects higher-is-better, so the sign is normalized here at the function
+/// boundary rather than leaking SQLite's convention further into the app.
+fn normalize_bm25_score(bm25_score: f64) -> f64 {
+    -bm25_score
+}
+
+/// Wraps an `application_metadata` hit in the same `(DocumentationSourceRecord,
+/// DocumentChunkRecord)` shape a real document chunk has, so metadata search
+/// hits (e.g. `NSMicrophoneUsageDescription`) can flow through
+/// `DocumentChunkMatch` and hybrid retrieval without a second match type.
+fn synthetic_metadata_chunk(
+    metadata: &ApplicationMetadataRecord,
+) -> (DocumentationSourceRecord, DocumentChunkRecord) {
+    let documentation_source = DocumentationSourceRecord {
+        id: format!(
+            "application-metadata-source:{}",
+            metadata.detected_application_id
+        ),
+        detected_application_id: metadata.detected_application_id.clone(),
+        source_type: "application_metadata".to_string(),
+        source_reference: metadata.metadata_key.clone(),
+        title: None,
+        collected_at: metadata.collected_at.clone(),
+    };
+    let chunk = DocumentChunkRecord {
+        id: format!("application-metadata-chunk:{}", metadata.id),
+        documentation_source_id: documentation_source.id.clone(),
+        detected_application_id: metadata.detected_application_id.clone(),
+        chunk_index: 0,
+        text: metadata.metadata_value.clone(),
+        text_hash: stable_hash(&metadata.metadata_value),
+        parser_version: METADATA_SYNTHETIC_CHUNK_VERSION.to_string(),
+        chunker_version: METADATA_SYNTHETIC_CHUNK_VERSION.to_string(),
+        created_at: metadata.collected_at.clone(),
+    };
+
+    (documentation_source, chunk)
 }
 
 pub(crate) fn structured_metadata_summary(
@@ -1068,6 +1204,146 @@ mod tests {
         assert!(matches[0].snippet.contains("Resize images"));
 
         Ok(())
+    }
+
+    #[test]
+    fn lexical_retrieval_finds_chunks_with_no_embedding_provider_dependency() -> DatabaseResult<()>
+    {
+        let repository = repository_with_source_text(
+            "lexical",
+            "Record audio from the built-in microphone and save it as a file.",
+        )?;
+        let source = repository
+            .list_documentation_sources("detected-fixture")?
+            .remove(0);
+        ensure_document_index_for_source(&repository, &source, None)?;
+
+        let matches =
+            retrieve_document_chunks_lexical(&repository, &fixture_query(&["microphone"]), None, 5)
+                .expect("lexical retrieval should succeed");
+
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].detected_application.id, "detected-fixture");
+        assert!(matches[0].snippet.contains("microphone"));
+        assert!(matches[0].score > 0.0, "bm25 sign should be normalized");
+
+        Ok(())
+    }
+
+    #[test]
+    fn lexical_retrieval_matches_word_forms_by_prefix() -> DatabaseResult<()> {
+        let repository = repository_with_source_text(
+            "lexical-prefix",
+            "Список підключених мікрофонів показано в налаштуваннях звуку.",
+        )?;
+        let source = repository
+            .list_documentation_sources("detected-fixture")?
+            .remove(0);
+        ensure_document_index_for_source(&repository, &source, None)?;
+
+        let matches =
+            retrieve_document_chunks_lexical(&repository, &fixture_query(&["мікрофон"]), None, 5)
+                .expect("lexical retrieval should succeed");
+
+        assert_eq!(matches.len(), 1);
+        assert!(matches[0].snippet.contains("мікрофонів"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn lexical_retrieval_finds_application_metadata_values() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_detected_application(&detected_application())?;
+        repository.upsert_application_metadata(&metadata(
+            "metadata-mic-usage",
+            "NSMicrophoneUsageDescription",
+            "QuickTime Player needs microphone access to record audio.",
+        ))?;
+
+        let matches =
+            retrieve_document_chunks_lexical(&repository, &fixture_query(&["microphone"]), None, 5)
+                .expect("lexical retrieval should succeed");
+
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].detected_application.id, "detected-fixture");
+        assert_eq!(
+            matches[0].documentation_source.source_type,
+            "application_metadata"
+        );
+        assert_eq!(
+            matches[0].documentation_source.source_reference,
+            "NSMicrophoneUsageDescription"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn lexical_retrieval_joins_multi_token_queries_with_or() -> DatabaseResult<()> {
+        let repository = repository_with_source_text(
+            "lexical-or",
+            "Merge several PDF files into a single document.",
+        )?;
+        let source = repository
+            .list_documentation_sources("detected-fixture")?
+            .remove(0);
+        ensure_document_index_for_source(&repository, &source, None)?;
+
+        let matches = retrieve_document_chunks_lexical(
+            &repository,
+            &fixture_query(&["мікрофон", "pdf"]),
+            None,
+            5,
+        )
+        .expect("lexical retrieval should succeed");
+
+        assert_eq!(
+            matches.len(),
+            1,
+            "a query should still match on the token that hits, not require every token"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn lexical_retrieval_returns_empty_for_empty_tokens() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+
+        let matches = retrieve_document_chunks_lexical(&repository, &fixture_query(&[]), None, 5)
+            .expect("lexical retrieval should succeed");
+
+        assert!(matches.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn lexical_retrieval_escapes_double_quotes_in_tokens() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+
+        let matches = retrieve_document_chunks_lexical(
+            &repository,
+            &fixture_query(&["\"; DROP TABLE document_chunks_fts; --"]),
+            None,
+            5,
+        )
+        .expect("a quote-containing token should not break the FTS5 query");
+
+        assert!(matches.is_empty());
+        assert_eq!(repository.count_document_chunks()?, 0);
+
+        Ok(())
+    }
+
+    fn fixture_query(tokens: &[&str]) -> crate::query_normalization::NormalizedQuery {
+        crate::query_normalization::NormalizedQuery {
+            original: tokens.join(" "),
+            normalized: tokens.join(" "),
+            language: crate::query_normalization::QueryLanguage::Unknown,
+            tokens: tokens.iter().map(|token| token.to_string()).collect(),
+        }
     }
 
     #[test]

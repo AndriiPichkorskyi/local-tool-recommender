@@ -138,6 +138,27 @@ pub struct DocumentChunkEmbeddingJoinRecord {
     pub embedding: DocumentChunkEmbeddingRecord,
 }
 
+/// A `document_chunks_fts` hit joined back to its chunk, source, and
+/// detected application. `bm25_score` is the raw SQLite bm25() value: more
+/// negative is a better match.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocumentChunkFtsMatchRecord {
+    pub chunk: DocumentChunkRecord,
+    pub documentation_source: DocumentationSourceRecord,
+    pub detected_application: DetectedApplicationRecord,
+    pub bm25_score: f64,
+}
+
+/// An `application_metadata_fts` hit joined back to its metadata row and
+/// detected application. Same bm25 sign convention as
+/// `DocumentChunkFtsMatchRecord`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplicationMetadataFtsMatchRecord {
+    pub metadata: ApplicationMetadataRecord,
+    pub detected_application: DetectedApplicationRecord,
+    pub bm25_score: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapabilityEvidenceRecord {

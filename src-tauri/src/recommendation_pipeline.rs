@@ -8,11 +8,12 @@ use serde::Serialize;
 
 use crate::candidate_resolution::{self, CandidateResolutionError};
 use crate::capability_discovery::{
-    self, CapabilityEmbeddingProvider, SemanticRejectionReason, SemanticShortlistResolverProvider,
-    SEEDED_CAPABILITY_ORIGIN,
+    self, CapabilityDiscoveryError, CapabilityEmbeddingProvider, SemanticRejectionReason,
+    SemanticShortlistResolverProvider, SEEDED_CAPABILITY_ORIGIN,
 };
 use crate::database::models::{CapabilityExampleRecord, CapabilityRecord};
 use crate::database::Repository;
+use crate::hybrid_retrieval::{document_matches_from_lexical, hybrid_retrieve, DocumentMatch};
 use crate::keyword_intent_engine::{
     IntentClassification, IntentClassificationStatus, IntentExample, KeywordIntentEngine,
     KeywordIntentEngineError, KEYWORD_FAST_PATH_INTENT_METHOD,
@@ -23,6 +24,10 @@ use crate::recommendation_explanation::{self, ExplainedRecommendation};
 use crate::recommendation_ranking;
 
 pub type RecommendationPipelineResultValue<T> = Result<T, RecommendationPipelineError>;
+
+/// Document/metadata evidence found for this query, independent of whether
+/// a capability was resolved. See `hybrid_retrieval::hybrid_retrieve`.
+const DOCUMENT_MATCH_LIMIT: usize = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,8 +43,15 @@ pub struct RecommendationPipelineResult {
     pub recommendations: Vec<ExplainedRecommendation>,
     /// Which stage rejected the query, when `status` is not `Recommendations`.
     /// One of `gate_rejected`, `below_min_score`, `no_candidates`,
-    /// `semantic_unavailable`, or `None` when the query matched.
+    /// `semantic_unavailable`, `documents_found`, or `None` when the query
+    /// matched.
     pub rejection_reason: Option<String>,
+    /// Document/application-metadata evidence from hybrid retrieval,
+    /// additive to `recommendations`. Populated whenever hybrid retrieval
+    /// finds matching text, including when `status` is not
+    /// `Recommendations` -- this is what lets an out-of-catalog query like
+    /// `мікрофон` return something even though no capability matches it.
+    pub document_matches: Vec<DocumentMatch>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -92,6 +104,14 @@ impl From<CandidateResolutionError> for RecommendationPipelineError {
     }
 }
 
+impl From<CapabilityDiscoveryError> for RecommendationPipelineError {
+    fn from(error: CapabilityDiscoveryError) -> Self {
+        Self::Repository {
+            message: error.to_string(),
+        }
+    }
+}
+
 pub(crate) fn get_recommendations_for_query(
     repository: &Repository,
     platform: &str,
@@ -122,12 +142,25 @@ where
         local_model_provider,
     );
     let intent = resolved_intent.intent;
+    let document_matches = document_matches_for_query(
+        repository,
+        &normalized_query,
+        &capabilities,
+        platform,
+        &intent,
+        local_model_provider,
+    )?;
 
     if intent.status == IntentClassificationStatus::Unknown {
         let (status, rejection_reason) = if resolved_intent.semantic_unavailable {
             (
                 RecommendationPipelineStatus::SemanticUnavailable,
                 Some(SEMANTIC_UNAVAILABLE_REJECTION_REASON.to_string()),
+            )
+        } else if !document_matches.is_empty() {
+            (
+                RecommendationPipelineStatus::UnknownIntent,
+                Some(DOCUMENTS_FOUND_REJECTION_REASON.to_string()),
             )
         } else {
             (
@@ -153,6 +186,7 @@ where
             candidate_count: 0,
             recommendations: Vec::new(),
             rejection_reason,
+            document_matches,
         });
     }
 
@@ -176,6 +210,7 @@ where
             candidate_count,
             recommendations: Vec::new(),
             rejection_reason: Some(NO_CANDIDATES_REJECTION_REASON.to_string()),
+            document_matches,
         });
     }
 
@@ -204,12 +239,67 @@ where
         candidate_count,
         recommendations,
         rejection_reason,
+        document_matches,
     })
+}
+
+/// Populates `document_matches`. When a capability already resolved
+/// (keyword fast path or semantic match), only the cheap, model-free
+/// lexical channel runs: that query already has a confident answer, so
+/// document evidence is a nice-to-have, not worth a second round of
+/// embedding calls on top of what `resolve_intent` already paid for one
+/// value, or the fast path's deliberately zero-cost invariant (see
+/// `keyword_fast_path_does_not_call_embedding_or_qwen`).
+///
+/// When intent resolution came back `Unknown`, full hybrid retrieval (all
+/// three channels) runs: this is the case the Phase 2a brief targets --
+/// `мікрофон` has no capability to match, so document/metadata evidence is
+/// the only thing that can make the query return anything at all. If the
+/// embedding provider is down, `hybrid_retrieve` degrades to lexical-only on
+/// its own (matching `classify_intent_with_semantic_retrieval_outcome`'s
+/// existing convention of treating any semantic-retrieval failure as
+/// "unavailable" rather than a hard error).
+fn document_matches_for_query<P>(
+    repository: &Repository,
+    normalized_query: &crate::query_normalization::NormalizedQuery,
+    capabilities: &[CapabilityRecord],
+    platform: &str,
+    intent: &IntentClassification,
+    local_model_provider: &P,
+) -> RecommendationPipelineResultValue<Vec<DocumentMatch>>
+where
+    P: CapabilityEmbeddingProvider,
+{
+    if intent.status != IntentClassificationStatus::Unknown {
+        let chunk_matches = crate::document_knowledge::retrieve_document_chunks_lexical(
+            repository,
+            normalized_query,
+            None,
+            DOCUMENT_MATCH_LIMIT,
+        )?;
+
+        return Ok(document_matches_from_lexical(chunk_matches));
+    }
+
+    let outcome = hybrid_retrieve(
+        repository,
+        normalized_query,
+        capabilities,
+        platform,
+        None,
+        DOCUMENT_MATCH_LIMIT,
+        local_model_provider,
+    )?;
+
+    Ok(outcome.document_matches())
 }
 
 const NO_CANDIDATES_REJECTION_REASON: &str = "no_candidates";
 const SEMANTIC_UNAVAILABLE_REJECTION_REASON: &str = "semantic_unavailable";
 const BELOW_MIN_SCORE_REJECTION_REASON: &str = "below_min_score";
+/// No capability resolved, but hybrid retrieval found matching document or
+/// application-metadata evidence anyway -- `document_matches` is non-empty.
+const DOCUMENTS_FOUND_REJECTION_REASON: &str = "documents_found";
 
 #[derive(Clone, Debug, PartialEq)]
 struct ResolvedIntent {
@@ -344,7 +434,8 @@ mod tests {
         DISCOVERED_CAPABILITY_ORIGIN, SEMANTIC_INTENT_METHOD, SEMANTIC_SHORTLIST_RESOLVER_METHOD,
     };
     use crate::database::models::{
-        CapabilityEvidenceRecord, CapabilityRecord, DetectedApplicationRecord,
+        ApplicationMetadataRecord, CapabilityEvidenceRecord, CapabilityRecord,
+        DetectedApplicationRecord, DocumentChunkRecord, DocumentationSourceRecord,
     };
     use crate::database::{seed_initial_data, DatabaseResult, Repository};
     use crate::keyword_intent_engine::KEYWORD_FAST_PATH_INTENT_METHOD;
@@ -385,6 +476,28 @@ mod tests {
         _language: String,
         query: String,
         capability_id: String,
+    }
+
+    /// Raw shape of every record in `evaluation/intent-dataset/queries.json`,
+    /// including the Phase 2a §2.5 `intent-doc-*` document-match regression
+    /// additions (e.g. `мікрофон`), which have no capability in the seeded
+    /// catalog and so no `capabilityId` -- see
+    /// `evaluation/intent-dataset/README.md`. Used only to filter the
+    /// original 120-query supported set out of the full dataset for
+    /// `hybrid_router_keeps_seeded_dataset_on_keyword_fast_path`, which
+    /// specifically asserts that every one of those (and only those)
+    /// queries is resolved without ever calling the embedding/local-model
+    /// provider.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct RawIntentDatasetRecord {
+        id: String,
+        #[serde(rename = "language")]
+        _language: String,
+        query: String,
+        capability_id: Option<String>,
+        #[allow(dead_code)]
+        expected_application_identifier: Option<String>,
     }
 
     #[test]
@@ -584,6 +697,121 @@ mod tests {
         assert_eq!(result.candidate_count, 0);
         assert!(result.recommendations.is_empty());
         assert_eq!(result.rejection_reason.as_deref(), Some("below_min_score"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_intent_with_metadata_evidence_reports_documents_found() -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        repository.upsert_detected_application(&detected_application(
+            "detected-quicktime",
+            "QuickTime Player",
+            None,
+        ))?;
+        repository.upsert_application_metadata(&ApplicationMetadataRecord {
+            id: "metadata-quicktime-mic".to_string(),
+            detected_application_id: "detected-quicktime".to_string(),
+            source_type: "info_plist".to_string(),
+            metadata_key: "NSMicrophoneUsageDescription".to_string(),
+            metadata_value: "QuickTime Player needs microphone access to record audio.".to_string(),
+            collected_at: "2026-08-09 12:00:00".to_string(),
+        })?;
+        let provider = LowRelevanceSemanticProvider::default();
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "microphone",
+            &provider,
+        )?;
+
+        assert_eq!(result.status, RecommendationPipelineStatus::UnknownIntent);
+        assert_eq!(result.intent.capability_id, None);
+        assert_eq!(result.rejection_reason.as_deref(), Some("documents_found"));
+        assert_eq!(result.document_matches.len(), 1);
+        assert_eq!(
+            result.document_matches[0].detected_application.id,
+            "detected-quicktime"
+        );
+        assert!(result.recommendations.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn keyword_fast_path_result_still_surfaces_lexical_document_matches() -> DatabaseResult<()> {
+        let repository = seeded_repository_with_candidate(
+            "detected-screenshot",
+            "Screenshot",
+            Some("macos-screenshot"),
+            "screen.capture",
+            0.95,
+        )?;
+        repository.upsert_detected_application(&detected_application(
+            "detected-quicktime",
+            "QuickTime Player",
+            None,
+        ))?;
+        repository.upsert_documentation_source(&documentation_source("detected-quicktime"))?;
+        repository.upsert_document_chunk(&document_chunk(
+            "detected-quicktime",
+            "Take a screenshot of your Mac using the QuickTime menu bar item.",
+        ))?;
+        let provider = PanicSemanticProvider;
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "take a screenshot",
+            &provider,
+        )?;
+
+        assert_eq!(result.intent.method, KEYWORD_FAST_PATH_INTENT_METHOD);
+        assert_eq!(result.status, RecommendationPipelineStatus::Recommendations);
+        assert_eq!(result.document_matches.len(), 1);
+        assert_eq!(
+            result.document_matches[0].detected_application.id,
+            "detected-quicktime"
+        );
+        assert_eq!(
+            result.document_matches[0].channels,
+            vec![crate::hybrid_retrieval::RetrievalChannel::Lexical]
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn semantic_unavailable_still_surfaces_lexical_document_matches() -> DatabaseResult<()> {
+        let repository = seeded_repository()?;
+        repository.upsert_detected_application(&detected_application(
+            "detected-quicktime",
+            "QuickTime Player",
+            None,
+        ))?;
+        repository.upsert_documentation_source(&documentation_source("detected-quicktime"))?;
+        repository.upsert_document_chunk(&document_chunk(
+            "detected-quicktime",
+            "Record audio from the built-in microphone.",
+        ))?;
+
+        let result = get_recommendations_for_query_with_provider(
+            &repository,
+            PLATFORM,
+            "microphone",
+            &UnavailableLocalModelProvider,
+        )?;
+
+        assert_eq!(
+            result.status,
+            RecommendationPipelineStatus::SemanticUnavailable
+        );
+        assert_eq!(result.document_matches.len(), 1);
+        assert_eq!(
+            result.document_matches[0].detected_application.id,
+            "detected-quicktime"
+        );
 
         Ok(())
     }
@@ -883,8 +1111,19 @@ mod tests {
         let repository = seeded_repository()?;
         let provider = PanicSemanticProvider;
         let records =
-            serde_json::from_str::<Vec<SupportedIntentRecord>>(SUPPORTED_INTENT_DATASET_JSON)
-                .expect("supported intent fixture should parse");
+            serde_json::from_str::<Vec<RawIntentDatasetRecord>>(SUPPORTED_INTENT_DATASET_JSON)
+                .expect("supported intent fixture should parse")
+                .into_iter()
+                .filter(|record| !record.id.starts_with("intent-doc-"))
+                .map(|record| SupportedIntentRecord {
+                    _id: record.id,
+                    _language: record._language,
+                    query: record.query,
+                    capability_id: record
+                        .capability_id
+                        .expect("non intent-doc-* dataset records must have a capabilityId"),
+                })
+                .collect::<Vec<_>>();
 
         assert_eq!(records.len(), 120);
 
@@ -1630,6 +1869,31 @@ mod tests {
             confidence,
             inference_method: "curated".to_string(),
             collected_at: "2026-08-09 12:00:00".to_string(),
+        }
+    }
+
+    fn documentation_source(detected_application_id: &str) -> DocumentationSourceRecord {
+        DocumentationSourceRecord {
+            id: format!("source-{detected_application_id}"),
+            detected_application_id: detected_application_id.to_string(),
+            source_type: "local_html".to_string(),
+            source_reference: format!("/Applications/{detected_application_id}.app/help.html"),
+            title: None,
+            collected_at: "2026-08-09 12:00:00".to_string(),
+        }
+    }
+
+    fn document_chunk(detected_application_id: &str, text: &str) -> DocumentChunkRecord {
+        DocumentChunkRecord {
+            id: format!("chunk-{detected_application_id}"),
+            documentation_source_id: format!("source-{detected_application_id}"),
+            detected_application_id: detected_application_id.to_string(),
+            chunk_index: 0,
+            text: text.to_string(),
+            text_hash: format!("hash-{detected_application_id}"),
+            parser_version: "test-parser-v1".to_string(),
+            chunker_version: "test-chunker-v1".to_string(),
+            created_at: "2026-08-09 12:00:00".to_string(),
         }
     }
 

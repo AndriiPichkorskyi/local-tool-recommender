@@ -953,6 +953,45 @@ kbd {
   font-weight: 700;
 }
 
+.document-matches {
+  margin-top: 14px;
+  text-align: left;
+}
+
+.document-matches__heading {
+  color: #4d5751;
+  font-size: 0.78rem;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.document-matches__list {
+  margin-top: 8px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  list-style: none;
+}
+
+.document-matches__item {
+  padding: 10px 12px;
+  background: #fbfcfa;
+  border: 1px solid #e1e6df;
+  border-radius: 8px;
+}
+
+.document-matches__app {
+  color: #247f6d;
+  font-size: 0.82rem;
+  font-weight: 800;
+}
+
+.document-matches__snippet {
+  margin-top: 2px;
+  color: #4d5b55;
+  font-size: 0.82rem;
+}
+
 .instruction-panel,
 .permission-dialog {
   padding: 18px;
