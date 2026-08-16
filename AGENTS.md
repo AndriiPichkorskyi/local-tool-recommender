@@ -1018,6 +1018,11 @@ The core MVP must not depend on network access to function.
 
 Screen analysis is secondary to the primary recommendation flow.
 
+**Deferred.** Screen analysis and the visual walkthrough are out of scope
+for the current body of work. They are reconsidered only after the
+retrieval and answer-generation flow is complete, and only if time allows.
+Do not begin work here without an explicit scope change.
+
 If implemented in the MVP:
 
 - it is initiated explicitly by the user;
@@ -1174,6 +1179,51 @@ that named a key which does not exist while omitting one that does. See
 
 When a list feels necessary, first measure the real corpus on the machine and
 justify the choice from data — not from documentation or recall.
+
+### 26.2. Capabilities Are Read From the OS, Never Authored
+
+**The capability catalog is derived from what the operating system declares
+about itself. It is not hand-written, and it is not invented by a model
+summarizing prose.**
+
+On macOS the primary source is `/System/Library/Automator/*.action`: each
+bundle declares a user-performable operation with a name, a summary,
+keywords, an owning application, and typed input/output (`AMAccepts` /
+`AMProvides`). Secondary structured sources are `Info.plist` declarations
+(`NS*UsageDescription`, `LSApplicationCategoryType`, `NSServices`, UTI
+declarations). Equivalent structured sources must be identified per platform
+behind the existing platform adapter.
+
+Consequences that are binding:
+
+- A capability row whose `origin` is `seeded` is legacy. Do not add to it.
+- Localized names come from the OS's own localization data
+  (`InfoPlist.loctable`, `<locale>.lproj/InfoPlist.strings`), never from a
+  translation step. The OS ships better translations than a local model
+  produces, at no latency cost.
+- Translation belongs at answer generation, where the model is already being
+  called — not at indexing time and not on the query path.
+- The locale to collect is read from the OS at runtime. Do not enumerate
+  languages in code.
+
+Background: the project began from the assumption that applications ship
+local documentation to index. Measured on a real machine, 46 of 46 macOS
+system applications declare `CFBundleHelpBookFolder` and none ship the
+content — Help Viewer fetches it from the network. The OS does, however,
+declare 227 Automator actions locally. See
+`docs/os-derived-capability-catalog.md` and
+`docs/research/decision-log-database.md` §8.
+
+### 26.3. A Local Model Is Required
+
+The application requires a running local model provider (Ollama) for
+embeddings and for answer generation. This is a hard dependency, not a
+degraded-mode option.
+
+When the provider is unavailable the app states this plainly and points the
+user at installation. It does not silently fall back to a partial result.
+This does not weaken §25's exclusion of a *mandatory cloud* LLM: the
+requirement is local and offline.
 
 ---
 

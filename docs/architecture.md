@@ -25,20 +25,56 @@ real persisted detected application data for scanner/sync/evidence
 verification, and its filter remains a detected-application filter rather than
 an intent search box.
 
-Week 4 architectural boundary update:
+## Week 5 architectural update — read this first
 
-- Full dynamic capability discovery and full semantic coverage require Local AI
-  through the configured local runtime/provider.
-- Local AI is not required for every function: seeded/reference Keyword Fast
-  Path queries remain usable without Local AI, and valid persisted deterministic
-  Device Knowledge may still support recommendations.
-- Device Knowledge is the persisted device-specific knowledge in the existing
-  SQLite/repository model. It is not a separate database or schema abstraction.
-- Current implementation details in this document must be read separately from
-  target lifecycle behavior. Automatic first-run indexing is implemented as a
-  bounded base device-analysis stage plus non-blocking Local AI enrichment, and
-  subsequent starts now perform lightweight application inventory reconciliation
+Four measured findings changed the architecture during week 5. Where the
+sections below contradict this block, **this block is current** and the older
+text is retained only as a record of the previous design.
+
+**1. Retrieval is hybrid and document-first, not capability-first.**
+Search runs three channels fused by Reciprocal Rank Fusion (`k = 60`):
+SQLite FTS5 over document chunks and application metadata, vector search over
+document-chunk embeddings, and vector search over capability embeddings. A
+per-channel relevance floor is applied before fusion, so a query with no real
+match returns nothing rather than the nearest available candidates. Superseded:
+the hard specificity gate described in §8 (a hardcoded 25-word action list) was
+removed — it made every noun-only query unreachable regardless of score.
+
+**2. Capabilities are read from the OS, never authored.**
+The hand-written 12-capability seed catalog is legacy. The capability catalog is
+now collected from `/System/Library/Automator/*.action` — 227 actions on the
+reference machine, each declaring a name, summary, keywords, an owning
+application, and typed input/output (`AMAccepts` / `AMProvides`). Localized
+names come from the OS's own `InfoPlist.loctable`. See `AGENTS.md` §26.2 and
+`docs/os-derived-capability-catalog.md`.
+
+**3. macOS system applications ship no local documentation.**
+Measured: 46 of 46 system apps declare `CFBundleHelpBookFolder`; none ship the
+content. Help Viewer fetches it from the network. Consequence: `Info.plist`
+metadata is the primary local signal for system applications, not help books.
+The local documentation corpus that does exist is third-party developer tooling.
+See `docs/research/decision-log-database.md` §8.
+
+**4. Document indexing is independent of Local AI.**
+Chunking and FTS indexing run inside the device-analysis scan, before and
+independent of LLM enrichment. Previously chunking happened only inside the LLM
+analysis loop, so stopping enrichment left the search index empty.
+
+Standing boundaries that did not change:
+
+- Device Knowledge is persisted device-specific state in the existing
+  SQLite/repository model, not a separate database or schema abstraction.
+- Subsequent starts perform lightweight application inventory reconciliation
   before deciding whether expensive Device Knowledge work is needed.
+
+Changed boundary: a local model provider is now a hard requirement rather than
+an optional enhancement. See `AGENTS.md` §26.3. Text below describing a usable
+keyword-only degraded mode reflects the previous design.
+
+Schema version is **12**. Tables added since the week 4 text: `document_chunks_fts`,
+`application_metadata_fts`, `capabilities_fts`, `capability_io`,
+`capability_localizations`, plus `source_application` and `category` columns on
+`capabilities` and an `automator` value for `capabilities.origin`.
 
 ## 1. Architecture Overview
 
@@ -65,80 +101,69 @@ Repository layer
 SQLite
 ```
 
-Target MVP pipeline:
+Target MVP pipeline (week 5 revision):
 
 ```text
-                         LOCAL DEVICE
-                              |
-                  +-----------+-----------+
-                  |                       |
-           Platform Adapter       Application Scanner
-                  |                       |
-                  +-----------+-----------+
+INDEXING — deterministic, no generative model, runs during device analysis
+
+           Platform Adapter + Application Scanner
                               |
                               v
                    Detected Applications
                               |
-                              v
-                    Metadata Collectors
+        +---------------------+---------------------+
+        |                     |                     |
+        v                     v                     v
+ Info.plist metadata   Automator actions    Documentation files
+ (NS*UsageDescription, (AMName, AMKeywords, (third-party bundles;
+  LSApplicationCategory, AMAccepts/Provides,  system apps ship none)
+  localized names)       localized names)             |
+        |                     |                       v
+        |                     v                  Chunking
+        |            Capability Catalog               |
+        |                     |                       |
+        +---------------------+-----------------------+
                               |
                               v
-                Documentation Collectors
-                              |
-                              v
-              Local AI Capability Extractor
-                              |
-                              v
-                   Capability Proposals
-                              |
-                              v
-             Canonical Capability Catalog
-                              |
-                              v
-                    Capability Evidence
-                              |
-                              v
-                  Capability Embeddings
+                    FTS5 index + embeddings
                               |
                               v
                            SQLite
-                              |
-                              |
-User Query -> Normalization   |
-                |             |
-                v             |
-       Keyword Intent Engine  |
-     accepted seeded?         |
-       | yes      | no        |
-       v          v           |
- Capability   Query Embedding |
-       |          |           |
-       |          v           |
-       |  Semantic Capability Search
-       |          |
-       |          v
-       |  Optional Qwen Shortlist Resolver
-       |          |
-       +----------+
-                |
-                v
-       Capability / Unknown
-                |
-                v
-        Candidate Resolver
-                |
-                v
-     Deterministic Ranking
-                |
-                v
-      Explanation Generator
-                |
-                v
- Explainable Recommendations
-                |
-                v
-       Launch / Instruction
+
+QUERY — seconds
+
+User Query
+    |
+    v
+Normalization (language detection, tokens)
+    |
+    v
++---------------+-------------------+-------------------+
+| FTS5 / BM25   | vector over       | vector over       |
+| chunks +      | document chunks   | capabilities      |
+| metadata +    |                   |                   |
+| capabilities  |                   |                   |
++---------------+-------------------+-------------------+
+    |  per-channel relevance floor applied before fusion
+    v
+Reciprocal Rank Fusion (k = 60)
+    |
+    v
+Top-K matches grouped by detected application
+    |
+    +--> nothing clears the floor --> explicit "not found"
+    |
+    v
+Single local-model call: select the application and generate
+steps, grounded only in the retrieved snippets
+    |
+    v
+Application + steps + citations to the source document
 ```
+
+Capabilities remain in the model as a ranking facet and a grouping label. They
+are no longer a mandatory routing key, so a query with no matching capability
+can still return an application backed by document or metadata evidence.
 
 Current status of that target:
 
@@ -162,10 +187,24 @@ Current status of that target:
   Ollama local-AI provider integration, keyword-fast-path hybrid intent routing,
   selected-model persistence, backend-owned automatic Local AI enrichment
   status, Device Knowledge completeness diagnostics, and seed catalog data.
-- Planned: system-tool discovery, richer alias data if needed, Windows/Linux
-  metadata collectors, application launching, broader calibrated semantic
-  evaluation, grounded walkthrough generation over retrieved document chunks,
-  and optional screen OCR.
+- Implemented in week 5, in addition to the list above: pattern-based
+  `NS*UsageDescription` / `LSApplicationCategoryType` metadata collection;
+  document chunking and FTS indexing decoupled from Local AI enrichment; SQLite
+  FTS5 indexes over document chunks, application metadata, and the capability
+  catalog; lexical retrieval with prefix matching and FTS5 `snippet()` excerpts;
+  Reciprocal Rank Fusion across lexical and vector channels with per-channel
+  relevance floors; a shared dimension-guarded vector math module; the macOS
+  Automator capability collector with localized names and typed I/O edges; and
+  an additive `documentMatches` field on the pipeline result so evidence can be
+  returned when no capability resolves.
+- Planned: linking Automator capabilities to detected applications through
+  `AMApplication` (211 of 227 actions name one, but no `capability_evidence`
+  rows exist for them yet); embedding `application_metadata` so a query in one
+  language can reach metadata written in another; localized application display
+  names; grounded step generation at query time; system-tool discovery;
+  application launching; Windows/Linux metadata collectors; official online
+  documentation as a fallback for system applications that ship none.
+- Deferred: screen capture and OCR, the visual walkthrough (`AGENTS.md` §23).
 
 ## 2. Frontend / Backend Boundary
 
@@ -934,7 +973,27 @@ provenance-preserving evidence persistence.
 
 ## 8. Intent Detection Architecture
 
-Implemented production intent flow:
+> **Partly superseded in week 5.** Three changes apply to everything below.
+>
+> The hard specificity gate is gone. `query_is_specific_enough_for_semantic_acceptance`
+> and its hardcoded 25-word bilingual action list were removed: a one- or
+> two-token query was rejected before its similarity score was ever consulted,
+> which made every noun-only query (`мікрофон`, `скріншот`, `pdf`) unreachable
+> no matter what the catalog contained. Short queries now get a modest threshold
+> increase instead of a categorical rejection.
+>
+> Intent resolution is no longer the only path to an answer. Hybrid retrieval
+> runs alongside it and populates `documentMatches`, so a query that resolves to
+> no capability can still return applications backed by document or metadata
+> evidence. `rejectionReason` reports which stage rejected a query
+> (`gate_rejected`, `below_min_score`, `no_candidates`, `semantic_unavailable`,
+> `documents_found`) and is surfaced in the UI.
+>
+> The keyword engine is no longer described as a usable degraded mode. A local
+> model provider is required (`AGENTS.md` §26.3), and the seeded capability
+> catalog the keyword engine is built from is legacy (`AGENTS.md` §26.2).
+
+Implemented production intent flow (pre-week-5 design, retained for reference):
 
 ```text
 Natural-language query
@@ -1945,7 +2004,45 @@ Responsibility:
   a user-selectable persisted setting.
 - Does not store query history, feedback history, or model artifacts.
 
-Current seed data:
+### Tables added in week 5
+
+Schema version is 12. The following tables are not described in the
+per-table sections above.
+
+`capability_io` — typed input/output edges for a capability, collected from an
+Automator action's `AMAccepts` / `AMProvides`. Columns: `capability_id`,
+`direction` (`accepts` | `provides`), `uti_type`. 49 distinct UTI types were
+observed across 227 actions on the reference machine. These edges turn the flat
+capability list into a typed graph: an action producing `public.image` can be
+chained to one consuming it.
+
+`capability_localizations` — one row per capability per additional locale,
+holding the localized name and description. Populated from the OS's own
+`InfoPlist.loctable`, not from a translation step. The locale collected is the
+one the OS reports at runtime, plus English as canonical.
+
+`capabilities` gained `source_application` (from `AMApplication`) and `category`
+(from `AMCategory`), and `origin` gained the value `automator` alongside
+`seeded` and `discovered`.
+
+`document_chunks_fts`, `application_metadata_fts`, `capabilities_fts` — SQLite
+FTS5 virtual tables providing lexical retrieval, kept in sync by triggers and
+backfilled for pre-existing rows. All three are standalone rather than
+external-content tables: `document_chunks.id` is `TEXT`, and relying on the
+implicit rowid is unsafe because `VACUUM` may renumber it for any table without
+a declared `INTEGER PRIMARY KEY`, silently desynchronizing the index.
+`capabilities_fts` spans three source tables (`capabilities`,
+`capability_localizations`, `capability_examples`), so its rows are keyed by a
+synthetic `fts_row_id`.
+
+A note on migrating a `CHECK` constraint in SQLite: widening
+`capabilities.origin` requires the documented 12-step table rebuild. Renaming
+the old table out of the way first is unsafe — SQLite rewrites every other
+table's foreign-key reference to follow the rename, then orphans them when the
+renamed table is dropped. Build the replacement table first and rename it into
+place.
+
+Current seed data (legacy — see `AGENTS.md` §26.2; do not extend):
 
 - 12 capabilities.
 - 20 curated applications.
