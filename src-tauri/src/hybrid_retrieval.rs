@@ -14,7 +14,8 @@ use crate::database::models::{
 };
 use crate::database::Repository;
 use crate::document_knowledge::{
-    retrieve_document_chunks_lexical, retrieve_document_chunks_with_embedding, DocumentChunkMatch,
+    fts5_prefix_match_query, normalize_bm25_score, retrieve_document_chunks_lexical,
+    retrieve_document_chunks_with_embedding, DocumentChunkMatch,
 };
 use crate::query_normalization::NormalizedQuery;
 use crate::vector_math::normalize_vector;
@@ -68,6 +69,7 @@ pub enum RetrievalChannel {
     Lexical,
     VectorChunks,
     VectorCapabilities,
+    LexicalCapabilities,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -182,20 +184,26 @@ struct FusionAccumulator {
     channels: Vec<RetrievalChannel>,
 }
 
-/// Runs all three retrieval channels and fuses them with RRF:
+/// Runs all four retrieval channels and fuses them with RRF:
 ///
 /// 1. lexical (FTS5/BM25) over document chunk text + application metadata
 /// 2. vector search over `document_chunk_embeddings`
 /// 3. vector search over `capability_embeddings`, expanded to the detected
 ///    applications that back each matched capability
+/// 4. lexical (FTS5/BM25) over `capabilities_fts` -- canonical capability
+///    name/description, `capability_localizations`, and `capability_examples`
+///    keywords (see `docs/os-derived-capability-catalog.md` §5.3) -- expanded
+///    to backing applications the same way channel 3 is
 ///
 /// Channels 2 and 3 depend on the local embedding provider; if it is
 /// unavailable they are skipped (matching the existing convention in
 /// `classify_intent_with_semantic_retrieval_outcome`, which also treats any
 /// semantic-retrieval failure as "unavailable" rather than partitioning by
-/// error kind) and `vector_channels_available` is set to `false`. Channel 1
-/// has no model dependency and always runs, so hybrid retrieval keeps
-/// working with the local model provider down.
+/// error kind) and `vector_channels_available` is set to `false`. Channels 1
+/// and 4 have no model dependency and always run, so hybrid retrieval keeps
+/// working with the local model provider down -- this is what lets a
+/// capability whose OS-shipped locale matches the query lexically (e.g. a
+/// `uk.lproj` Automator localization) surface even with Ollama unreachable.
 pub(crate) fn hybrid_retrieve<M>(
     repository: &Repository,
     query: &NormalizedQuery,
@@ -220,6 +228,13 @@ where
         channel_limit,
     )?;
     lexical_matches.retain(|candidate| candidate.score >= MIN_LEXICAL_SCORE);
+    let lexical_capability_application_matches = run_lexical_capability_channel(
+        repository,
+        query,
+        platform,
+        detected_application_id,
+        channel_limit,
+    )?;
     let (vector_chunk_matches, capability_application_matches, vector_channels_available) =
         match run_vector_channels(
             repository,
@@ -255,7 +270,14 @@ where
     accumulate_capability_channel(
         &mut accumulators,
         &mut applications,
+        &lexical_capability_application_matches,
+        RetrievalChannel::LexicalCapabilities,
+    );
+    accumulate_capability_channel(
+        &mut accumulators,
+        &mut applications,
         &capability_application_matches,
+        RetrievalChannel::VectorCapabilities,
     );
 
     let mut matches = accumulators
@@ -430,6 +452,7 @@ fn accumulate_capability_channel(
     accumulators: &mut BTreeMap<String, FusionAccumulator>,
     applications: &mut BTreeMap<String, DetectedApplicationRecord>,
     matches: &[CapabilityApplicationMatch],
+    channel: RetrievalChannel,
 ) {
     for (index, candidate) in matches.iter().enumerate() {
         let application_id = candidate.detected_application.id.clone();
@@ -441,13 +464,49 @@ fn accumulate_capability_channel(
         let rank = index + 1;
         let accumulator = accumulators.entry(application_id).or_default();
         accumulator.score += rrf_contribution(rank);
-        accumulator
-            .channels
-            .push(RetrievalChannel::VectorCapabilities);
+        accumulator.channels.push(channel);
         if accumulator.capability_id.is_none() {
             accumulator.capability_id = Some(candidate.capability_id.clone());
         }
     }
+}
+
+/// Lexical counterpart to the capability half of `run_vector_channels`: FTS5
+/// search over `capabilities_fts` (see `docs/os-derived-capability-catalog.md`
+/// §5.3), scored and floored the same way `retrieve_document_chunks_lexical`
+/// scores document/metadata hits, then expanded to backing applications via
+/// the same `expand_capability_matches_to_applications` the vector
+/// capability channel uses. Has no embedding-provider dependency, so it runs
+/// unconditionally alongside the always-on document lexical channel.
+fn run_lexical_capability_channel(
+    repository: &Repository,
+    query: &NormalizedQuery,
+    platform: &str,
+    detected_application_id: Option<&str>,
+    channel_limit: usize,
+) -> CapabilityDiscoveryResult<Vec<CapabilityApplicationMatch>> {
+    let Some(fts_match_query) = fts5_prefix_match_query(&query.tokens) else {
+        return Ok(Vec::new());
+    };
+
+    let mut capability_matches = repository
+        .search_capabilities_fts(&fts_match_query, channel_limit)?
+        .into_iter()
+        .map(|hit| SemanticCapabilityMatch {
+            capability_id: hit.capability_id,
+            name: hit.name,
+            description: hit.description,
+            score: normalize_bm25_score(hit.bm25_score),
+        })
+        .collect::<Vec<_>>();
+    capability_matches.retain(|candidate| candidate.score >= MIN_LEXICAL_SCORE);
+
+    expand_capability_matches_to_applications(
+        repository,
+        platform,
+        detected_application_id,
+        &capability_matches,
+    )
 }
 
 fn rrf_contribution(rank_one_based: usize) -> f64 {
@@ -461,9 +520,9 @@ mod tests {
         CapabilityEmbeddingProvider, CapabilityEmbeddingRequest,
     };
     use crate::database::models::{
-        CapabilityEmbeddingRecord, CapabilityEvidenceRecord, CapabilityRecord,
-        DetectedApplicationRecord, DocumentChunkEmbeddingRecord, DocumentChunkRecord,
-        DocumentationSourceRecord,
+        CapabilityEmbeddingRecord, CapabilityEvidenceRecord, CapabilityLocalizationRecord,
+        CapabilityRecord, DetectedApplicationRecord, DocumentChunkEmbeddingRecord,
+        DocumentChunkRecord, DocumentationSourceRecord,
     };
     use crate::database::{DatabaseResult, Repository};
     use crate::query_normalization::QueryLanguage;
@@ -564,6 +623,62 @@ mod tests {
         assert!(fused
             .channels
             .contains(&RetrievalChannel::VectorCapabilities));
+
+        Ok(())
+    }
+
+    /// Per `docs/os-derived-capability-catalog.md` §5.3: a capability whose
+    /// only textual match is a localized (non-English) name/description must
+    /// still resolve to its backing application via the lexical capability
+    /// channel, and it must do so with no embedding provider at all -- this
+    /// is what makes a `uk.lproj` Automator localization findable even with
+    /// Ollama unreachable, unlike the vector capability channel above.
+    #[test]
+    fn lexical_capability_channel_matches_via_localized_text_without_an_embedder(
+    ) -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_capability(&CapabilityRecord {
+            id: "audio.record".to_string(),
+            name: "Record audio".to_string(),
+            description: "Record audio from a microphone.".to_string(),
+        })?;
+        repository.upsert_capability_localization(&CapabilityLocalizationRecord {
+            capability_id: "audio.record".to_string(),
+            locale: "uk".to_string(),
+            name: "Записати звук".to_string(),
+            description: "Записує звук із мікрофона.".to_string(),
+        })?;
+        repository.upsert_detected_application(&detected_application("detected-quicktime"))?;
+        repository.upsert_capability_evidence(&CapabilityEvidenceRecord {
+            id: "evidence-quicktime-audio".to_string(),
+            detected_application_id: "detected-quicktime".to_string(),
+            capability_id: "audio.record".to_string(),
+            source_type: "metadata".to_string(),
+            source_reference: "NSMicrophoneUsageDescription".to_string(),
+            evidence_text: "QuickTime Player needs microphone access.".to_string(),
+            confidence: 0.9,
+            inference_method: "metadata_rule".to_string(),
+            collected_at: repository.current_timestamp()?,
+        })?;
+        let capabilities = repository.list_capabilities()?;
+
+        let outcome = hybrid_retrieve(
+            &repository,
+            &fixture_query(&["мікрофон"]),
+            &capabilities,
+            PLATFORM,
+            None,
+            5,
+            &UnavailableEmbedder,
+        )
+        .expect("lexical channels should still succeed when embeddings are unavailable");
+
+        assert!(!outcome.vector_channels_available);
+        assert_eq!(outcome.matches.len(), 1);
+        let fused = &outcome.matches[0];
+        assert_eq!(fused.detected_application_id, "detected-quicktime");
+        assert_eq!(fused.capability_id.as_deref(), Some("audio.record"));
+        assert_eq!(fused.channels, vec![RetrievalChannel::LexicalCapabilities]);
 
         Ok(())
     }

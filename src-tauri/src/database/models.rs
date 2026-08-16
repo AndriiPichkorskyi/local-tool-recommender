@@ -214,6 +214,21 @@ pub struct ApplicationMetadataFtsMatchRecord {
     pub snippet: String,
 }
 
+/// A `capabilities_fts` hit aggregated back to one row per capability (see
+/// `Repository::search_capabilities_fts`). `name`/`description` are always
+/// the canonical `capabilities` row, not whichever localization or keyword
+/// text actually matched -- the match may have come from a
+/// `capability_localizations` or `capability_examples` row, but a capability
+/// should still rank once, under its canonical identity, in the lexical
+/// capability channel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CapabilityFtsMatchRecord {
+    pub capability_id: String,
+    pub name: String,
+    pub description: String,
+    pub bm25_score: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapabilityEvidenceRecord {

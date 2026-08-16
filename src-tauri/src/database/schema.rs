@@ -2,7 +2,7 @@
 
 use rusqlite::Connection;
 
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 const SCHEMA_SQL: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -386,6 +386,141 @@ fn widen_capabilities_for_automator_origin(connection: &Connection) -> rusqlite:
     )
 }
 
+/// Migration 12: FTS5 lexical index over the capability catalog (see
+/// `docs/os-derived-capability-catalog.md` §5.3). Searchable capability text
+/// is split across three source tables -- canonical `capabilities.name`/
+/// `.description`, per-locale `capability_localizations`, and per-language
+/// `capability_examples` keywords (Automator's `AMKeywords`) -- so unlike
+/// `document_chunks_fts`/`application_metadata_fts` above (one FTS row per
+/// source row, keyed by that row's own stable id) this table carries a
+/// synthetic `fts_row_id` that disambiguates which source table and which
+/// specific row produced each FTS row: `capability_localizations` has no
+/// standalone single-column primary key, and a capability legitimately has
+/// many rows across all three sources sharing one `capability_id`, so
+/// `capability_id` alone cannot be used as the row-delete key the way
+/// `document_chunk_id` is on `document_chunks_fts`. Standalone (not
+/// external-content) FTS5, for the same VACUUM-and-TEXT-primary-key reason
+/// documented on `document_chunks_fts` above.
+const CAPABILITIES_FTS_SQL: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS capabilities_fts USING fts5(
+    fts_row_id UNINDEXED,
+    capability_id UNINDEXED,
+    text,
+    tokenize = 'unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS capabilities_fts_after_insert
+AFTER INSERT ON capabilities
+BEGIN
+    INSERT INTO capabilities_fts (fts_row_id, capability_id, text)
+    VALUES ('capability:' || new.id, new.id, new.name || ' ' || new.description);
+END;
+
+CREATE TRIGGER IF NOT EXISTS capabilities_fts_after_update
+AFTER UPDATE ON capabilities
+BEGIN
+    DELETE FROM capabilities_fts WHERE fts_row_id = 'capability:' || old.id;
+    INSERT INTO capabilities_fts (fts_row_id, capability_id, text)
+    VALUES ('capability:' || new.id, new.id, new.name || ' ' || new.description);
+END;
+
+CREATE TRIGGER IF NOT EXISTS capabilities_fts_after_delete
+AFTER DELETE ON capabilities
+BEGIN
+    DELETE FROM capabilities_fts WHERE fts_row_id = 'capability:' || old.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS capability_localizations_fts_after_insert
+AFTER INSERT ON capability_localizations
+BEGIN
+    INSERT INTO capabilities_fts (fts_row_id, capability_id, text)
+    VALUES (
+        'localization:' || new.capability_id || ':' || new.locale,
+        new.capability_id,
+        new.name || ' ' || new.description
+    );
+END;
+
+CREATE TRIGGER IF NOT EXISTS capability_localizations_fts_after_update
+AFTER UPDATE ON capability_localizations
+BEGIN
+    DELETE FROM capabilities_fts
+        WHERE fts_row_id = 'localization:' || old.capability_id || ':' || old.locale;
+    INSERT INTO capabilities_fts (fts_row_id, capability_id, text)
+    VALUES (
+        'localization:' || new.capability_id || ':' || new.locale,
+        new.capability_id,
+        new.name || ' ' || new.description
+    );
+END;
+
+CREATE TRIGGER IF NOT EXISTS capability_localizations_fts_after_delete
+AFTER DELETE ON capability_localizations
+BEGIN
+    DELETE FROM capabilities_fts
+        WHERE fts_row_id = 'localization:' || old.capability_id || ':' || old.locale;
+END;
+
+CREATE TRIGGER IF NOT EXISTS capability_examples_fts_after_insert
+AFTER INSERT ON capability_examples
+BEGIN
+    INSERT INTO capabilities_fts (fts_row_id, capability_id, text)
+    VALUES ('example:' || new.id, new.capability_id, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS capability_examples_fts_after_update
+AFTER UPDATE ON capability_examples
+BEGIN
+    DELETE FROM capabilities_fts WHERE fts_row_id = 'example:' || old.id;
+    INSERT INTO capabilities_fts (fts_row_id, capability_id, text)
+    VALUES ('example:' || new.id, new.capability_id, new.text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS capability_examples_fts_after_delete
+AFTER DELETE ON capability_examples
+BEGIN
+    DELETE FROM capabilities_fts WHERE fts_row_id = 'example:' || old.id;
+END;
+"#;
+
+/// One-time backfill of rows written before migration 12 existed, idempotent
+/// for the same reason as `backfill_document_chunks_fts`/
+/// `backfill_application_metadata_fts`: only inserts an `fts_row_id` not
+/// already present, so re-running migrations never duplicates rows.
+fn backfill_capabilities_fts(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute(
+        r#"
+        INSERT INTO capabilities_fts (fts_row_id, capability_id, text)
+        SELECT 'capability:' || id, id, name || ' ' || description
+        FROM capabilities
+        WHERE ('capability:' || id) NOT IN (SELECT fts_row_id FROM capabilities_fts)
+        "#,
+        [],
+    )?;
+    connection.execute(
+        r#"
+        INSERT INTO capabilities_fts (fts_row_id, capability_id, text)
+        SELECT 'localization:' || capability_id || ':' || locale, capability_id, name || ' ' || description
+        FROM capability_localizations
+        WHERE ('localization:' || capability_id || ':' || locale) NOT IN (
+            SELECT fts_row_id FROM capabilities_fts
+        )
+        "#,
+        [],
+    )?;
+    connection.execute(
+        r#"
+        INSERT INTO capabilities_fts (fts_row_id, capability_id, text)
+        SELECT 'example:' || id, capability_id, text
+        FROM capability_examples
+        WHERE ('example:' || id) NOT IN (SELECT fts_row_id FROM capabilities_fts)
+        "#,
+        [],
+    )?;
+
+    Ok(())
+}
+
 pub fn run_migrations(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(SCHEMA_SQL)?;
     add_column_if_missing(connection, "applications", "identifier", "identifier TEXT")?;
@@ -457,6 +592,12 @@ pub fn run_migrations(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(CAPABILITY_IO_AND_LOCALIZATION_SQL)?;
     connection.execute(
         "INSERT OR IGNORE INTO schema_migrations (version) VALUES (11)",
+        [],
+    )?;
+    connection.execute_batch(CAPABILITIES_FTS_SQL)?;
+    backfill_capabilities_fts(connection)?;
+    connection.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (12)",
         [],
     )?;
 

@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use crate::candidate_resolution;
 use crate::database::models::{
     ApplicationMetadataRecord, CapabilityEmbeddingRecord, CapabilityEvidenceRecord,
-    CapabilityRecord, DetectedApplicationRecord, DocumentationAnalysisRecord,
-    DocumentationSourceRecord,
+    CapabilityExampleRecord, CapabilityLocalizationRecord, CapabilityRecord,
+    DetectedApplicationRecord, DocumentationAnalysisRecord, DocumentationSourceRecord,
 };
 use crate::database::{seed_initial_data, DatabaseResult, Repository};
 use crate::keyword_intent_engine::{
@@ -731,6 +731,70 @@ fn changed_canonical_capability_text_rebuilds_embedding() -> Result<(), Box<dyn 
 }
 
 #[test]
+fn localization_and_keyword_changes_are_folded_into_the_embedded_text(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let repository = repository_with_capabilities_only(&["image.ocr"])?;
+    let capabilities = repository.list_capabilities()?;
+    let embedder = RecordingEmbeddingProvider::default();
+
+    ensure_capability_embeddings(&repository, &capabilities, &embedder)?;
+    assert!(
+        !embedder
+            .last_texts()
+            .iter()
+            .any(|text| text.contains("Розпізнати")),
+        "no localization exists yet, so it should not appear in the embedded text"
+    );
+
+    // Per docs/os-derived-capability-catalog.md §5.3, a capability's
+    // embedding must fold in every locale the OS ships and every keyword,
+    // not just the canonical English name/description, so a query in a
+    // locale the OS does not ship for *this* capability can still match via
+    // vector similarity to a locale it does ship for a related capability.
+    repository.upsert_capability_localization(&CapabilityLocalizationRecord {
+        capability_id: "image.ocr".to_string(),
+        locale: "uk".to_string(),
+        name: "Розпізнати текст на зображенні".to_string(),
+        description: "Розпізнає текст на локальних зображеннях.".to_string(),
+    })?;
+    let localized_summary = ensure_capability_embeddings(&repository, &capabilities, &embedder)?;
+
+    assert_eq!(
+        localized_summary.embeddings_written, 1,
+        "adding a localization must invalidate the cached embedding"
+    );
+    assert!(embedder
+        .last_texts()
+        .iter()
+        .any(|text| text.contains("Розпізнати текст на зображенні")));
+
+    repository.upsert_capability_example(&CapabilityExampleRecord {
+        id: "example-ocr-keyword".to_string(),
+        capability_id: "image.ocr".to_string(),
+        text: "сканувати".to_string(),
+        language: "uk".to_string(),
+    })?;
+    let keyword_summary = ensure_capability_embeddings(&repository, &capabilities, &embedder)?;
+
+    assert_eq!(
+        keyword_summary.embeddings_written, 1,
+        "adding a keyword must invalidate the cached embedding"
+    );
+    assert!(embedder
+        .last_texts()
+        .iter()
+        .any(|text| text.contains("сканувати")));
+
+    let stable_summary = ensure_capability_embeddings(&repository, &capabilities, &embedder)?;
+    assert_eq!(
+        stable_summary.cached_embeddings, 1,
+        "an unchanged capability, localization, and keyword set should stay cached"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn semantic_search_returns_nearest_relevant_capabilities(
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let repository = seeded_repository()?;
@@ -1164,6 +1228,40 @@ impl CapabilityEmbeddingProvider for CountingEmbeddingProvider {
         request: CapabilityEmbeddingRequest,
     ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
         self.calls.set(self.calls.get() + 1);
+        Ok(CapabilityEmbeddingBatch {
+            model_version: request.model_id,
+            embeddings: request
+                .texts
+                .iter()
+                .map(|text| fixture_embedding(text))
+                .collect(),
+            elapsed_ms: 1,
+        })
+    }
+}
+
+/// Like `CountingEmbeddingProvider`, but also records the texts of the most
+/// recent `embed_texts` call, so a test can assert on exactly what got
+/// embedded (e.g. that localized text/keywords were folded in) rather than
+/// only on the resulting vector.
+#[derive(Default)]
+struct RecordingEmbeddingProvider {
+    last_texts: RefCell<Vec<String>>,
+}
+
+impl RecordingEmbeddingProvider {
+    fn last_texts(&self) -> Vec<String> {
+        self.last_texts.borrow().clone()
+    }
+}
+
+impl CapabilityEmbeddingProvider for RecordingEmbeddingProvider {
+    fn embed_texts(
+        &self,
+        request: CapabilityEmbeddingRequest,
+    ) -> CapabilityDiscoveryResult<CapabilityEmbeddingBatch> {
+        *self.last_texts.borrow_mut() = request.texts.clone();
+
         Ok(CapabilityEmbeddingBatch {
             model_version: request.model_id,
             embeddings: request

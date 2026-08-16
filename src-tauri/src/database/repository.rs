@@ -12,8 +12,8 @@ use super::models::{
     ApplicationCapabilityRecord, ApplicationInstructionRecord, ApplicationMetadataFtsMatchRecord,
     ApplicationMetadataRecord, ApplicationRecord, AutomatorCapabilityRecord,
     CandidateEvidenceJoinRecord, CapabilityDetailRecord, CapabilityEmbeddingRecord,
-    CapabilityEvidenceRecord, CapabilityExampleRecord, CapabilityIoRecord,
-    CapabilityLocalizationRecord, CapabilityRecord, DetectedApplicationRecord,
+    CapabilityEvidenceRecord, CapabilityExampleRecord, CapabilityFtsMatchRecord,
+    CapabilityIoRecord, CapabilityLocalizationRecord, CapabilityRecord, DetectedApplicationRecord,
     DocumentChunkEmbeddingJoinRecord, DocumentChunkEmbeddingRecord, DocumentChunkFtsMatchRecord,
     DocumentChunkRecord, DocumentationAnalysisRecord, DocumentationSourceRecord,
     PersistedDetectedApplicationRecord, ScanStateRecord,
@@ -764,7 +764,35 @@ impl Repository {
         Ok(())
     }
 
-    #[allow(dead_code)]
+    /// Every `capability_localizations` row, ordered by capability then
+    /// locale. Used by `capability_discovery::embeddings::ensure_capability_embeddings`
+    /// to fold localized text into what gets embedded without one query per
+    /// capability.
+    pub fn list_all_capability_localizations(
+        &self,
+    ) -> rusqlite::Result<Vec<CapabilityLocalizationRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT capability_id, locale, name, description
+            FROM capability_localizations
+            ORDER BY capability_id, locale
+            "#,
+        )?;
+
+        let records = statement
+            .query_map([], |row| {
+                Ok(CapabilityLocalizationRecord {
+                    capability_id: row.get(0)?,
+                    locale: row.get(1)?,
+                    name: row.get(2)?,
+                    description: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
     pub fn list_capability_examples(&self) -> rusqlite::Result<Vec<CapabilityExampleRecord>> {
         let mut statement = self.connection.prepare(
             r#"
@@ -1416,6 +1444,69 @@ impl Repository {
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
+    /// Full-text search over `capabilities_fts`, one row returned per
+    /// distinct matching capability. Unlike `search_document_chunks_fts`/
+    /// `search_application_metadata_fts`, a capability can have several FTS
+    /// rows (canonical + one per locale + one per keyword, see
+    /// `CAPABILITIES_FTS_SQL`), so a raw query can return the same
+    /// `capability_id` more than once (e.g. its English keyword and its
+    /// Ukrainian localization both matching). SQLite's FTS5 restricts
+    /// `bm25()` to the top-level `SELECT` of a `MATCH` query -- it cannot be
+    /// wrapped in `MIN(...)`/`GROUP BY`, even from a subquery ("unable to
+    /// use function bm25 in the requested context") -- so the dedup-to-best-
+    /// match-per-capability that `search_document_chunks_fts`'s callers get
+    /// from the underlying data being 1:1 with rows happens here in Rust
+    /// instead: rows already arrive best-first (`ORDER BY bm25(...)`), so
+    /// keeping the first occurrence of each `capability_id` keeps its best
+    /// score. `raw_limit` over-fetches so that this widening of {capability
+    /// -> occurrences} still resolves to `limit` *distinct* capabilities.
+    pub fn search_capabilities_fts(
+        &self,
+        fts_match_query: &str,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<CapabilityFtsMatchRecord>> {
+        let raw_limit = limit.saturating_mul(16).max(64);
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT
+                c.id,
+                c.name,
+                c.description,
+                bm25(capabilities_fts) AS rank_score
+            FROM capabilities_fts
+            INNER JOIN capabilities c ON c.id = capabilities_fts.capability_id
+            WHERE capabilities_fts MATCH ?1
+            ORDER BY rank_score
+            LIMIT ?2
+            "#,
+        )?;
+
+        let raw_records = statement
+            .query_map(params![fts_match_query, raw_limit as i64], |row| {
+                Ok(CapabilityFtsMatchRecord {
+                    capability_id: row.get(0)?,
+                    name: row.get(1)?,
+                    description: row.get(2)?,
+                    bm25_score: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut seen_capability_ids = std::collections::HashSet::with_capacity(limit);
+        let mut records = Vec::with_capacity(limit);
+
+        for record in raw_records {
+            if records.len() >= limit {
+                break;
+            }
+            if seen_capability_ids.insert(record.capability_id.clone()) {
+                records.push(record);
+            }
+        }
 
         Ok(records)
     }

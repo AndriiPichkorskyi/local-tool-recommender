@@ -59,7 +59,7 @@ fn migrations_and_repository_round_trip_records() -> DatabaseResult<()> {
 fn migrations_create_metadata_documentation_and_evidence_schema() -> DatabaseResult<()> {
     let repository = Repository::open_in_memory()?;
 
-    assert_eq!(schema_version(&repository)?, 11);
+    assert_eq!(schema_version(&repository)?, 12);
     assert!(table_column_exists(
         &repository,
         "applications",
@@ -182,6 +182,11 @@ fn migrations_create_metadata_documentation_and_evidence_schema() -> DatabaseRes
         &repository,
         "table",
         "capability_localizations"
+    )?);
+    assert!(sqlite_object_exists(
+        &repository,
+        "table",
+        "capabilities_fts"
     )?);
 
     Ok(())
@@ -306,6 +311,98 @@ fn application_metadata_fts_stays_in_sync_and_backfills_idempotently() -> Databa
 }
 
 #[test]
+fn capabilities_fts_indexes_canonical_localized_and_keyword_text() -> DatabaseResult<()> {
+    let repository = Repository::open_in_memory()?;
+
+    repository.upsert_automator_capability(&AutomatorCapabilityRecord {
+        id: "automator:take-screenshot".to_string(),
+        name: "Take Screenshot".to_string(),
+        description: "This action takes a screenshot of your computer.".to_string(),
+        source_application: Some("System".to_string()),
+        category: Some("AMCategoryUtilities".to_string()),
+    })?;
+
+    // Canonical English text matches before any localization/keyword exists.
+    let canonical_hits = repository.search_capabilities_fts("\"screenshot\"*", 5)?;
+    assert_eq!(canonical_hits.len(), 1);
+    assert_eq!(canonical_hits[0].capability_id, "automator:take-screenshot");
+    assert_eq!(canonical_hits[0].name, "Take Screenshot");
+
+    // A Ukrainian query has no shared tokens with the canonical English text.
+    assert!(repository
+        .search_capabilities_fts("\"знімок\"*", 5)?
+        .is_empty());
+
+    repository.upsert_capability_localization(&CapabilityLocalizationRecord {
+        capability_id: "automator:take-screenshot".to_string(),
+        locale: "uk".to_string(),
+        name: "Зробити знімок екрана".to_string(),
+        description: "Ця дія створює знімок екрана вашого компʼютера.".to_string(),
+    })?;
+
+    let localized_hits = repository.search_capabilities_fts("\"знімок\"*", 5)?;
+    assert_eq!(
+        localized_hits.len(),
+        1,
+        "adding a locale should make it lexically searchable"
+    );
+    assert_eq!(localized_hits[0].capability_id, "automator:take-screenshot");
+    // The FTS row that actually matched was the localization, but the
+    // capability is still reported under its canonical English identity.
+    assert_eq!(localized_hits[0].name, "Take Screenshot");
+
+    repository.upsert_capability_example(&CapabilityExampleRecord {
+        id: "example-mic".to_string(),
+        capability_id: "automator:take-screenshot".to_string(),
+        text: "мікрофон".to_string(),
+        language: "uk".to_string(),
+    })?;
+    assert_eq!(
+        repository
+            .search_capabilities_fts("\"мікрофон\"*", 5)?
+            .len(),
+        1,
+        "a keyword row should be independently searchable"
+    );
+
+    // Deleting one source row removes only that row's contribution, not the
+    // whole capability's FTS presence.
+    repository.connection.execute(
+        "DELETE FROM capability_localizations WHERE capability_id = 'automator:take-screenshot'",
+        [],
+    )?;
+    assert!(repository
+        .search_capabilities_fts("\"знімок\"*", 5)?
+        .is_empty());
+    assert_eq!(
+        repository
+            .search_capabilities_fts("\"screenshot\"*", 5)?
+            .len(),
+        1,
+        "canonical text should still be indexed after the localization row is removed"
+    );
+    assert_eq!(
+        repository
+            .search_capabilities_fts("\"мікрофон\"*", 5)?
+            .len(),
+        1,
+        "the unrelated keyword row should be unaffected"
+    );
+
+    // Re-running migrations (the backfill path) must not duplicate rows.
+    schema::run_migrations(&repository.connection)?;
+    schema::run_migrations(&repository.connection)?;
+    assert_eq!(
+        repository
+            .search_capabilities_fts("\"screenshot\"*", 5)?
+            .len(),
+        1
+    );
+
+    Ok(())
+}
+
+#[test]
 fn migrations_add_matching_columns_to_existing_tables() -> DatabaseResult<()> {
     let connection = Connection::open_in_memory()?;
     connection.execute_batch(
@@ -345,7 +442,7 @@ fn migrations_add_matching_columns_to_existing_tables() -> DatabaseResult<()> {
 
     let repository = Repository { connection };
 
-    assert_eq!(schema_version(&repository)?, 11);
+    assert_eq!(schema_version(&repository)?, 12);
     assert!(table_column_exists(
         &repository,
         "applications",
@@ -894,7 +991,7 @@ fn repeated_schema_initialization_is_safe_for_new_tables() -> DatabaseResult<()>
     schema::run_migrations(&repository.connection)?;
     schema::run_migrations(&repository.connection)?;
 
-    assert_eq!(schema_version(&repository)?, 11);
+    assert_eq!(schema_version(&repository)?, 12);
     assert_eq!(repository.count_detected_applications()?, 1);
     assert_eq!(repository.count_application_metadata()?, 1);
 

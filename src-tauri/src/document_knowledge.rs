@@ -461,7 +461,7 @@ pub(crate) fn retrieve_document_chunks_lexical(
 /// column filters the user might type by accident) and suffixed with `*` for
 /// prefix matching, then the terms are joined with `OR` so multi-word queries
 /// stay tolerant of partial matches instead of requiring every token to hit.
-fn fts5_prefix_match_query(tokens: &[String]) -> Option<String> {
+pub(crate) fn fts5_prefix_match_query(tokens: &[String]) -> Option<String> {
     let terms = tokens
         .iter()
         .map(|token| token.trim())
@@ -476,7 +476,7 @@ fn fts5_prefix_match_query(tokens: &[String]) -> Option<String> {
 /// downstream of retrieval (RRF fusion, `DocumentChunkMatch` sort order)
 /// expects higher-is-better, so the sign is normalized here at the function
 /// boundary rather than leaking SQLite's convention further into the app.
-fn normalize_bm25_score(bm25_score: f64) -> f64 {
+pub(crate) fn normalize_bm25_score(bm25_score: f64) -> f64 {
     -bm25_score
 }
 
