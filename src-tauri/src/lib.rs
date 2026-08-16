@@ -3,6 +3,7 @@
 mod application_capability_resolution;
 mod application_evidence_collection;
 mod application_matching;
+mod automator_catalog;
 mod candidate_resolution;
 mod capability_discovery;
 #[cfg(test)]
@@ -72,6 +73,37 @@ pub fn run() {
                     metadata_backfill_summary.inspected_applications,
                     metadata_backfill_summary.metadata_records,
                     metadata_backfill_summary.documentation_sources
+                );
+            }
+
+            let automator_catalog_summary =
+                automator_catalog::refresh_automator_catalog(&repository)
+                    .map_err(std::io::Error::other)?;
+
+            #[cfg(debug_assertions)]
+            if automator_catalog_summary.actions_collected > 0 {
+                eprintln!(
+                    "[db] refreshed OS-derived Automator catalog: {} actions ({} name a concrete application, {} name only \"System\", {} unattributed; {} distinct UTI types; {} localized to {:?})",
+                    automator_catalog_summary.actions_collected,
+                    automator_catalog_summary.concrete_application_count,
+                    automator_catalog_summary.system_only_application_count,
+                    automator_catalog_summary.unattributed_application_count,
+                    automator_catalog_summary.distinct_uti_type_count,
+                    automator_catalog_summary.localized_action_count,
+                    automator_catalog_summary.resolved_locale
+                );
+            }
+
+            let document_index_backfill_summary =
+                document_knowledge::backfill_missing_document_index(&repository)
+                    .map_err(std::io::Error::other)?;
+
+            #[cfg(debug_assertions)]
+            if document_index_backfill_summary.sources_indexed > 0 {
+                eprintln!(
+                    "[db] backfilled document index for {} documentation sources that predated scan-time chunking ({} document chunks)",
+                    document_index_backfill_summary.sources_indexed,
+                    document_index_backfill_summary.chunks_total
                 );
             }
 

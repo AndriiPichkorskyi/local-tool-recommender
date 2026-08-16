@@ -8,6 +8,7 @@ use serde::Serialize;
 
 pub mod linux;
 pub mod macos;
+pub mod macos_automator;
 pub mod macos_metadata;
 pub mod windows;
 

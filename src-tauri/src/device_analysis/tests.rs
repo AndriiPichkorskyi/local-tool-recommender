@@ -867,6 +867,7 @@ fn real_macos_device_analysis_cache_smoke() -> DatabaseResult<()> {
         .expect("forced scan should record scan state");
     let metadata_count_after_first = repository.count_application_metadata()?;
     let documentation_count_after_first = repository.count_documentation_sources()?;
+    let document_chunk_count_after_first = repository.count_document_chunks()?;
     let evidence_count_after_first = repository.count_capability_evidence()?;
 
     let ensure_start = Instant::now();
@@ -900,6 +901,10 @@ fn real_macos_device_analysis_cache_smoke() -> DatabaseResult<()> {
             .count(),
         cached_diagnostics.scan_cache.status,
         cached_diagnostics.scan_cache.scanner_version
+    );
+    eprintln!(
+        "real macOS scan cache document index: {} documentation sources, {} document chunks after a fresh in-memory scan (no LLM enrichment run)",
+        documentation_count_after_first, document_chunk_count_after_first
     );
     eprintln!(
         "real macOS scan cache matched samples: {}",
@@ -956,6 +961,18 @@ fn real_macos_device_analysis_cache_smoke() -> DatabaseResult<()> {
         repository.count_capability_evidence()?,
         evidence_count_after_first
     );
+    // Chunking and FTS indexing must happen as part of the scan itself,
+    // independent of LLM enrichment (which this test never runs) -- a
+    // fresh scan that finds documentation sources but produces zero
+    // document chunks means the lexical/vector document channels would
+    // have nothing to search until enrichment eventually finishes.
+    if documentation_count_after_first > 0 {
+        assert!(
+            document_chunk_count_after_first > 0,
+            "expected a fresh scan to index {documentation_count_after_first} documentation \
+             sources into document chunks without running LLM enrichment, but found 0 chunks"
+        );
+    }
     let recommendation_result = recommendation_pipeline::get_recommendations_for_query(
         &repository,
         "macos",

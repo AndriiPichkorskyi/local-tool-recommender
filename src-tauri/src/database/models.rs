@@ -21,6 +21,57 @@ pub struct CapabilityDetailRecord {
     pub updated_at: String,
 }
 
+/// A capability sourced from an OS-declared Automator action (see
+/// `docs/os-derived-capability-catalog.md` §5). `name`/`description` are the
+/// canonical English strings; `source_application` and `category` are the
+/// raw `AMApplication`/`AMCategory` values.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomatorCapabilityRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub source_application: Option<String>,
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CapabilityIoDirection {
+    Accepts,
+    Provides,
+}
+
+impl CapabilityIoDirection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepts => "accepts",
+            Self::Provides => "provides",
+        }
+    }
+}
+
+/// One `AMAccepts`/`AMProvides` typed edge for a capability -- the UTI type
+/// a capability consumes or produces.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityIoRecord {
+    pub capability_id: String,
+    pub direction: CapabilityIoDirection,
+    pub uti_type: String,
+}
+
+/// A capability's name/description translated into one additional locale
+/// beyond the canonical English `capabilities.name`/`description`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityLocalizationRecord {
+    pub capability_id: String,
+    pub locale: String,
+    pub name: String,
+    pub description: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplicationRecord {

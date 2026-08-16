@@ -547,6 +547,7 @@ fn changed_documentation_source_is_eligible_for_reanalysis(
         &path,
         "Updated Preview help can recognize and copy text in images.",
     )?;
+    reindex_documentation_source(&repository, "detected-preview", "docs-preview-changed")?;
     let second = analyze_dynamic_capabilities_for_platform(
         &repository,
         PLATFORM,
@@ -589,6 +590,7 @@ fn extraction_failure_preserves_previous_accepted_evidence(
         &path,
         "Updated Preview OCR help says the app can recognize text in images.",
     )?;
+    reindex_documentation_source(&repository, "detected-preview", "docs-preview-failure")?;
     let second = analyze_dynamic_capabilities_for_platform(
         &repository,
         PLATFORM,
@@ -1475,14 +1477,19 @@ fn insert_detected_application_with_documentation(
         collected_at: "2026-08-11 12:00:00".to_string(),
     })?;
     let source_reference = write_fixture_document(source_id, document_text)?;
-    repository.upsert_documentation_source(&DocumentationSourceRecord {
+    let source = DocumentationSourceRecord {
         id: source_id.to_string(),
         detected_application_id: detected_application_id.to_string(),
         source_type: "local_help".to_string(),
         source_reference,
         title: Some(format!("{application_name} Help")),
         collected_at: "2026-08-11 12:00:00".to_string(),
-    })?;
+    };
+    repository.upsert_documentation_source(&source)?;
+    // Chunking now happens as part of the device-analysis scan step rather
+    // than inside LLM analysis; fixtures must index the source themselves to
+    // stand in for that step.
+    crate::document_knowledge::ensure_document_index_for_source(repository, &source, None)?;
 
     Ok(())
 }
@@ -1512,14 +1519,19 @@ fn insert_detected_application_with_documentation_sources(
             "{application_name} documentation source {index} can recognize text in images."
         );
         let source_reference = write_fixture_document(&source_id, &document_text)?;
-        repository.upsert_documentation_source(&DocumentationSourceRecord {
+        let source = DocumentationSourceRecord {
             id: source_id.clone(),
             detected_application_id: detected_application_id.to_string(),
             source_type: "local_help".to_string(),
             source_reference,
             title: Some(format!("{application_name} Help {index}")),
             collected_at: "2026-08-11 12:00:00".to_string(),
-        })?;
+        };
+        repository.upsert_documentation_source(&source)?;
+        // Chunking now happens as part of the device-analysis scan step
+        // rather than inside LLM analysis; fixtures must index the source
+        // themselves to stand in for that step.
+        crate::document_knowledge::ensure_document_index_for_source(repository, &source, None)?;
     }
 
     Ok(())
@@ -1598,16 +1610,43 @@ fn repository_with_file_documentation(
     let path = directory.join("help.txt");
     fs::write(&path, meaningful_fixture_text(content))?;
     repository.upsert_detected_application(&detected_application("detected-preview", "Preview"))?;
-    repository.upsert_documentation_source(&DocumentationSourceRecord {
+    let source = DocumentationSourceRecord {
         id: source_id.to_string(),
         detected_application_id: "detected-preview".to_string(),
         source_type: "local_help".to_string(),
         source_reference: path.to_string_lossy().to_string(),
         title: Some("Preview Help".to_string()),
         collected_at: "2026-08-11 12:00:00".to_string(),
-    })?;
+    };
+    repository.upsert_documentation_source(&source)?;
+    // Chunking now happens as part of the device-analysis scan step rather
+    // than inside LLM analysis; fixtures must index the source themselves to
+    // stand in for that step.
+    crate::document_knowledge::ensure_document_index_for_source(&repository, &source, None)?;
 
     Ok((repository, path, TempDirGuard { directory }))
+}
+
+/// Re-indexes a documentation source in place, standing in for the
+/// device-analysis rescan that now owns chunking (see
+/// `document_knowledge::ensure_document_index_for_applications`). Tests that
+/// change a fixture file's content after the first analysis pass must call
+/// this before the next analysis pass, since analysis itself no longer
+/// re-chunks on read.
+fn reindex_documentation_source(
+    repository: &Repository,
+    detected_application_id: &str,
+    source_id: &str,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let source = repository
+        .list_documentation_sources(detected_application_id)?
+        .into_iter()
+        .find(|source| source.id == source_id)
+        .expect("fixture source should exist");
+
+    crate::document_knowledge::ensure_document_index_for_source(repository, &source, None)?;
+
+    Ok(())
 }
 
 fn meaningful_fixture_text(content: &str) -> String {

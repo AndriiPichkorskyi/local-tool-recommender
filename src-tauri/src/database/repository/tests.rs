@@ -59,7 +59,7 @@ fn migrations_and_repository_round_trip_records() -> DatabaseResult<()> {
 fn migrations_create_metadata_documentation_and_evidence_schema() -> DatabaseResult<()> {
     let repository = Repository::open_in_memory()?;
 
-    assert_eq!(schema_version(&repository)?, 10);
+    assert_eq!(schema_version(&repository)?, 11);
     assert!(table_column_exists(
         &repository,
         "applications",
@@ -166,6 +166,22 @@ fn migrations_create_metadata_documentation_and_evidence_schema() -> DatabaseRes
         &repository,
         "table",
         "application_metadata_fts"
+    )?);
+    assert!(table_column_exists(
+        &repository,
+        "capabilities",
+        "source_application"
+    )?);
+    assert!(table_column_exists(
+        &repository,
+        "capabilities",
+        "category"
+    )?);
+    assert!(sqlite_object_exists(&repository, "table", "capability_io")?);
+    assert!(sqlite_object_exists(
+        &repository,
+        "table",
+        "capability_localizations"
     )?);
 
     Ok(())
@@ -329,7 +345,7 @@ fn migrations_add_matching_columns_to_existing_tables() -> DatabaseResult<()> {
 
     let repository = Repository { connection };
 
-    assert_eq!(schema_version(&repository)?, 10);
+    assert_eq!(schema_version(&repository)?, 11);
     assert!(table_column_exists(
         &repository,
         "applications",
@@ -616,6 +632,118 @@ fn capability_evidence_round_trips_for_detected_application() -> DatabaseResult<
 }
 
 #[test]
+fn automator_capability_round_trips_with_io_edges_and_localization() -> DatabaseResult<()> {
+    let repository = Repository::open_in_memory()?;
+
+    repository.upsert_automator_capability(&AutomatorCapabilityRecord {
+        id: "automator:take-screenshot".to_string(),
+        name: "Take Screenshot".to_string(),
+        description: "This action takes a screenshot of your computer.".to_string(),
+        source_application: Some("System".to_string()),
+        category: Some("AMCategoryUtilities".to_string()),
+    })?;
+    repository.upsert_capability_io(&CapabilityIoRecord {
+        capability_id: "automator:take-screenshot".to_string(),
+        direction: CapabilityIoDirection::Provides,
+        uti_type: "public.image".to_string(),
+    })?;
+    repository.upsert_capability_io(&CapabilityIoRecord {
+        capability_id: "automator:take-screenshot".to_string(),
+        direction: CapabilityIoDirection::Accepts,
+        uti_type: "public.image".to_string(),
+    })?;
+    repository.upsert_capability_localization(&CapabilityLocalizationRecord {
+        capability_id: "automator:take-screenshot".to_string(),
+        locale: "uk".to_string(),
+        name: "Зробити знімок екрана".to_string(),
+        description: "Ця дія створює знімок екрана вашого компʼютера.".to_string(),
+    })?;
+
+    let capability = repository
+        .list_capability_details()?
+        .into_iter()
+        .find(|capability| capability.id == "automator:take-screenshot")
+        .expect("automator capability should be persisted");
+
+    assert_eq!(capability.origin, "automator");
+    assert_eq!(repository.count_capabilities_by_origin("automator")?, 1);
+
+    let io = repository.list_capability_io("automator:take-screenshot")?;
+    assert_eq!(io.len(), 2);
+    assert!(io
+        .iter()
+        .any(|edge| edge.direction == CapabilityIoDirection::Provides
+            && edge.uti_type == "public.image"));
+    assert!(io
+        .iter()
+        .any(|edge| edge.direction == CapabilityIoDirection::Accepts
+            && edge.uti_type == "public.image"));
+
+    let localizations = repository.list_capability_localizations("automator:take-screenshot")?;
+    assert_eq!(localizations.len(), 1);
+    assert_eq!(localizations[0].locale, "uk");
+    assert_eq!(localizations[0].name, "Зробити знімок екрана");
+
+    // Re-upserting the same io edge is idempotent, not a duplicate row.
+    repository.upsert_capability_io(&CapabilityIoRecord {
+        capability_id: "automator:take-screenshot".to_string(),
+        direction: CapabilityIoDirection::Provides,
+        uti_type: "public.image".to_string(),
+    })?;
+    assert_eq!(
+        repository
+            .list_capability_io("automator:take-screenshot")?
+            .len(),
+        2
+    );
+
+    repository.delete_capability_by_id("automator:take-screenshot")?;
+
+    assert!(repository
+        .list_capability_io("automator:take-screenshot")?
+        .is_empty());
+    assert!(repository
+        .list_capability_localizations("automator:take-screenshot")?
+        .is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn automator_capability_refresh_is_a_full_replace_by_origin() -> DatabaseResult<()> {
+    let repository = Repository::open_in_memory()?;
+
+    repository.upsert_capability(&CapabilityRecord {
+        id: "video.compress".to_string(),
+        name: "Compress video".to_string(),
+        description: "Reduce video file size locally.".to_string(),
+    })?;
+    repository.upsert_automator_capability(&AutomatorCapabilityRecord {
+        id: "automator:take-screenshot".to_string(),
+        name: "Take Screenshot".to_string(),
+        description: "This action takes a screenshot of your computer.".to_string(),
+        source_application: Some("System".to_string()),
+        category: Some("AMCategoryUtilities".to_string()),
+    })?;
+    repository.upsert_capability_io(&CapabilityIoRecord {
+        capability_id: "automator:take-screenshot".to_string(),
+        direction: CapabilityIoDirection::Provides,
+        uti_type: "public.image".to_string(),
+    })?;
+
+    let deleted = repository.delete_capabilities_by_origin("automator")?;
+
+    assert_eq!(deleted, 1);
+    assert_eq!(repository.count_capabilities_by_origin("automator")?, 0);
+    assert_eq!(repository.count_capabilities_by_origin("seeded")?, 1);
+    assert!(repository
+        .list_capability_io("automator:take-screenshot")?
+        .is_empty());
+
+    Ok(())
+}
+
+#[test]
 fn collected_application_data_cleanup_is_platform_scoped() -> DatabaseResult<()> {
     let repository = Repository::open_in_memory()?;
     repository.upsert_capability(&CapabilityRecord {
@@ -766,7 +894,7 @@ fn repeated_schema_initialization_is_safe_for_new_tables() -> DatabaseResult<()>
     schema::run_migrations(&repository.connection)?;
     schema::run_migrations(&repository.connection)?;
 
-    assert_eq!(schema_version(&repository)?, 10);
+    assert_eq!(schema_version(&repository)?, 11);
     assert_eq!(repository.count_detected_applications()?, 1);
     assert_eq!(repository.count_application_metadata()?, 1);
 

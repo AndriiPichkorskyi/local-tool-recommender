@@ -5,12 +5,15 @@ use std::path::Path;
 use rusqlite::{params, params_from_iter, types::Type, Connection, OptionalExtension};
 
 #[cfg(test)]
+use super::models::CapabilityIoDirection;
+#[cfg(test)]
 use super::models::TestRecommendationRecord;
 use super::models::{
     ApplicationCapabilityRecord, ApplicationInstructionRecord, ApplicationMetadataFtsMatchRecord,
-    ApplicationMetadataRecord, ApplicationRecord, CandidateEvidenceJoinRecord,
-    CapabilityDetailRecord, CapabilityEmbeddingRecord, CapabilityEvidenceRecord,
-    CapabilityExampleRecord, CapabilityRecord, DetectedApplicationRecord,
+    ApplicationMetadataRecord, ApplicationRecord, AutomatorCapabilityRecord,
+    CandidateEvidenceJoinRecord, CapabilityDetailRecord, CapabilityEmbeddingRecord,
+    CapabilityEvidenceRecord, CapabilityExampleRecord, CapabilityIoRecord,
+    CapabilityLocalizationRecord, CapabilityRecord, DetectedApplicationRecord,
     DocumentChunkEmbeddingJoinRecord, DocumentChunkEmbeddingRecord, DocumentChunkFtsMatchRecord,
     DocumentChunkRecord, DocumentationAnalysisRecord, DocumentationSourceRecord,
     PersistedDetectedApplicationRecord, ScanStateRecord,
@@ -80,6 +83,136 @@ impl Repository {
         )?;
 
         Ok(())
+    }
+
+    pub fn upsert_automator_capability(
+        &self,
+        capability: &AutomatorCapabilityRecord,
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO capabilities (
+                id, name, description, origin, source_application, category,
+                created_at, updated_at
+            )
+            VALUES (?1, ?2, ?3, 'automator', ?4, ?5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                description = excluded.description,
+                source_application = excluded.source_application,
+                category = excluded.category,
+                updated_at = CURRENT_TIMESTAMP
+            "#,
+            params![
+                capability.id,
+                capability.name,
+                capability.description,
+                capability.source_application,
+                capability.category,
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    pub fn delete_capabilities_by_origin(&self, origin: &str) -> rusqlite::Result<usize> {
+        self.connection.execute(
+            "DELETE FROM capabilities WHERE origin = ?1",
+            params![origin],
+        )
+    }
+
+    pub fn upsert_capability_io(&self, io: &CapabilityIoRecord) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO capability_io (capability_id, direction, uti_type)
+            VALUES (?1, ?2, ?3)
+            ON CONFLICT(capability_id, direction, uti_type) DO NOTHING
+            "#,
+            params![io.capability_id, io.direction.as_str(), io.uti_type],
+        )?;
+
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn list_capability_io(
+        &self,
+        capability_id: &str,
+    ) -> rusqlite::Result<Vec<CapabilityIoRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT capability_id, direction, uti_type
+            FROM capability_io
+            WHERE capability_id = ?1
+            ORDER BY direction, uti_type
+            "#,
+        )?;
+
+        let records = statement
+            .query_map(params![capability_id], |row| {
+                let direction: String = row.get(1)?;
+
+                Ok(CapabilityIoRecord {
+                    capability_id: row.get(0)?,
+                    direction: capability_io_direction_from_str(&direction),
+                    uti_type: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
+    }
+
+    pub fn upsert_capability_localization(
+        &self,
+        localization: &CapabilityLocalizationRecord,
+    ) -> rusqlite::Result<()> {
+        self.connection.execute(
+            r#"
+            INSERT INTO capability_localizations (capability_id, locale, name, description)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(capability_id, locale) DO UPDATE SET
+                name = excluded.name,
+                description = excluded.description
+            "#,
+            params![
+                localization.capability_id,
+                localization.locale,
+                localization.name,
+                localization.description
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn list_capability_localizations(
+        &self,
+        capability_id: &str,
+    ) -> rusqlite::Result<Vec<CapabilityLocalizationRecord>> {
+        let mut statement = self.connection.prepare(
+            r#"
+            SELECT capability_id, locale, name, description
+            FROM capability_localizations
+            WHERE capability_id = ?1
+            ORDER BY locale
+            "#,
+        )?;
+
+        let records = statement
+            .query_map(params![capability_id], |row| {
+                Ok(CapabilityLocalizationRecord {
+                    capability_id: row.get(0)?,
+                    locale: row.get(1)?,
+                    name: row.get(2)?,
+                    description: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        Ok(records)
     }
 
     pub fn list_capabilities(&self) -> rusqlite::Result<Vec<CapabilityRecord>> {
@@ -841,6 +974,24 @@ impl Repository {
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         Ok(records)
+    }
+
+    /// Distinct `documentation_source_id`s that already have at least one
+    /// `document_chunks` row, used by
+    /// `document_knowledge::backfill_missing_document_index` to find
+    /// documentation sources that were persisted before chunking was wired
+    /// into the device-analysis scan step and so have never been indexed.
+    pub fn list_documentation_source_ids_with_document_chunks(
+        &self,
+    ) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT DISTINCT documentation_source_id FROM document_chunks")?;
+        let ids = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+
+        Ok(ids)
     }
 
     pub fn upsert_document_chunk(&self, chunk: &DocumentChunkRecord) -> rusqlite::Result<()> {
@@ -1945,6 +2096,15 @@ fn bool_to_i64(value: bool) -> i64 {
 
 fn i64_to_bool(value: i64) -> bool {
     value != 0
+}
+
+#[cfg(test)]
+fn capability_io_direction_from_str(value: &str) -> CapabilityIoDirection {
+    match value {
+        "accepts" => CapabilityIoDirection::Accepts,
+        "provides" => CapabilityIoDirection::Provides,
+        other => unreachable!("unexpected capability_io direction {other:?}"),
+    }
 }
 
 fn document_chunk_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentChunkRecord> {

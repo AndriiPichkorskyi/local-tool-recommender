@@ -13,6 +13,7 @@ use crate::database::{DatabaseResult, Repository};
 use crate::detected_application_sync::{
     self, ApplicationReconciliationPlan, ApplicationReconciliationSummary,
 };
+use crate::document_knowledge;
 use crate::platform::{PlatformAdapter, ScanWarningSummary};
 use crate::scan_diagnostics::{
     self, DeviceAnalysisPhaseDiagnostic, DeviceAnalysisPhaseStatus, ScanCacheDiagnostic,
@@ -346,6 +347,10 @@ fn run_device_analysis_pipeline(
         &repository.current_timestamp()?,
         &safe_collected_application_evidence(&evidence_batch, &safe_changed_application_ids),
     )?;
+    let document_index_summary = document_knowledge::ensure_document_index_for_applications(
+        repository,
+        &safe_changed_applications,
+    )?;
     let changed_capability_resolution_summary =
         application_capability_resolution::resolve_detected_application_capabilities(
             repository,
@@ -390,6 +395,14 @@ fn run_device_analysis_pipeline(
             evidence_batch.summary.metadata_readable_applications,
             evidence_batch.summary.metadata_records,
             evidence_batch.summary.documentation_sources
+        );
+        eprintln!(
+            "[device-analysis] indexed {} documentation sources into {} document chunks ({} written, {} reused, {} removed)",
+            document_index_summary.sources_indexed,
+            document_index_summary.chunks_total,
+            document_index_summary.chunks_written,
+            document_index_summary.chunks_reused,
+            document_index_summary.chunks_removed
         );
         eprintln!(
             "[device-analysis] resolved capability evidence for {} applications ({} records: curated={}, metadata_rule={}, documentation_rule={})",

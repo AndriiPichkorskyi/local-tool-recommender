@@ -226,18 +226,16 @@ fn pending_analysis_sources(
 
         for source in sources {
             summary.sources_considered += 1;
-            let index_result = document_knowledge::ensure_document_index_for_source(
-                repository,
-                &source,
-                Some(&application.detected_application),
-            )?;
-            summary.document_chunks_indexed += index_result.summary.chunks_total;
-            summary.document_chunks_reused += index_result.summary.chunks_reused;
-            summary.document_chunks_removed += index_result.summary.chunks_removed;
+            // Chunking and FTS indexing already happened as part of the
+            // device-analysis scan step (see
+            // `document_knowledge::ensure_document_index_for_applications`);
+            // analysis only reads the already-built index.
+            let chunks = repository.list_document_chunks_for_source(&source.id)?;
+            summary.document_chunks_indexed += chunks.len();
 
             let content_hash = document_knowledge::source_analysis_content_hash(
                 &source,
-                &index_result.chunks,
+                &chunks,
                 &metadata_summary,
             );
 
@@ -246,7 +244,7 @@ fn pending_analysis_sources(
                 continue;
             }
 
-            if index_result.chunks.is_empty() {
+            if chunks.is_empty() {
                 summary.sources_without_readable_text += 1;
                 repository.delete_local_ai_document_chunk_evidence_for_source(
                     &source.id,
@@ -270,7 +268,7 @@ fn pending_analysis_sources(
             pending.push(PendingAnalysisSource {
                 application: application.clone(),
                 source,
-                chunks: index_result.chunks,
+                chunks,
                 metadata_summary: metadata_summary.clone(),
                 content_hash,
             });

@@ -12,7 +12,7 @@ use crate::capability_discovery::{
 };
 use crate::database::models::{
     ApplicationMetadataRecord, DetectedApplicationRecord, DocumentChunkEmbeddingRecord,
-    DocumentChunkRecord, DocumentationSourceRecord,
+    DocumentChunkRecord, DocumentationSourceRecord, PersistedDetectedApplicationRecord,
 };
 use crate::database::Repository;
 use crate::query_normalization::NormalizedQuery;
@@ -147,6 +147,91 @@ pub(crate) fn ensure_document_index_for_source(
         repository.delete_document_chunks_for_source_except(&source.id, &retained_ids)?;
 
     Ok(DocumentIndexResult { chunks, summary })
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct DocumentIndexRunSummary {
+    pub sources_indexed: usize,
+    pub chunks_total: usize,
+    pub chunks_written: usize,
+    pub chunks_reused: usize,
+    pub chunks_removed: usize,
+}
+
+impl DocumentIndexRunSummary {
+    fn add(&mut self, result: &DocumentIndexResult) {
+        self.sources_indexed += 1;
+        self.chunks_total += result.summary.chunks_total;
+        self.chunks_written += result.summary.chunks_written;
+        self.chunks_reused += result.summary.chunks_reused;
+        self.chunks_removed += result.summary.chunks_removed;
+    }
+}
+
+/// Chunks and FTS-indexes every documentation source belonging to the given
+/// applications. This is the deterministic, LLM-free half of the two-tier
+/// ingest pipeline (see `docs/week5-retrieval-rework-plan.md` §2 "Tier 1"):
+/// it must run as part of the device-analysis scan step, independent of and
+/// ahead of LLM enrichment, so the lexical and vector document channels have
+/// content to search even while enrichment is still running or disabled.
+pub(crate) fn ensure_document_index_for_applications(
+    repository: &Repository,
+    applications: &[PersistedDetectedApplicationRecord],
+) -> CapabilityDiscoveryResult<DocumentIndexRunSummary> {
+    let mut summary = DocumentIndexRunSummary::default();
+
+    for application in applications {
+        let sources =
+            repository.list_documentation_sources(&application.detected_application.id)?;
+
+        for source in sources {
+            let result = ensure_document_index_for_source(
+                repository,
+                &source,
+                Some(&application.detected_application),
+            )?;
+            summary.add(&result);
+        }
+    }
+
+    Ok(summary)
+}
+
+/// One-time backfill for documentation sources that were persisted before
+/// chunking was moved out of LLM analysis and into the device-analysis scan
+/// step. `run_device_analysis_pipeline` only indexes sources belonging to
+/// applications the reconciliation plan marks `changed`, so a source
+/// collected while the old coupled pipeline never got that far (or one that
+/// predates this change entirely) would otherwise stay unindexed forever,
+/// since nothing about its already-scanned application ever changes again.
+/// Scoped to sources with zero `document_chunks` rows, so this is a cheap
+/// no-op once every source has been indexed at least once.
+pub(crate) fn backfill_missing_document_index(
+    repository: &Repository,
+) -> CapabilityDiscoveryResult<DocumentIndexRunSummary> {
+    let applications = repository.list_persisted_detected_applications()?;
+    let indexed_source_ids = repository.list_documentation_source_ids_with_document_chunks()?;
+    let mut summary = DocumentIndexRunSummary::default();
+
+    for application in applications {
+        let sources =
+            repository.list_documentation_sources(&application.detected_application.id)?;
+
+        for source in sources {
+            if indexed_source_ids.contains(&source.id) {
+                continue;
+            }
+
+            let result = ensure_document_index_for_source(
+                repository,
+                &source,
+                Some(&application.detected_application),
+            )?;
+            summary.add(&result);
+        }
+    }
+
+    Ok(summary)
 }
 
 pub(crate) fn ensure_document_chunk_embeddings<M>(

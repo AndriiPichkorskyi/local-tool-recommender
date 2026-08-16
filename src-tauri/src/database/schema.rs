@@ -2,7 +2,7 @@
 
 use rusqlite::Connection;
 
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 const SCHEMA_SQL: &str = r#"
 PRAGMA foreign_keys = ON;
@@ -295,6 +295,97 @@ INSERT OR IGNORE INTO schema_migrations (version) VALUES (3);
 INSERT OR IGNORE INTO schema_migrations (version) VALUES (4);
 "#;
 
+// Migration 11: OS-derived Automator action catalog (see
+// docs/os-derived-capability-catalog.md §5). `capability_io` carries the
+// AMAccepts/AMProvides typed edges; `capability_localizations` carries one
+// row per capability per additional locale beyond the canonical English
+// `capabilities.name`/`description` (only English + the locale the OS
+// currently reports for the user are collected -- see AGENTS.md §26.1).
+const CAPABILITY_IO_AND_LOCALIZATION_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS capability_io (
+    capability_id TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK (direction IN ('accepts', 'provides')),
+    uti_type TEXT NOT NULL,
+    PRIMARY KEY (capability_id, direction, uti_type),
+    FOREIGN KEY (capability_id) REFERENCES capabilities(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_capability_io_capability_id
+    ON capability_io(capability_id);
+
+CREATE TABLE IF NOT EXISTS capability_localizations (
+    capability_id TEXT NOT NULL,
+    locale TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    PRIMARY KEY (capability_id, locale),
+    FOREIGN KEY (capability_id) REFERENCES capabilities(id) ON DELETE CASCADE
+);
+"#;
+
+/// Widens `capabilities.origin` to accept `'automator'` and adds the
+/// `source_application`/`category` columns (`AMApplication`/`AMCategory`).
+/// SQLite has no `ALTER TABLE ... ALTER COLUMN`, so a `CHECK` constraint can
+/// only be changed by recreating the table. This follows SQLite's documented
+/// 12-step procedure (`https://www.sqlite.org/lang_altertable.html`,
+/// "Making Other Kinds Of Table Schema Changes"): build the replacement
+/// under a temporary name, copy the data in, drop the original, then rename
+/// the replacement into place -- in that order. Renaming the *original*
+/// table out of the way first (the more obvious-looking approach) is wrong:
+/// `application_capabilities`, `capability_evidence`, and every other table
+/// with `FOREIGN KEY (...) REFERENCES capabilities(id)` would have that
+/// reference silently rewritten to follow the rename, then left dangling
+/// once the renamed table is dropped. Renaming the replacement table into
+/// the original name instead leaves those references untouched, since they
+/// already say `capabilities`. Guarded by the migrations table so the
+/// rebuild runs at most once.
+fn widen_capabilities_for_automator_origin(connection: &Connection) -> rusqlite::Result<()> {
+    let already_applied: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 11",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if already_applied > 0 {
+        return Ok(());
+    }
+
+    connection.execute_batch(
+        r#"
+        PRAGMA foreign_keys = OFF;
+
+        BEGIN IMMEDIATE TRANSACTION;
+
+        CREATE TABLE capabilities_with_automator_origin (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            origin TEXT NOT NULL DEFAULT 'seeded' CHECK (
+                origin IN ('seeded', 'discovered', 'automator')
+            ),
+            source_application TEXT,
+            category TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        INSERT INTO capabilities_with_automator_origin (
+            id, name, description, origin, created_at, updated_at
+        )
+        SELECT id, name, description, origin, created_at, updated_at
+        FROM capabilities;
+
+        DROP TABLE capabilities;
+
+        ALTER TABLE capabilities_with_automator_origin RENAME TO capabilities;
+
+        COMMIT;
+
+        PRAGMA foreign_keys = ON;
+        "#,
+    )
+}
+
 pub fn run_migrations(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(SCHEMA_SQL)?;
     add_column_if_missing(connection, "applications", "identifier", "identifier TEXT")?;
@@ -360,6 +451,12 @@ pub fn run_migrations(connection: &Connection) -> rusqlite::Result<()> {
     backfill_application_metadata_fts(connection)?;
     connection.execute(
         "INSERT OR IGNORE INTO schema_migrations (version) VALUES (10)",
+        [],
+    )?;
+    widen_capabilities_for_automator_origin(connection)?;
+    connection.execute_batch(CAPABILITY_IO_AND_LOCALIZATION_SQL)?;
+    connection.execute(
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (11)",
         [],
     )?;
 

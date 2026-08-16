@@ -151,7 +151,7 @@ fn provider_unavailable_sets_degraded_status_without_deleting_valid_knowledge() 
         Some(1),
     )
     .expect("first enrichment should persist evidence");
-    repository.upsert_documentation_source(&DocumentationSourceRecord {
+    let updated_source = DocumentationSourceRecord {
         id: "status-degraded-docs".to_string(),
         detected_application_id: "detected-device-knowledge-fixture".to_string(),
         source_type: "local_help".to_string(),
@@ -161,7 +161,15 @@ fn provider_unavailable_sets_degraded_status_without_deleting_valid_knowledge() 
         )?,
         title: Some("Fixture App updated OCR documentation.".to_string()),
         collected_at: "2026-08-13 10:00:00".to_string(),
-    })?;
+    };
+    repository.upsert_documentation_source(&updated_source)?;
+    // Chunking now happens as part of the device-analysis scan step rather
+    // than inside LLM analysis; simulate the rescan picking up the change.
+    crate::document_knowledge::ensure_document_index_for_source(
+        &repository,
+        &updated_source,
+        None,
+    )?;
 
     let summary = run_local_ai_enrichment_for_platform(
         &repository,
@@ -195,7 +203,7 @@ fn processing_failure_sets_failed_status_without_deleting_previous_evidence() ->
         Some(1),
     )
     .expect("first enrichment should persist evidence");
-    repository.upsert_documentation_source(&DocumentationSourceRecord {
+    let updated_source = DocumentationSourceRecord {
         id: "status-failed-docs".to_string(),
         detected_application_id: "detected-device-knowledge-fixture".to_string(),
         source_type: "local_help".to_string(),
@@ -205,7 +213,15 @@ fn processing_failure_sets_failed_status_without_deleting_previous_evidence() ->
         )?,
         title: Some("Fixture App updated local image text help.".to_string()),
         collected_at: "2026-08-13 10:00:00".to_string(),
-    })?;
+    };
+    repository.upsert_documentation_source(&updated_source)?;
+    // Chunking now happens as part of the device-analysis scan step rather
+    // than inside LLM analysis; simulate the rescan picking up the change.
+    crate::document_knowledge::ensure_document_index_for_source(
+        &repository,
+        &updated_source,
+        None,
+    )?;
 
     run_local_ai_enrichment_for_platform(
         &repository,
@@ -478,14 +494,19 @@ fn repository_with_documentation(source_id: &str, platform: &str) -> DatabaseRes
         source_id,
         "Fixture App can recognize text in local image files.",
     )?;
-    repository.upsert_documentation_source(&DocumentationSourceRecord {
+    let source = DocumentationSourceRecord {
         id: source_id.to_string(),
         detected_application_id: "detected-device-knowledge-fixture".to_string(),
         source_type: "local_help".to_string(),
         source_reference,
         title: Some("Fixture App Help".to_string()),
         collected_at: "2026-08-13 09:00:00".to_string(),
-    })?;
+    };
+    repository.upsert_documentation_source(&source)?;
+    // Chunking now happens as part of the device-analysis scan step rather
+    // than inside LLM analysis; fixtures must index the source themselves to
+    // stand in for that step.
+    crate::document_knowledge::ensure_document_index_for_source(&repository, &source, None)?;
 
     Ok(repository)
 }
@@ -527,14 +548,19 @@ fn repository_with_documentation_sources(
             &source_id,
             "Fixture App can recognize text in local image files.",
         )?;
-        repository.upsert_documentation_source(&DocumentationSourceRecord {
+        let source = DocumentationSourceRecord {
             id: source_id.clone(),
             detected_application_id: "detected-device-knowledge-fixture".to_string(),
             source_type: "local_help".to_string(),
             source_reference,
             title: Some(format!("Fixture App Help {index}")),
             collected_at: "2026-08-13 09:00:00".to_string(),
-        })?;
+        };
+        repository.upsert_documentation_source(&source)?;
+        // Chunking now happens as part of the device-analysis scan step
+        // rather than inside LLM analysis; fixtures must index the source
+        // themselves to stand in for that step.
+        crate::document_knowledge::ensure_document_index_for_source(&repository, &source, None)?;
     }
 
     Ok(repository)
