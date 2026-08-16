@@ -330,7 +330,7 @@ pub(crate) fn retrieve_document_chunks_lexical(
     let mut matches = Vec::with_capacity(chunk_hits.len() + metadata_hits.len());
 
     matches.extend(chunk_hits.into_iter().map(|hit| DocumentChunkMatch {
-        snippet: limit_chars(&hit.chunk.text, RETRIEVAL_SNIPPET_CHARS),
+        snippet: hit.snippet,
         detected_application: hit.detected_application,
         documentation_source: hit.documentation_source,
         chunk: hit.chunk,
@@ -341,7 +341,7 @@ pub(crate) fn retrieve_document_chunks_lexical(
         let (documentation_source, chunk) = synthetic_metadata_chunk(&hit.metadata);
 
         DocumentChunkMatch {
-            snippet: limit_chars(&chunk.text, RETRIEVAL_SNIPPET_CHARS),
+            snippet: hit.snippet,
             detected_application: hit.detected_application,
             documentation_source,
             chunk,
@@ -1226,6 +1226,49 @@ mod tests {
         assert_eq!(matches[0].detected_application.id, "detected-fixture");
         assert!(matches[0].snippet.contains("microphone"));
         assert!(matches[0].score > 0.0, "bm25 sign should be normalized");
+
+        Ok(())
+    }
+
+    #[test]
+    fn lexical_retrieval_snippet_shows_the_matching_passage_not_the_chunk_prefix(
+    ) -> DatabaseResult<()> {
+        // The matched word sits well past `RETRIEVAL_SNIPPET_CHARS` (260)
+        // characters in, and well past the FTS5 `snippet()` token window (32
+        // tokens, see `FTS_SNIPPET_MAX_TOKENS`), behind boilerplate and
+        // filler that never mention it. A naive "first N chars of the
+        // chunk" snippet would show only the boilerplate; `snippet()` must
+        // show the actual match instead, not just widen the same prefix.
+        let boilerplate = "Home Products Support Downloads Menu Navigation Search Site map.";
+        let filler = "content ".repeat(40);
+        let text = format!(
+            "{boilerplate} {filler}Record audio from the built-in microphone and save it as a file."
+        );
+        assert!(
+            text.find("microphone").unwrap_or(0) > RETRIEVAL_SNIPPET_CHARS,
+            "fixture setup: the match must be past the naive char-limit snippet window"
+        );
+        let repository = repository_with_source_text("lexical-snippet", &text)?;
+        let source = repository
+            .list_documentation_sources("detected-fixture")?
+            .remove(0);
+        ensure_document_index_for_source(&repository, &source, None)?;
+
+        let matches =
+            retrieve_document_chunks_lexical(&repository, &fixture_query(&["microphone"]), None, 5)
+                .expect("lexical retrieval should succeed");
+
+        assert_eq!(matches.len(), 1);
+        assert!(
+            matches[0].snippet.contains("microphone"),
+            "snippet should show the matching passage, not unrelated chunk-prefix boilerplate: {:?}",
+            matches[0].snippet
+        );
+        assert!(
+            !matches[0].snippet.contains("Navigation"),
+            "snippet should not just be the first characters of the chunk: {:?}",
+            matches[0].snippet
+        );
 
         Ok(())
     }

@@ -6,9 +6,6 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use crate::application_evidence_collection::{
-    collect_local_application_evidence, persist_collected_application_evidence,
-};
 use crate::database::{DatabaseResult, Repository};
 use crate::hybrid_retrieval::hybrid_retrieve;
 use crate::local_ai::{local_model_runtime_status, OllamaProvider};
@@ -71,13 +68,24 @@ impl RecallReport {
 ///
 /// Unlike the other real-device smoke tests, this one needs migration 10
 /// (the FTS5 tables §2.1 adds) applied, which the real device database
-/// will not yet have, and benefits from a fresh Tier-0 metadata pass (the
-/// `NS*UsageDescription` collection is pattern-based and cheap, but a given
-/// snapshot of the real database may predate it or a given rescan).
-/// Rather than open the real file in write mode and mutate it as a side
-/// effect of running the test suite, this copies it to a scratch location
-/// first and migrates/refreshes/queries the copy -- the real file on disk
-/// is only ever read (`fs::copy`), never opened for writing.
+/// will not yet have. Rather than open the real file in write mode and
+/// mutate it as a side effect of running the test suite, this copies it to
+/// a scratch location first and migrates/queries the copy -- the real file
+/// on disk is only ever read (`fs::copy`), never opened for writing.
+///
+/// This test measures the corpus as found; it does not repair it. A prior
+/// version of this test called a `refresh_application_metadata` helper
+/// here that re-collected `application_metadata` (`NS*UsageDescription`
+/// pattern collection) into the scratch copy before measuring -- a corpus
+/// test mutating its own fixture to make itself pass, which silently
+/// inflated every recall number by fixing a coverage gap the real,
+/// unmodified database still had. See `assert_application_metadata_is_fresh`:
+/// this now asserts that precondition and fails loudly if it does not hold,
+/// instead of making it hold. The real fix for a stale corpus is
+/// `application_evidence_collection::backfill_missing_application_metadata`,
+/// which now runs at real app startup (see `lib.rs`) -- launch the app once
+/// against the database at `runtime_database_path()` to backfill it for
+/// real, then re-run this measurement.
 ///
 /// A hit is: the query's expected `capabilityId` (old-style dataset record)
 /// or `expectedApplicationIdentifier` (§2.5 record) appears among the top
@@ -114,7 +122,7 @@ fn hybrid_retrieval_recall_at_5_against_real_device_corpus() -> TestResult {
     let _cleanup = ScratchDatabaseGuard {
         path: scratch_copy_path,
     };
-    refresh_application_metadata(&repository)?;
+    assert_application_metadata_is_fresh(&repository)?;
 
     let provider = OllamaProvider::default();
     let status = local_model_runtime_status(&repository, &provider)?;
@@ -231,7 +239,7 @@ fn microphone_query_returns_document_backed_matches_end_to_end() -> TestResult {
     let _cleanup = ScratchDatabaseGuard {
         path: scratch_copy_path,
     };
-    refresh_application_metadata(&repository)?;
+    assert_application_metadata_is_fresh(&repository)?;
 
     let provider = OllamaProvider::default();
     let status = local_model_runtime_status(&repository, &provider)?;
@@ -330,27 +338,39 @@ fn microphone_query_returns_document_backed_matches_end_to_end() -> TestResult {
     Ok(())
 }
 
-/// Re-collects `application_metadata` for every currently-detected
-/// application on the scratch database, via the same pattern-based
-/// `NS*UsageDescription`/`LSApplicationCategoryType` collector Tier 0
-/// scanning uses (`platform::macos_metadata`). This is a plain upsert
-/// against real Info.plist files already on disk for already-detected
-/// applications -- no LLM, no new application discovery, and it never
-/// touches the real database (see the caller). It exists so a real device
-/// database snapshot that predates this collector, or one that has not
-/// been rescanned recently, still gives an honest recall measurement
-/// instead of an artificially low one caused by stale metadata coverage.
-fn refresh_application_metadata(repository: &Repository) -> DatabaseResult<()> {
+/// Precondition check for the corpus this test measures. A corpus test must
+/// assert its fixture is valid and fail loudly if it is not -- it must not
+/// silently repair the fixture to make itself pass (see the doc comment on
+/// `hybrid_retrieval_recall_at_5_against_real_device_corpus` for the
+/// `refresh_application_metadata` self-repair this replaces, and why it was
+/// wrong). Fails with a message naming exactly how many detected
+/// applications have zero `application_metadata` rows -- the same signal
+/// `application_evidence_collection::backfill_missing_application_metadata`
+/// uses to decide what to backfill at real app startup -- and what to do
+/// about it, rather than a bare assertion failure.
+fn assert_application_metadata_is_fresh(repository: &Repository) -> TestResult {
     let applications = repository.list_persisted_detected_applications()?;
-    let batch = collect_local_application_evidence(&applications);
-    let collected_at = repository.current_timestamp()?;
+    let covered_application_ids =
+        repository.list_detected_application_ids_with_application_metadata()?;
+    let missing_count = applications
+        .iter()
+        .filter(|application| {
+            !covered_application_ids.contains(&application.detected_application.id)
+        })
+        .count();
 
-    persist_collected_application_evidence(repository, &collected_at, &batch.applications)?;
-
-    eprintln!(
-        "refreshed application metadata for {} applications ({} metadata records)",
-        batch.summary.inspected_applications, batch.summary.metadata_records
-    );
+    if missing_count > 0 {
+        return Err(format!(
+            "corpus is stale: {missing_count} of {} detected applications on this database have \
+             zero application_metadata rows (this corpus predates the Tier-0 metadata collector, \
+             or the app has not been launched since it started backfilling at startup). Launch \
+             the real app once against the database at runtime_database_path() so \
+             application_evidence_collection::backfill_missing_application_metadata runs, then \
+             re-run this measurement -- this test does not repair its own fixture.",
+            applications.len()
+        )
+        .into());
+    }
 
     Ok(())
 }

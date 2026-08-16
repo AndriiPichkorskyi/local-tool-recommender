@@ -140,23 +140,27 @@ pub struct DocumentChunkEmbeddingJoinRecord {
 
 /// A `document_chunks_fts` hit joined back to its chunk, source, and
 /// detected application. `bm25_score` is the raw SQLite bm25() value: more
-/// negative is a better match.
+/// negative is a better match. `snippet` is FTS5's `snippet()` output around
+/// the actual matched passage (not the start of `chunk.text`), so a hit deep
+/// in a long chunk shows the matching text instead of unrelated boilerplate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocumentChunkFtsMatchRecord {
     pub chunk: DocumentChunkRecord,
     pub documentation_source: DocumentationSourceRecord,
     pub detected_application: DetectedApplicationRecord,
     pub bm25_score: f64,
+    pub snippet: String,
 }
 
 /// An `application_metadata_fts` hit joined back to its metadata row and
-/// detected application. Same bm25 sign convention as
-/// `DocumentChunkFtsMatchRecord`.
+/// detected application. Same bm25 sign convention and `snippet()` sourcing
+/// as `DocumentChunkFtsMatchRecord`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApplicationMetadataFtsMatchRecord {
     pub metadata: ApplicationMetadataRecord,
     pub detected_application: DetectedApplicationRecord,
     pub bm25_score: f64,
+    pub snippet: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

@@ -25,6 +25,7 @@ pub(crate) use analysis::{
     analyze_dynamic_capabilities_for_platform_with_control,
 };
 pub(crate) use constants::CAPABILITY_EXTRACTION_MODEL_ID;
+pub(crate) use constants::SEMANTIC_MIN_SCORE;
 pub use constants::{
     CAPABILITY_EMBEDDING_MODEL_ID, DISCOVERED_CAPABILITY_ORIGIN, SEEDED_CAPABILITY_ORIGIN,
 };

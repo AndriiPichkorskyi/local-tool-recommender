@@ -18,6 +18,13 @@ use super::models::{
 use super::schema;
 use super::DatabaseResult;
 
+/// FTS5 `snippet()` token budget for lexical hit snippets (see
+/// `search_document_chunks_fts`/`search_application_metadata_fts`): enough
+/// tokens to show the sentence(s) around the actual match, not the whole
+/// column. SQLite caps this function's token-count argument at 64.
+const FTS_SNIPPET_MAX_TOKENS: i64 = 32;
+const FTS_SNIPPET_ELLIPSIS: &str = "\u{2026}";
+
 pub struct Repository {
     connection: Connection,
 }
@@ -259,7 +266,6 @@ impl Repository {
         Ok(())
     }
 
-    #[cfg(test)]
     pub fn list_persisted_detected_applications(
         &self,
     ) -> rusqlite::Result<Vec<PersistedDetectedApplicationRecord>> {
@@ -715,6 +721,24 @@ impl Repository {
         Ok(())
     }
 
+    /// Distinct `detected_application_id`s that already have at least one
+    /// `application_metadata` row, used by
+    /// `application_evidence_collection::backfill_missing_application_metadata`
+    /// to find applications that predate the Tier-0 metadata collector and
+    /// so have never had evidence collected at all.
+    pub fn list_detected_application_ids_with_application_metadata(
+        &self,
+    ) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT DISTINCT detected_application_id FROM application_metadata")?;
+        let ids = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+
+        Ok(ids)
+    }
+
     pub fn list_application_metadata(
         &self,
         detected_application_id: &str,
@@ -1079,14 +1103,17 @@ impl Repository {
     /// already-built FTS5 query expression (see `hybrid_retrieval`/
     /// `document_knowledge` for construction). Rows are ordered by
     /// `bm25(document_chunks_fts)` ascending, i.e. best match first, since
-    /// SQLite's bm25() returns more-negative-is-better scores.
+    /// SQLite's bm25() returns more-negative-is-better scores. `snippet`
+    /// uses FTS5's `snippet()` to extract text around the actual matched
+    /// passage within `dc.text`, rather than the caller having to fall back
+    /// to the first N characters of a possibly-unrelated chunk.
     pub fn search_document_chunks_fts(
         &self,
         fts_match_query: &str,
         detected_application_id: Option<&str>,
         limit: usize,
     ) -> rusqlite::Result<Vec<DocumentChunkFtsMatchRecord>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare(&format!(
             r#"
             SELECT
                 dc.id,
@@ -1113,7 +1140,8 @@ impl Repository {
                 da.version,
                 da.platform,
                 da.detected_at,
-                bm25(document_chunks_fts) AS rank_score
+                bm25(document_chunks_fts) AS rank_score,
+                snippet(document_chunks_fts, 1, '', '', '{ellipsis}', {max_tokens}) AS snippet
             FROM document_chunks_fts
             INNER JOIN document_chunks dc
                 ON dc.id = document_chunks_fts.document_chunk_id
@@ -1126,7 +1154,9 @@ impl Repository {
             ORDER BY rank_score
             LIMIT ?3
             "#,
-        )?;
+            ellipsis = FTS_SNIPPET_ELLIPSIS,
+            max_tokens = FTS_SNIPPET_MAX_TOKENS,
+        ))?;
 
         let records = statement
             .query_map(
@@ -1154,6 +1184,7 @@ impl Repository {
                             detected_at: row.get(23)?,
                         },
                         bm25_score: row.get(24)?,
+                        snippet: row.get(25)?,
                     })
                 },
             )?
@@ -1162,15 +1193,15 @@ impl Repository {
         Ok(records)
     }
 
-    /// Full-text search over `application_metadata_fts`. Same ordering
-    /// convention as `search_document_chunks_fts`.
+    /// Full-text search over `application_metadata_fts`. Same ordering and
+    /// `snippet()` conventions as `search_document_chunks_fts`.
     pub fn search_application_metadata_fts(
         &self,
         fts_match_query: &str,
         detected_application_id: Option<&str>,
         limit: usize,
     ) -> rusqlite::Result<Vec<ApplicationMetadataFtsMatchRecord>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare(&format!(
             r#"
             SELECT
                 am.id,
@@ -1188,7 +1219,8 @@ impl Repository {
                 da.version,
                 da.platform,
                 da.detected_at,
-                bm25(application_metadata_fts) AS rank_score
+                bm25(application_metadata_fts) AS rank_score,
+                snippet(application_metadata_fts, 1, '', '', '{ellipsis}', {max_tokens}) AS snippet
             FROM application_metadata_fts
             INNER JOIN application_metadata am
                 ON am.id = application_metadata_fts.application_metadata_id
@@ -1199,7 +1231,9 @@ impl Repository {
             ORDER BY rank_score
             LIMIT ?3
             "#,
-        )?;
+            ellipsis = FTS_SNIPPET_ELLIPSIS,
+            max_tokens = FTS_SNIPPET_MAX_TOKENS,
+        ))?;
 
         let records = statement
             .query_map(
@@ -1226,6 +1260,7 @@ impl Repository {
                             detected_at: row.get(14)?,
                         },
                         bm25_score: row.get(15)?,
+                        snippet: row.get(16)?,
                     })
                 },
             )?

@@ -49,6 +49,39 @@ pub fn collect_detected_application_evidence(
     Ok(batch.summary)
 }
 
+/// One-time backfill for detected applications that predate the Tier-0
+/// evidence collector (`NS*UsageDescription`/`LSApplicationCategoryType`
+/// pattern collection, see `docs/week5-retrieval-rework-plan.md` §2 "Tier
+/// 0"). `device_analysis::run_incremental_device_analysis` only collects
+/// metadata/documentation evidence for applications the reconciliation plan
+/// marks `changed` (new or updated) -- an application that was already
+/// `unchanged` before this collector existed is never re-evaluated, so it
+/// is stuck with zero `application_metadata` rows indefinitely, even across
+/// repeated rescans. Called once at startup (see `lib.rs`), scoped to
+/// applications with no metadata rows at all, so this is a cheap read-only
+/// query and a no-op for every application once its first backfill has run.
+pub fn backfill_missing_application_metadata(
+    repository: &Repository,
+) -> DatabaseResult<ApplicationEvidenceCollectionSummary> {
+    let applications = repository.list_persisted_detected_applications()?;
+    let covered = repository.list_detected_application_ids_with_application_metadata()?;
+    let missing = applications
+        .into_iter()
+        .filter(|application| !covered.contains(&application.detected_application.id))
+        .collect::<Vec<_>>();
+
+    if missing.is_empty() {
+        return Ok(ApplicationEvidenceCollectionSummary::default());
+    }
+
+    let batch = collect_local_application_evidence(&missing);
+    let collected_at = repository.current_timestamp()?;
+
+    persist_collected_application_evidence(repository, &collected_at, &batch.applications)?;
+
+    Ok(batch.summary)
+}
+
 pub fn collect_local_application_evidence(
     applications: &[PersistedDetectedApplicationRecord],
 ) -> CollectedApplicationEvidenceBatch {
@@ -313,6 +346,59 @@ mod tests {
         assert_eq!(
             repository.count_documentation_sources()?,
             documentation_sources.len() as i64
+        );
+
+        remove_test_directory(&root);
+
+        Ok(())
+    }
+
+    #[test]
+    fn backfill_collects_metadata_only_for_applications_missing_it() -> DatabaseResult<()> {
+        let root = unique_test_directory("backfill-missing-metadata");
+        let app_path = root.join("BackfillFixture.app");
+        let repository = Repository::open_in_memory()?;
+
+        write_app_bundle(
+            &app_path,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.example.backfill-fixture</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Needs the microphone to record audio.</string>
+</dict>
+</plist>
+"#,
+        );
+        repository.upsert_detected_application(&DetectedApplicationRecord {
+            id: "detected-backfill-fixture".to_string(),
+            application_id: None,
+            identifier: None,
+            match_method: "unmatched".to_string(),
+            name: "Backfill Fixture".to_string(),
+            path: app_path.to_string_lossy().to_string(),
+            version: None,
+            platform: "macos".to_string(),
+            detected_at: "2026-08-14T12:00:00Z".to_string(),
+        })?;
+
+        // Simulates an application that predates the Tier-0 collector: it
+        // is `detected_applications`, unchanged across scans, but has never
+        // had `application_metadata` collected for it.
+        let first_summary = backfill_missing_application_metadata(&repository)?;
+        let metadata = repository.list_application_metadata("detected-backfill-fixture")?;
+        let second_summary = backfill_missing_application_metadata(&repository)?;
+
+        assert_eq!(first_summary.inspected_applications, 1);
+        assert!(metadata
+            .iter()
+            .any(|item| item.metadata_key == "NSMicrophoneUsageDescription"
+                && item.metadata_value == "Needs the microphone to record audio."));
+        assert_eq!(
+            second_summary.inspected_applications, 0,
+            "an application that already has metadata rows must not be re-collected on every startup"
         );
 
         remove_test_directory(&root);

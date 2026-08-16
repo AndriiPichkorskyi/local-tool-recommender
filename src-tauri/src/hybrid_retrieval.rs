@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::capability_discovery::{
     semantic_retrieve, CapabilityDiscoveryResult, CapabilityEmbeddingProvider,
     CapabilityEmbeddingRequest, SemanticCapabilityMatch, CAPABILITY_EMBEDDING_MODEL_ID,
+    SEMANTIC_MIN_SCORE,
 };
 use crate::database::models::{
     CapabilityRecord, DetectedApplicationRecord, DocumentationSourceRecord,
@@ -27,9 +28,39 @@ const RRF_K: f64 = 60.0;
 /// Each channel is asked for more candidates than the final fused `limit`,
 /// since fusing three independently-truncated top-`limit` lists can drop
 /// items that would have ranked well combined but weren't top-`limit` under
-/// any single channel.
+/// any single channel. This is a fan-out size, not a relevance judgment: a
+/// channel can legally fill all `channel_limit` slots with nearest-available
+/// candidates even when none of them are actually relevant to the query (a
+/// vector search always returns its top-K regardless of how far the nearest
+/// neighbor actually is). `MIN_LEXICAL_SCORE`/`MIN_VECTOR_SCORE` below are
+/// the actual relevance gate.
 const CHANNEL_CANDIDATE_MULTIPLIER: usize = 4;
 const MIN_CHANNEL_CANDIDATES: usize = 20;
+
+/// Per-channel relevance floor applied before a candidate is allowed to
+/// contribute to RRF fusion. Without this, a channel with no real match for
+/// the query still contributes its top-K *nearest available* candidates --
+/// e.g. `мікрофон` on a corpus with no audio-related content returning
+/// whatever happens to be closest in vector space (pgAdmin, GitHub Desktop,
+/// Keynote), which is worse than returning nothing: it looks like a real
+/// answer. A candidate that fails its channel's floor is dropped from that
+/// channel entirely rather than down-weighted, so a query with no channel
+/// clearing its floor correctly fuses to an empty result.
+///
+/// `MIN_LEXICAL_SCORE` is 0.0: `document_knowledge::normalize_bm25_score`
+/// (`-bm25_score`) is non-negative only when FTS5 actually matched a query
+/// token, so this is the natural "a match occurred at all" boundary, not a
+/// guess -- lexical hits are already real token matches by construction.
+///
+/// `MIN_VECTOR_SCORE` reuses `SEMANTIC_MIN_SCORE`, the existing, evaluated
+/// cosine-similarity acceptance floor `classify_intent_with_semantic_retrieval`
+/// already uses for capability matches. Both the document-chunk and
+/// capability-vector channels are cosine similarity (dot product of
+/// `vector_math::normalize_vector`-normalized vectors) on the same
+/// `CAPABILITY_EMBEDDING_MODEL_ID`, so the same floor applies without
+/// inventing a second, untested number.
+const MIN_LEXICAL_SCORE: f64 = 0.0;
+const MIN_VECTOR_SCORE: f64 = SEMANTIC_MIN_SCORE;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -182,12 +213,13 @@ where
     }
 
     let channel_limit = (limit * CHANNEL_CANDIDATE_MULTIPLIER).max(MIN_CHANNEL_CANDIDATES);
-    let lexical_matches = retrieve_document_chunks_lexical(
+    let mut lexical_matches = retrieve_document_chunks_lexical(
         repository,
         query,
         detected_application_id,
         channel_limit,
     )?;
+    lexical_matches.retain(|candidate| candidate.score >= MIN_LEXICAL_SCORE);
     let (vector_chunk_matches, capability_application_matches, vector_channels_available) =
         match run_vector_channels(
             repository,
@@ -280,14 +312,16 @@ where
         .map(normalize_vector)
         .unwrap_or_default();
 
-    let chunk_matches = retrieve_document_chunks_with_embedding(
+    let mut chunk_matches = retrieve_document_chunks_with_embedding(
         repository,
         &query_vector,
         detected_application_id,
         channel_limit,
     )?;
+    chunk_matches.retain(|candidate| candidate.score >= MIN_VECTOR_SCORE);
 
-    let capability_matches = semantic_retrieve(repository, query, capabilities, embedder)?;
+    let mut capability_matches = semantic_retrieve(repository, query, capabilities, embedder)?;
+    capability_matches.retain(|candidate| candidate.score >= MIN_VECTOR_SCORE);
     let capability_application_matches = expand_capability_matches_to_applications(
         repository,
         platform,
@@ -567,6 +601,67 @@ mod tests {
     }
 
     #[test]
+    fn below_floor_vector_matches_are_dropped_instead_of_returned_as_top_k() -> DatabaseResult<()> {
+        let repository = Repository::open_in_memory()?;
+        repository.upsert_detected_application(&detected_application("detected-unrelated"))?;
+        repository.upsert_documentation_source(&documentation_source("detected-unrelated"))?;
+        let chunk = document_chunk(
+            "detected-unrelated",
+            "Manage spreadsheets and export CSV reports.",
+        );
+        repository.upsert_document_chunk(&chunk)?;
+        repository.upsert_document_chunk_embedding(&DocumentChunkEmbeddingRecord {
+            document_chunk_id: chunk.id.clone(),
+            embedding_model: super::CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+            model_version: super::CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+            embedding: vec![1.0, 0.0],
+            source_text_hash: chunk.text_hash.clone(),
+            updated_at: repository.current_timestamp()?,
+        })?;
+        repository.upsert_capability(&CapabilityRecord {
+            id: "files.archive".to_string(),
+            name: "Archive files".to_string(),
+            description: "Compress files into an archive.".to_string(),
+        })?;
+        repository.upsert_capability_embedding(&CapabilityEmbeddingRecord {
+            capability_id: "files.archive".to_string(),
+            embedding_model: super::CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+            model_version: super::CAPABILITY_EMBEDDING_MODEL_ID.to_string(),
+            embedding: vec![1.0, 0.0],
+            source_text_hash: "hash-files-archive".to_string(),
+            updated_at: repository.current_timestamp()?,
+        })?;
+        let capabilities = repository.list_capabilities()?;
+
+        // The fixture embedder returns a query vector orthogonal to every
+        // stored embedding above (cosine similarity 0.0), and the query
+        // token shares nothing with the unrelated chunk text, so neither
+        // channel should clear its floor -- this is the "мікрофон returns
+        // pgAdmin/GitHub Desktop/Keynote" bug: a channel with no real match
+        // must not fall back to its nearest available candidates.
+        let outcome = hybrid_retrieve(
+            &repository,
+            &fixture_query(&["мікрофон"]),
+            &capabilities,
+            PLATFORM,
+            None,
+            5,
+            &FixtureEmbedder::orthogonal(),
+        )
+        .expect("hybrid retrieval should succeed");
+
+        assert!(outcome.vector_channels_available);
+        assert!(
+            outcome.matches.is_empty(),
+            "a query with nothing clearing any channel's relevance floor should return nothing, \
+             not the nearest available candidates: {:?}",
+            outcome.matches
+        );
+
+        Ok(())
+    }
+
+    #[test]
     fn zero_limit_returns_empty_outcome() -> DatabaseResult<()> {
         let repository = Repository::open_in_memory()?;
 
@@ -642,6 +737,12 @@ mod tests {
         fn matching() -> Self {
             Self {
                 vector: vec![1.0, 0.0],
+            }
+        }
+
+        fn orthogonal() -> Self {
+            Self {
+                vector: vec![0.0, 1.0],
             }
         }
     }

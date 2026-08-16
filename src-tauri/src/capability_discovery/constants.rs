@@ -21,7 +21,12 @@ pub(super) const SHORTLIST_RESOLVER_TIMEOUT: Duration = Duration::from_secs(12);
 pub(super) const EXTRACTION_NUM_PREDICT: u64 = 256;
 pub(super) const SHORTLIST_RESOLVER_NUM_PREDICT: u64 = 96;
 pub(super) const SEMANTIC_TOP_K: usize = 5;
-pub(super) const SEMANTIC_MIN_SCORE: f64 = 0.46;
+/// Also reused by `hybrid_retrieval` as the relevance floor for both vector
+/// channels (document-chunk and capability embeddings): both are cosine
+/// similarity on `CAPABILITY_EMBEDDING_MODEL_ID`, the same scale this
+/// threshold was evaluated against here, so a second, untested constant is
+/// not needed for that use.
+pub(crate) const SEMANTIC_MIN_SCORE: f64 = 0.46;
 pub(super) const SEMANTIC_FAST_PATH_SCORE: f64 = 0.68;
 pub(super) const SEMANTIC_CLEAR_MARGIN: f64 = 0.08;
 /// Queries at or below this many meaningful tokens are short/ambiguous and

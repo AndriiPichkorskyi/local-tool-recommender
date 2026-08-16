@@ -59,6 +59,22 @@ pub fn run() {
             #[cfg(not(debug_assertions))]
             drop(seed_summary);
 
+            let metadata_backfill_summary =
+                application_evidence_collection::backfill_missing_application_metadata(
+                    &repository,
+                )
+                .map_err(std::io::Error::other)?;
+
+            #[cfg(debug_assertions)]
+            if metadata_backfill_summary.inspected_applications > 0 {
+                eprintln!(
+                    "[db] backfilled application metadata for {} applications that predated the Tier-0 collector ({} metadata records, {} documentation sources)",
+                    metadata_backfill_summary.inspected_applications,
+                    metadata_backfill_summary.metadata_records,
+                    metadata_backfill_summary.documentation_sources
+                );
+            }
+
             #[cfg(debug_assertions)]
             {
                 let smoke_check = database::run_development_smoke_check()
